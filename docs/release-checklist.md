@@ -1,0 +1,42 @@
+# 0.1 release checklist
+
+This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
+
+## Automated gates
+
+- [ ] `cargo fmt --all -- --check`
+- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
+- [ ] `cargo test --workspace`
+- [ ] `npm ci`, `npm run lint`, `npm test`, `npm run test:e2e`, and `npm run build`
+- [ ] Production image builds from a clean checkout.
+- [ ] Dependency audit and repository security scan have no unresolved release-blocking finding.
+- [ ] Both Compose definitions pass `docker compose config` with release values supplied.
+
+## Disposable Linux Docker acceptance
+
+- [ ] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
+- [ ] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, and emits redacted events.
+- [ ] Private GitHub project performs the same lifecycle without credentials appearing in process arguments, Git config, events, or container logs.
+- [ ] Compose project rejects every forbidden authority expansion and accepts a digest-pinned, policy-compliant multi-service application.
+- [ ] Failed readiness removes partial candidate resources and releases its ports.
+- [ ] Restart during a leased job resumes safely without creating a second runtime or active deployment.
+- [ ] Canceling queued and running work reaches a terminal state and performs candidate cleanup.
+- [ ] Rollback starts a retained release, verifies health, switches active state, and retires the replaced release.
+- [ ] Promotion beyond `retention_count` prunes only expired inactive releases; the active release and configured rollback window remain available.
+- [ ] Project cleanup refuses unmanaged routes, then removes owned runtime resources and the project after routes are reconciled.
+
+## Integration contracts
+
+- [ ] Target Nginx UI version passes connection, create/update, validation, reload, ownership-marker, drift, and delete checks from `docs/integration-contracts.md`.
+- [ ] Target VoidAuth version either passes service-credential automation checks or remains visibly `manual_action_required`.
+- [ ] GitHub webhook HMAC, delivery deduplication, repository binding, branch mapping, and duplicate-release behavior pass against a disposable repository.
+
+## Operations and recovery
+
+- [ ] TLS, firewall, managed port range, and Docker socket access match the documented trust boundary.
+- [ ] Backup includes a consistent SQLite copy, the exact master key, and stack configuration; a clean restore can decrypt a test secret.
+- [ ] `/health/live`, `/health/ready`, Settings diagnostics, job recovery, and log redaction are verified after restart.
+- [ ] Image is pulled by immutable version tag or digest; `latest` is not used.
+- [ ] `CHANGELOG.md`, version fields, Compose image tags, and release notes agree.
+
+Record the Linux distribution, Docker Engine and Compose versions, Nginx UI version, VoidAuth version, commit SHA, image digest, test date, and operator with the release evidence.

@@ -1,0 +1,25 @@
+services:
+  deplj:
+    image: ghcr.io/deplj/deplj:0.0.1
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      DEPLJ_PUBLIC_URL: "https://deploy.example.com"
+      DEPLJ_HOST_ADDRESS: "192.168.1.10"
+      DEPLJ_PORT_RANGE: "22000-22999"
+      DEPLJ_MASTER_KEY: "${DEPLJ_MASTER_KEY}"
+      DEPLJ_SETUP_TOKEN: "${DEPLJ_SETUP_TOKEN:?Set a random first-run token of at least 24 characters}"
+      RUST_LOG: "deplj=info,tower_http=info"
+    volumes:
+      - deplj_data:/var/lib/deplj
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://127.0.0.1:8080/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  deplj_data:

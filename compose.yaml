@@ -1,0 +1,29 @@
+services:
+  deplj:
+    image: ghcr.io/deplj/deplj:0.0.1
+    container_name: deplj
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      DEPLJ_PUBLIC_URL: "https://deploy.example.com"
+      DEPLJ_HOST_ADDRESS: "192.168.1.10"
+      DEPLJ_PORT_RANGE: "22000-22999"
+      RUST_LOG: "deplj=info,tower_http=info"
+    volumes:
+      - deplj_data:/var/lib/deplj
+      - /var/run/docker.sock:/var/run/docker.sock
+    secrets:
+      - deplj_master_key
+      - deplj_setup_token
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  deplj_data:
+
+secrets:
+  deplj_master_key:
+    file: ./deplj_master_key
+  deplj_setup_token:
+    file: ./deplj_setup_token

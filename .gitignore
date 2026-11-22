@@ -1,0 +1,15 @@
+target/
+frontend/node_modules/
+frontend/dist/
+.env
+.env.local
+deplj_master_key
+deplj_setup_token
+data/
+*.db
+*.db-shm
+*.db-wal
+coverage/
+playwright-report/
+test-results/
+*.log

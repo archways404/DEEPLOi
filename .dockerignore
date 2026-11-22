@@ -1,0 +1,14 @@
+.git
+.github
+target
+frontend/node_modules
+frontend/dist
+data
+.env
+deplj_master_key
+deplj_setup_token
+*.db
+*.db-shm
+*.db-wal
+playwright-report
+test-results

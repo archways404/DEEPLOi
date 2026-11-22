@@ -1,0 +1,24 @@
+# Architecture
+
+DEPLj is one Rust/Axum process serving a Vite/React application and a same-origin JSON/SSE API. SQLite in WAL mode stores desired state, observed state, audit history, and durable jobs. The production image includes Docker CLI, Compose, Git, and certificate authorities.
+
+The central invariant is that external mutation and database acknowledgement are separate recorded steps. A restart causes reconciliation or a retry; it does not cause DEPLj to guess that an unacknowledged Docker, Nginx, or DNS operation failed.
+
+## Core modules
+
+- `domain`: source strategy validation, normalization, deterministic rendering, and legal release transitions.
+- `security`: password hashing, session material, authenticated secret encryption, and log redaction.
+- `jobs`: leasing, heartbeats, expired-lease recovery, cancellation, state transitions, failure cleanup, promotion, rollback, and event streaming.
+- `runtime`: exact-commit workspaces, Dockerfile/Command/Compose validation and builds, immutable image identity, release-specific candidates, port leases, runtime reconciliation, readiness checks, and retained workload stop/start.
+- `adapters`: supervised CLI and HTTP boundaries with argument arrays, timeouts, and kill-on-drop; no user-provided host-shell interpolation.
+- `api`: authenticated control-plane contract, CSRF enforcement, webhook HMAC verification, and audit creation.
+
+## Release lifecycle
+
+`queued -> fetching -> validating -> building -> built -> staging -> verifying -> ready -> promoting -> active -> retired`
+
+Any non-terminal state may fail or be canceled. Only `ready` can promote. An active release may retire or be marked rolled back. A queued or ready release may be superseded by a newer webhook delivery.
+
+## Ownership model
+
+Every Docker runtime, Compose project, route, DNS record, and VoidAuth rule has a recorded owner marker and external identifier. Reconciliation stops on drift rather than overwriting an adopted or externally edited resource. Project deletion is a cleanup job, not a cascading database delete.

@@ -1,0 +1,655 @@
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use chrono::{Duration as ChronoDuration, Utc};
+use serde_json::{Value, json};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{AppState, domain::ReleaseStatus, runtime};
+
+pub async fn enqueue(
+    state: &AppState,
+    job_type: &str,
+    payload: Value,
+    idempotency_key: &str,
+) -> Result<String> {
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO jobs(id, job_type, payload_json, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING",
+    )
+    .bind(&id)
+    .bind(job_type)
+    .bind(payload.to_string())
+    .bind(idempotency_key)
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+    let existing: String = sqlx::query_scalar("SELECT id FROM jobs WHERE idempotency_key = ?")
+        .bind(idempotency_key)
+        .fetch_one(&state.db)
+        .await?;
+    let _ = state
+        .events
+        .send(json!({"kind":"job.queued","job_id":existing}).to_string());
+    Ok(existing)
+}
+
+pub fn spawn(state: AppState) {
+    tokio::spawn(async move {
+        let worker_id = format!("worker-{}", Uuid::new_v4());
+        loop {
+            state.touch_worker();
+            if let Err(error) = run_one(&state, &worker_id).await {
+                tracing::error!(%error, "job runner iteration failed");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    });
+}
+
+async fn run_one(state: &AppState, worker_id: &str) -> Result<()> {
+    let now = Utc::now().to_rfc3339();
+    let lease_until = (Utc::now() + ChronoDuration::seconds(30)).to_rfc3339();
+    let mut tx = state.db.begin().await?;
+    let candidate = sqlx::query(
+        "SELECT id FROM jobs WHERE ((status IN ('queued','retrying') AND (next_retry_at IS NULL OR next_retry_at <= ?)) OR (status='running' AND lease_expires_at < ?)) AND (lease_expires_at IS NULL OR lease_expires_at < ?) ORDER BY priority, created_at LIMIT 1",
+    )
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = candidate else {
+        tx.rollback().await?;
+        return Ok(());
+    };
+    let id: String = row.get("id");
+    let changed = sqlx::query(
+        "UPDATE jobs SET status='running', lease_owner=?, lease_expires_at=?, heartbeat_at=?, attempts=attempts+1, updated_at=? WHERE id=? AND (status IN ('queued','retrying') OR (status='running' AND lease_expires_at < ?))",
+    )
+    .bind(worker_id)
+    .bind(&lease_until)
+    .bind(&now)
+    .bind(&now)
+    .bind(&id)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        tx.rollback().await?;
+        return Ok(());
+    }
+    tx.commit().await?;
+    execute(state, &id, worker_id).await
+}
+
+async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> {
+    let (heartbeat_stop, mut heartbeat_rx) = tokio::sync::watch::channel(false);
+    let heartbeat_db = state.db.clone();
+    let heartbeat_job = job_id.to_owned();
+    let heartbeat_worker = worker_id.to_owned();
+    let heartbeat_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = heartbeat_rx.changed() => {
+                    if changed.is_err() || *heartbeat_rx.borrow() { break; }
+                }
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                    let now = Utc::now().to_rfc3339();
+                    let lease = (Utc::now() + ChronoDuration::seconds(30)).to_rfc3339();
+                    if let Err(error) = sqlx::query("UPDATE jobs SET heartbeat_at=?,lease_expires_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status='running'")
+                        .bind(&now).bind(lease).bind(&now).bind(&heartbeat_job).bind(&heartbeat_worker).execute(&heartbeat_db).await
+                    {
+                        tracing::warn!(%error, job_id=%heartbeat_job, "job heartbeat failed");
+                    }
+                }
+            }
+        }
+    });
+    let row = sqlx::query("SELECT job_type, payload_json, attempts, max_attempts, cancellation_requested FROM jobs WHERE id=?")
+        .bind(job_id)
+        .fetch_one(&state.db)
+        .await?;
+    let job_type: String = row.get("job_type");
+    let payload: Value = serde_json::from_str(row.get::<String, _>("payload_json").as_str())?;
+    let attempt: i64 = row.get("attempts");
+    let attempt_id = sqlx::query(
+        "INSERT INTO job_attempts(job_id, attempt, worker_id, started_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(job_id)
+    .bind(attempt)
+    .bind(worker_id)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&state.db)
+    .await?
+    .last_insert_rowid();
+    event(
+        state,
+        job_id,
+        "info",
+        "started",
+        &format!("Started {job_type}"),
+        json!({}),
+    )
+    .await?;
+
+    let result = match job_type.as_str() {
+        "release.pipeline" => run_release_pipeline(state, job_id, &payload).await,
+        "release.promote" => run_promotion(state, job_id, &payload).await,
+        "release.rollback" => run_rollback(state, job_id, &payload).await,
+        "project.cleanup" => run_project_cleanup(state, job_id, &payload).await,
+        other => bail!("unsupported job type {other}"),
+    };
+
+    let _ = heartbeat_stop.send(true);
+    let _ = heartbeat_task.await;
+    let now = Utc::now().to_rfc3339();
+    match result {
+        Ok(()) => {
+            sqlx::query("UPDATE jobs SET status='succeeded', finished_at=?, updated_at=?, lease_owner=NULL, lease_expires_at=NULL WHERE id=?")
+                .bind(&now).bind(&now).bind(job_id).execute(&state.db).await?;
+            sqlx::query("UPDATE job_attempts SET finished_at=?, outcome='succeeded' WHERE id=?")
+                .bind(&now)
+                .bind(attempt_id)
+                .execute(&state.db)
+                .await?;
+            event(
+                state,
+                job_id,
+                "info",
+                "succeeded",
+                "Job completed",
+                json!({}),
+            )
+            .await?;
+        }
+        Err(error) => {
+            let attempts: i64 = row.get("attempts");
+            let max_attempts: i64 = row.get("max_attempts");
+            let cancellation: i64 =
+                sqlx::query_scalar("SELECT cancellation_requested FROM jobs WHERE id=?")
+                    .bind(job_id)
+                    .fetch_one(&state.db)
+                    .await?;
+            let release_pipeline = job_type == "release.pipeline";
+            if release_pipeline
+                && let Some(release_id) = payload.get("release_id").and_then(Value::as_str)
+            {
+                if let Err(cleanup_error) = runtime::cleanup_failed(state, job_id, release_id).await
+                {
+                    tracing::warn!(%cleanup_error, %release_id, "failed candidate cleanup also failed");
+                }
+                let current: Option<String> =
+                    sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
+                        .bind(release_id)
+                        .fetch_optional(&state.db)
+                        .await?;
+                if let Some(current) = current
+                    && let Ok(current) = parse_status(&current)
+                    && current.can_transition_to(ReleaseStatus::Failed)
+                {
+                    transition_release(
+                        state,
+                        release_id,
+                        ReleaseStatus::Failed,
+                        &error.to_string(),
+                    )
+                    .await?;
+                }
+            }
+            let (status, next_retry) = if cancellation != 0 {
+                ("canceled", None)
+            } else if !release_pipeline && attempts < max_attempts {
+                let delay = 2_i64.pow(attempts.min(8) as u32);
+                (
+                    "retrying",
+                    Some((Utc::now() + ChronoDuration::seconds(delay)).to_rfc3339()),
+                )
+            } else {
+                ("failed", None)
+            };
+            sqlx::query("UPDATE jobs SET status=?, next_retry_at=?, error_category='execution', error_message=?, updated_at=?, finished_at=CASE WHEN ? IN ('failed','canceled') THEN ? ELSE NULL END, lease_owner=NULL, lease_expires_at=NULL WHERE id=?")
+                .bind(status).bind(next_retry).bind(error.to_string()).bind(&now).bind(status).bind(&now).bind(job_id).execute(&state.db).await?;
+            sqlx::query("UPDATE job_attempts SET finished_at=?, outcome=?, error=? WHERE id=?")
+                .bind(&now)
+                .bind(status)
+                .bind(error.to_string())
+                .bind(attempt_id)
+                .execute(&state.db)
+                .await?;
+            event(
+                state,
+                job_id,
+                "error",
+                status,
+                &error.to_string(),
+                json!({}),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_release_pipeline(state: &AppState, job_id: &str, payload: &Value) -> Result<()> {
+    let release_id = payload["release_id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
+    let ctx = runtime::ReleaseContext::load(state, release_id).await?;
+    loop {
+        let canceled: i64 =
+            sqlx::query_scalar("SELECT cancellation_requested FROM jobs WHERE id=?")
+                .bind(job_id)
+                .fetch_one(&state.db)
+                .await?;
+        if canceled != 0 {
+            transition_release(
+                state,
+                release_id,
+                ReleaseStatus::Canceled,
+                "Canceled by operator",
+            )
+            .await?;
+            bail!("canceled by operator");
+        }
+        let current: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
+            .bind(release_id)
+            .fetch_one(&state.db)
+            .await?;
+        match parse_status(&current)? {
+            ReleaseStatus::Queued => {
+                transition_release(
+                    state,
+                    release_id,
+                    ReleaseStatus::Fetching,
+                    "Fetching the immutable source commit",
+                )
+                .await?
+            }
+            ReleaseStatus::Fetching => {
+                runtime::fetch_source(state, job_id, &ctx).await?;
+                transition_release(
+                    state,
+                    release_id,
+                    ReleaseStatus::Validating,
+                    "Source commit fetched and verified",
+                )
+                .await?;
+            }
+            ReleaseStatus::Validating => {
+                runtime::validate_source(state, job_id, &ctx).await?;
+                transition_release(
+                    state,
+                    release_id,
+                    ReleaseStatus::Building,
+                    "Source strategy normalized and validated",
+                )
+                .await?;
+            }
+            ReleaseStatus::Building => {
+                runtime::build(state, job_id, &ctx).await?;
+                transition_release(
+                    state,
+                    release_id,
+                    ReleaseStatus::Built,
+                    "Immutable image artifacts built",
+                )
+                .await?;
+            }
+            ReleaseStatus::Built => {
+                transition_release(
+                    state,
+                    release_id,
+                    ReleaseStatus::Staging,
+                    "Creating an isolated candidate deployment",
+                )
+                .await?
+            }
+            ReleaseStatus::Staging => {
+                runtime::stage(state, job_id, &ctx).await?;
+                transition_release(
+                    state,
+                    release_id,
+                    ReleaseStatus::Verifying,
+                    "Candidate runtime started on leased ports",
+                )
+                .await?;
+            }
+            ReleaseStatus::Verifying => {
+                runtime::verify(state, job_id, &ctx).await?;
+                transition_release(
+                    state,
+                    release_id,
+                    ReleaseStatus::Ready,
+                    "Container and HTTP readiness checks passed",
+                )
+                .await?;
+            }
+            ReleaseStatus::Ready => {
+                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
+                    .bind(release_id).fetch_one(&state.db).await?;
+                if policy.get::<i64, _>("auto_deploy") != 0
+                    && policy.get::<i64, _>("approval_required") == 0
+                {
+                    event(
+                        state,
+                        job_id,
+                        "info",
+                        "auto_promote",
+                        "Environment policy allows automatic health-gated promotion",
+                        json!({}),
+                    )
+                    .await?;
+                    enqueue(
+                        state,
+                        "release.promote",
+                        json!({"release_id":release_id}),
+                        &format!("release.promote:{release_id}"),
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
+            other => bail!("release pipeline cannot resume from {}", other.as_str()),
+        }
+    }
+}
+
+async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Result<()> {
+    let release_id = payload["release_id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
+    let environment_id: String =
+        sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
+            .bind(release_id)
+            .fetch_one(&state.db)
+            .await?;
+    let current: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
+        .bind(release_id)
+        .fetch_one(&state.db)
+        .await?;
+    if current == "active" {
+        stop_pending_retired(state, job_id, &environment_id).await?;
+        prune_excess_retired(state, job_id, &environment_id).await?;
+        return Ok(());
+    }
+    if current != "ready" && current != "promoting" {
+        bail!("release cannot be promoted from {current}");
+    }
+    ensure_routes_reconciled(state, &environment_id).await?;
+    if current == "ready" {
+        transition_release(
+            state,
+            release_id,
+            ReleaseStatus::Promoting,
+            "Promotion checks passed; switching the active deployment",
+        )
+        .await?;
+    }
+    let previous_releases = sqlx::query_scalar::<_, String>(
+        "SELECT release_id FROM deployments WHERE environment_id=? AND active=1 AND release_id<>?",
+    )
+    .bind(&environment_id)
+    .bind(release_id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE deployments SET active=0, candidate=0, status='retired', updated_at=? WHERE environment_id=? AND active=1")
+        .bind(Utc::now().to_rfc3339()).bind(&environment_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE releases SET status='retired', updated_at=? WHERE environment_id=? AND status='active' AND id<>?")
+        .bind(Utc::now().to_rfc3339()).bind(&environment_id).bind(release_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE deployments SET active=1, candidate=0, status='active', updated_at=? WHERE release_id=?")
+        .bind(Utc::now().to_rfc3339()).bind(release_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    transition_release(
+        state,
+        release_id,
+        ReleaseStatus::Active,
+        "Candidate is now the active deployment",
+    )
+    .await?;
+    for previous in previous_releases {
+        if let Err(error) = runtime::stop_retained(state, job_id, &previous).await {
+            event(state, job_id, "warning", "retire_failed", &format!("New deployment is active, but the previous runtime could not be stopped: {error}"), json!({"release_id":previous})).await?;
+        }
+    }
+    stop_pending_retired(state, job_id, &environment_id).await?;
+    prune_excess_retired(state, job_id, &environment_id).await?;
+    Ok(())
+}
+
+async fn stop_pending_retired(state: &AppState, job_id: &str, environment_id: &str) -> Result<()> {
+    let pending = sqlx::query_scalar::<_, String>("SELECT release_id FROM deployments WHERE environment_id=? AND active=0 AND status='retired' AND stopped_at IS NULL")
+        .bind(environment_id).fetch_all(&state.db).await?;
+    for release_id in pending {
+        if let Err(error) = runtime::stop_retained(state, job_id, &release_id).await {
+            event(state, job_id, "warning", "retire_failed", &format!("Active deployment is unchanged, but a retired runtime could not be stopped: {error}"), json!({"release_id":release_id})).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn prune_excess_retired(state: &AppState, job_id: &str, environment_id: &str) -> Result<()> {
+    let retention_count: i64 =
+        sqlx::query_scalar("SELECT retention_count FROM environments WHERE id=?")
+            .bind(environment_id)
+            .fetch_one(&state.db)
+            .await?;
+    let retained_rollbacks = retention_count.saturating_sub(1).max(0);
+    let expired = sqlx::query_scalar::<_, String>(
+        "SELECT d.release_id FROM deployments d JOIN releases r ON r.id=d.release_id WHERE d.environment_id=? AND d.active=0 AND d.status='retired' ORDER BY r.created_at DESC LIMIT -1 OFFSET ?",
+    )
+    .bind(environment_id)
+    .bind(retained_rollbacks)
+    .fetch_all(&state.db)
+    .await?;
+    for release_id in expired {
+        if let Err(error) = runtime::prune_retired(state, job_id, &release_id).await {
+            event(
+                state,
+                job_id,
+                "warning",
+                "retention_prune_failed",
+                &format!("The active deployment is unchanged, but an expired retained release could not be pruned: {error}"),
+                json!({"release_id":release_id}),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_project_cleanup(state: &AppState, job_id: &str, payload: &Value) -> Result<()> {
+    let project_id = payload["project_id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("project_id missing"))?;
+    let project = sqlx::query("SELECT repository_id FROM projects WHERE id=?")
+        .bind(project_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let Some(project) = project else {
+        return Ok(());
+    };
+    let route_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routes r JOIN environments e ON e.id=r.environment_id WHERE e.project_id=?")
+        .bind(project_id).fetch_one(&state.db).await?;
+    if route_count != 0 {
+        bail!(
+            "project still owns managed routes; remove them through a verified Nginx UI reconciliation before cleanup"
+        );
+    }
+    let releases = sqlx::query_scalar::<_, String>(
+        "SELECT r.id FROM releases r WHERE r.project_id=? ORDER BY r.created_at DESC",
+    )
+    .bind(project_id)
+    .fetch_all(&state.db)
+    .await?;
+    for release_id in &releases {
+        runtime::cleanup_failed(state, job_id, release_id).await?;
+    }
+    let repository_id: Option<String> = project.get("repository_id");
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "DELETE FROM deployments WHERE release_id IN (SELECT id FROM releases WHERE project_id=?)",
+    )
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM releases WHERE project_id=?")
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM secrets WHERE scope_type='project' AND scope_id=?")
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM projects WHERE id=?")
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(repository_id) = repository_id {
+        sqlx::query("DELETE FROM repositories WHERE id=? AND NOT EXISTS (SELECT 1 FROM projects WHERE repository_id=?)")
+            .bind(&repository_id).bind(&repository_id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    event(
+        state,
+        job_id,
+        "info",
+        "project_removed",
+        "Removed owned project runtime resources and control-plane records",
+        json!({"project_id":project_id}),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn run_rollback(state: &AppState, job_id: &str, payload: &Value) -> Result<()> {
+    let release_id = payload["release_id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
+    let environment_id: String =
+        sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
+            .bind(release_id)
+            .fetch_one(&state.db)
+            .await?;
+    ensure_routes_reconciled(state, &environment_id).await?;
+    let ctx = runtime::start_retained(state, job_id, release_id).await?;
+    runtime::verify(state, job_id, &ctx).await?;
+    let previous_releases = sqlx::query_scalar::<_, String>(
+        "SELECT release_id FROM deployments WHERE environment_id=? AND active=1 AND release_id<>?",
+    )
+    .bind(&environment_id)
+    .bind(release_id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE deployments SET active=0, status='retired', updated_at=? WHERE environment_id=? AND active=1")
+        .bind(Utc::now().to_rfc3339()).bind(&environment_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE deployments SET active=1, candidate=0, status='active', updated_at=? WHERE release_id=?")
+        .bind(Utc::now().to_rfc3339()).bind(release_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE releases SET status='retired', updated_at=? WHERE environment_id=? AND status='active' AND id<>?")
+        .bind(Utc::now().to_rfc3339()).bind(&environment_id).bind(release_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE releases SET status='active', updated_at=? WHERE id=?")
+        .bind(Utc::now().to_rfc3339())
+        .bind(release_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    event(
+        state,
+        job_id,
+        "warning",
+        "rolled_back",
+        "Traffic returned to retained release",
+        json!({"release_id": release_id}),
+    )
+    .await?;
+    for previous in previous_releases {
+        if let Err(error) = runtime::stop_retained(state, job_id, &previous).await {
+            event(
+                state,
+                job_id,
+                "warning",
+                "rollback_retire_failed",
+                &format!(
+                    "Rollback is active, but the replaced runtime could not be stopped: {error}"
+                ),
+                json!({"release_id":previous}),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_routes_reconciled(state: &AppState, environment_id: &str) -> Result<()> {
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routes WHERE environment_id=?")
+        .bind(environment_id)
+        .fetch_one(&state.db)
+        .await?;
+    if total > 0 {
+        bail!(
+            "managed route switching is capability-gated until the target Nginx UI contract is configured; traffic remains unchanged"
+        );
+    }
+    Ok(())
+}
+
+async fn transition_release(
+    state: &AppState,
+    release_id: &str,
+    next: ReleaseStatus,
+    message: &str,
+) -> Result<()> {
+    let current: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
+        .bind(release_id)
+        .fetch_one(&state.db)
+        .await?;
+    let current_status = parse_status(&current)?;
+    if !current_status.can_transition_to(next) {
+        bail!("illegal release transition {current} -> {}", next.as_str());
+    }
+    let now = Utc::now().to_rfc3339();
+    let mut tx = state.db.begin().await?;
+    sqlx::query("INSERT INTO release_events(release_id, from_status, to_status, message, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(release_id).bind(&current).bind(next.as_str()).bind(message).bind(&now).execute(&mut *tx).await?;
+    sqlx::query("UPDATE releases SET status=?, updated_at=?, started_at=COALESCE(started_at, ?), finished_at=CASE WHEN ? IN ('active','failed','canceled','retired') THEN ? ELSE finished_at END WHERE id=?")
+        .bind(next.as_str()).bind(&now).bind(&now).bind(next.as_str()).bind(&now).bind(release_id).execute(&mut *tx).await?;
+    if next == ReleaseStatus::Staging {
+        let environment_id: String =
+            sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
+                .bind(release_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        sqlx::query("INSERT INTO deployments(id, release_id, environment_id, engine, runtime_name, status, created_at, updated_at) VALUES (?, ?, ?, 'docker', ?, 'staging', ?, ?) ON CONFLICT(runtime_name) DO NOTHING")
+            .bind(Uuid::now_v7().to_string()).bind(release_id).bind(environment_id).bind(format!("deplj-{}", &release_id[..8])).bind(&now).bind(&now).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    let _ = state.events.send(json!({"kind":"release.transition","release_id":release_id,"status":next.as_str(),"message":message}).to_string());
+    Ok(())
+}
+
+fn parse_status(value: &str) -> Result<ReleaseStatus> {
+    serde_json::from_str(&format!("\"{value}\"")).map_err(Into::into)
+}
+
+pub async fn event(
+    state: &AppState,
+    job_id: &str,
+    level: &str,
+    kind: &str,
+    message: &str,
+    metadata: Value,
+) -> Result<()> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO job_events(job_id, level, event_type, message, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(job_id).bind(level).bind(kind).bind(message).bind(metadata.to_string()).bind(&now).execute(&state.db).await?;
+    let _ = state.events.send(json!({"kind":"job.event","job_id":job_id,"level":level,"event_type":kind,"message":message,"created_at":now}).to_string());
+    Ok(())
+}

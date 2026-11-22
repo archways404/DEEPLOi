@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1.7
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS frontend
+WORKDIR /build/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM rust:1.96-alpine@sha256:a41f7740f8b45d45795624eec13a8b42263cc700f19f7e4e86e04d3dda08a479 AS backend
+RUN apk add --no-cache musl-dev sqlite-dev
+WORKDIR /build
+COPY Cargo.toml Cargo.lock rustfmt.toml ./
+COPY backend/Cargo.toml backend/Cargo.toml
+COPY backend/migrations backend/migrations
+COPY backend/src backend/src
+RUN cargo build --locked --release --package deplj
+
+FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
+LABEL org.opencontainers.image.title="DEPLj" \
+      org.opencontainers.image.description="Self-hosted single-server deployment control plane" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.source="https://github.com/deplj/deplj"
+RUN apk add --no-cache ca-certificates curl docker-cli-compose git tzdata
+WORKDIR /opt/deplj
+COPY --from=backend /build/target/release/deplj /usr/local/bin/deplj
+COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist
+RUN mkdir -p /var/lib/deplj
+ENV DEPLJ_BIND=0.0.0.0:8080 \
+    DEPLJ_DATABASE_URL="sqlite:///var/lib/deplj/deplj.db?mode=rwc" \
+    DEPLJ_DATA_DIR=/var/lib/deplj \
+    DEPLJ_FRONTEND_DIST=/opt/deplj/frontend/dist \
+    DEPLJ_SETUP_TOKEN_FILE=/run/secrets/deplj_setup_token \
+    DEPLJ_MASTER_KEY_FILE=/run/secrets/deplj_master_key \
+    RUST_LOG=deplj=info,tower_http=info
+VOLUME ["/var/lib/deplj"]
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD curl --fail http://127.0.0.1:8080/health/ready || exit 1
+ENTRYPOINT ["/usr/local/bin/deplj"]

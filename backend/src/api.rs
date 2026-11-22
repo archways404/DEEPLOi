@@ -1,0 +1,2014 @@
+use std::{collections::HashMap, convert::Infallible, time::Duration};
+
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response, Sse, sse::Event},
+    routing::{delete, get, post, put},
+};
+use chrono::{Duration as ChronoDuration, Utc};
+use futures_util::Stream;
+use hmac::{Hmac, Mac};
+use secrecy::ExposeSecret;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use sqlx::Row;
+use tokio_stream::{StreamExt, wrappers::BroadcastStream};
+use uuid::Uuid;
+
+use crate::{
+    AppState, adapters,
+    db::audit,
+    domain::{SourceStrategy, normalize_domain, validate_slug},
+    jobs,
+    security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
+};
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/bootstrap", get(bootstrap))
+        .route("/setup", post(setup))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .route("/auth/me", get(me))
+        .route("/dashboard", get(dashboard))
+        .route("/diagnostics", get(diagnostics))
+        .route("/events", get(events))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/environments", get(list_all_environments))
+        .route(
+            "/projects/{id}",
+            get(get_project).put(update_project).delete(delete_project),
+        )
+        .route(
+            "/projects/{id}/environments",
+            get(list_environments).post(create_environment),
+        )
+        .route(
+            "/projects/{id}/releases",
+            get(list_releases).post(create_release),
+        )
+        .route("/environments/{id}", put(update_environment))
+        .route(
+            "/environments/{id}/secrets",
+            get(list_environment_secrets).post(link_environment_secret),
+        )
+        .route(
+            "/environments/{id}/secrets/{runtime_name}",
+            delete(unlink_environment_secret),
+        )
+        .route("/releases/{id}", get(get_release))
+        .route("/releases/{id}/promote", post(promote_release))
+        .route("/releases/{id}/rollback", post(rollback_release))
+        .route("/secrets", get(list_secrets).post(create_secret))
+        .route("/secrets/{id}", delete(delete_secret))
+        .route(
+            "/integrations",
+            get(list_integrations).post(upsert_integration),
+        )
+        .route("/integrations/{id}/test", post(test_integration))
+        .route("/routes", get(list_routes).post(upsert_route))
+        .route("/deployments", get(list_deployments))
+        .route("/deployments/{id}", get(get_deployment))
+        .route("/deployments/{id}/logs", get(deployment_logs))
+        .route("/jobs", get(list_jobs))
+        .route("/jobs/{id}/cancel", post(cancel_job))
+        .route("/audit", get(list_audit))
+        .route("/webhooks/github/{project_id}", post(github_webhook))
+        .with_state(state)
+}
+
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "bad_request",
+            message: message.into(),
+        }
+    }
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: message.into(),
+        }
+    }
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+            message: message.into(),
+        }
+    }
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: message.into(),
+        }
+    }
+    fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: message.into(),
+        }
+    }
+    fn too_many_requests(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "rate_limited",
+            message: message.into(),
+        }
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        tracing::error!(%error, "request failed");
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal_error",
+            message: "The operation failed. Check the event log for details.".into(),
+        }
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        anyhow::Error::new(error).into()
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            axum::Json(json!({"error":{"code":self.code,"message":self.message}})),
+        )
+            .into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+#[derive(Clone)]
+struct UserSession {
+    user_id: String,
+    username: String,
+    role: String,
+    csrf_token: String,
+}
+
+async fn require_auth(
+    headers: &HeaderMap,
+    state: &AppState,
+    mutation: bool,
+) -> ApiResult<UserSession> {
+    let token = cookie_value(headers, "deplj_session")
+        .ok_or_else(|| ApiError::unauthorized("Sign in is required"))?;
+    let hash = token_hash(&token);
+    let row = sqlx::query(
+        "SELECT u.id, u.username, u.role, s.csrf_token FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
+    )
+    .bind(hash)
+    .bind(Utc::now().to_rfc3339())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::unauthorized("Session expired"))?;
+    let session = UserSession {
+        user_id: row.get("id"),
+        username: row.get("username"),
+        role: row.get("role"),
+        csrf_token: row.get("csrf_token"),
+    };
+    if mutation {
+        let supplied = headers.get("x-csrf-token").and_then(|v| v.to_str().ok());
+        if supplied != Some(session.csrf_token.as_str()) {
+            return Err(ApiError::forbidden("CSRF token missing or invalid"));
+        }
+    }
+    sqlx::query("UPDATE sessions SET last_seen_at=? WHERE token_hash=?")
+        .bind(Utc::now().to_rfc3339())
+        .bind(token_hash(&token))
+        .execute(&state.db)
+        .await?;
+    Ok(session)
+}
+
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find_map(|(key, value)| (key == name).then(|| value.to_owned()))
+}
+
+fn session_cookie(token: &str, secure: bool, max_age: i64) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!(
+        "deplj_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+    ))
+    .expect("valid session cookie")
+}
+
+async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
+    let configured: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.db)
+        .await?;
+    let public_url = state.effective_public_url().await;
+    let host_address = state.effective_host_address().await;
+    Ok(axum::Json(json!({
+        "configured": configured > 0,
+        "product": "DEPLj",
+        "version": env!("CARGO_PKG_VERSION"),
+        "public_url": public_url,
+        "defaults": {"host_address":host_address,"port_start":state.config.port_start,"port_end":state.config.port_end}
+    })))
+}
+
+#[derive(Deserialize)]
+struct SetupInput {
+    setup_token: String,
+    username: String,
+    password: String,
+    public_url: Option<String>,
+    host_address: Option<String>,
+}
+
+async fn setup(
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<SetupInput>,
+) -> ApiResult<Response> {
+    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.db)
+        .await?;
+    if existing > 0 {
+        return Err(ApiError::conflict("Owner setup has already been completed"));
+    }
+    if !verify_setup_token(state.config.setup_token.expose_secret(), &input.setup_token) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return Err(ApiError::forbidden("Invalid first-run setup token"));
+    }
+    validate_credentials(&input.username, &input.password)?;
+    let public_url = validate_public_url(
+        input
+            .public_url
+            .as_deref()
+            .unwrap_or(&state.config.public_url),
+    )?;
+    let host_address = validate_host_address(
+        input
+            .host_address
+            .as_deref()
+            .unwrap_or(&state.config.host_address),
+    )?;
+    let user_id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    let password_hash = hash_password(&input.password)?;
+    let mut tx = state.db.begin().await?;
+    let owner_insert = sqlx::query("INSERT INTO users(id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, 'owner', ?, ?)")
+        .bind(&user_id).bind(input.username.trim()).bind(password_hash).bind(&now).bind(&now).execute(&mut *tx).await;
+    if let Err(error) = owner_insert {
+        tx.rollback().await.ok();
+        if error
+            .as_database_error()
+            .is_some_and(|database_error| database_error.is_unique_violation())
+        {
+            return Err(ApiError::conflict("Owner setup has already been completed"));
+        }
+        return Err(error.into());
+    }
+    sqlx::query("INSERT INTO settings(key,value_json,updated_at) VALUES ('public_url',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at")
+        .bind(json!(&public_url).to_string()).bind(&now).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO settings(key,value_json,updated_at) VALUES ('host_address',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at")
+        .bind(json!(&host_address).to_string()).bind(&now).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let (token, csrf) = create_session(&state, &user_id).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user_id),
+        "setup.complete",
+        "installation",
+        None,
+        "success",
+        json!({}),
+    )
+    .await?;
+    let mut response = axum::Json(
+        json!({"user":{"id":user_id,"username":input.username,"role":"owner"},"csrf_token":csrf}),
+    )
+    .into_response();
+    let cookie_secure = public_url.starts_with("https://");
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie(&token, cookie_secure, 604800),
+    );
+    Ok(response)
+}
+
+fn verify_setup_token(expected: &str, supplied: &str) -> bool {
+    constant_time_eq::constant_time_eq(expected.as_bytes(), supplied.as_bytes())
+}
+
+fn validate_public_url(value: &str) -> ApiResult<String> {
+    let parsed = url::Url::parse(value.trim())
+        .map_err(|_| ApiError::bad_request("Public URL is invalid"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ApiError::bad_request("Public URL must include a host"))?;
+    let local_http = parsed.scheme() == "http"
+        && (host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback()));
+    if (parsed.scheme() != "https" && !local_http)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+    {
+        return Err(ApiError::bad_request(
+            "Public URL must be an HTTPS origin without credentials, path, query, or fragment; HTTP is allowed only for localhost",
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+fn validate_host_address(value: &str) -> ApiResult<String> {
+    value
+        .trim()
+        .parse::<std::net::Ipv4Addr>()
+        .map(|address| address.to_string())
+        .map_err(|_| ApiError::bad_request("Deployment host address must be an IPv4 address"))
+}
+
+fn validate_credentials(username: &str, password: &str) -> ApiResult<()> {
+    if username.trim().len() < 3 || username.trim().len() > 64 {
+        return Err(ApiError::bad_request("Username must be 3 to 64 characters"));
+    }
+    if password.len() < 12 || password.len() > 256 {
+        return Err(ApiError::bad_request(
+            "Password must be between 12 and 256 characters",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct LoginInput {
+    username: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<LoginInput>,
+) -> ApiResult<Response> {
+    if input.password.len() > 256 || input.username.len() > 64 {
+        return Err(ApiError::unauthorized("Invalid username or password"));
+    }
+    let username_normalized = input.username.trim().to_ascii_lowercase();
+    let cutoff = (Utc::now() - ChronoDuration::minutes(15)).to_rfc3339();
+    sqlx::query("DELETE FROM login_attempts WHERE attempted_at < ?")
+        .bind(&cutoff)
+        .execute(&state.db)
+        .await?;
+    let recent_failures: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM login_attempts WHERE username_normalized=? AND success=0 AND attempted_at>=?",
+    )
+    .bind(&username_normalized)
+    .bind(&cutoff)
+    .fetch_one(&state.db)
+    .await?;
+    if recent_failures >= 10 {
+        return Err(ApiError::too_many_requests(
+            "Too many failed sign-in attempts. Try again later.",
+        ));
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let row = sqlx::query(
+        "SELECT id, username, password_hash, role FROM users WHERE username=? COLLATE NOCASE",
+    )
+    .bind(input.username.trim())
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
+        verify_dummy_password(&input.password);
+        record_login_attempt(&state, &username_normalized, false).await?;
+        return Err(ApiError::unauthorized("Invalid username or password"));
+    };
+    if !verify_password(row.get("password_hash"), &input.password) {
+        record_login_attempt(&state, &username_normalized, false).await?;
+        return Err(ApiError::unauthorized("Invalid username or password"));
+    }
+    record_login_attempt(&state, &username_normalized, true).await?;
+    sqlx::query("DELETE FROM login_attempts WHERE username_normalized=?")
+        .bind(&username_normalized)
+        .execute(&state.db)
+        .await?;
+    let user_id: String = row.get("id");
+    let (token, csrf) = create_session(&state, &user_id).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user_id),
+        "auth.login",
+        "session",
+        None,
+        "success",
+        json!({}),
+    )
+    .await?;
+    let mut response = axum::Json(json!({"user":{"id":user_id,"username":row.get::<String,_>("username"),"role":row.get::<String,_>("role")},"csrf_token":csrf})).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie(&token, secure_cookies(&state).await?, 604800),
+    );
+    Ok(response)
+}
+
+async fn record_login_attempt(
+    state: &AppState,
+    username_normalized: &str,
+    success: bool,
+) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO login_attempts(username_normalized,success,attempted_at) VALUES (?,?,?)",
+    )
+    .bind(username_normalized)
+    .bind(success)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+async fn secure_cookies(state: &AppState) -> ApiResult<bool> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value_json FROM settings WHERE key='public_url'")
+            .fetch_optional(&state.db)
+            .await?;
+    let public_url = value
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<String>(raw).ok())
+        .unwrap_or_else(|| state.config.public_url.clone());
+    Ok(public_url.starts_with("https://"))
+}
+
+async fn create_session(state: &AppState, user_id: &str) -> ApiResult<(String, String)> {
+    let token = random_token(32);
+    let csrf = random_token(24);
+    let now = Utc::now();
+    sqlx::query("INSERT INTO sessions(id,user_id,token_hash,csrf_token,expires_at,created_at,last_seen_at) VALUES (?,?,?,?,?,?,?)")
+        .bind(Uuid::now_v7().to_string()).bind(user_id).bind(token_hash(&token)).bind(&csrf)
+        .bind((now + ChronoDuration::days(7)).to_rfc3339()).bind(now.to_rfc3339()).bind(now.to_rfc3339()).execute(&state.db).await?;
+    Ok((token, csrf))
+}
+
+async fn logout(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<Response> {
+    let user = require_auth(&headers, &state, true).await?;
+    if let Some(token) = cookie_value(&headers, "deplj_session") {
+        sqlx::query("DELETE FROM sessions WHERE token_hash=?")
+            .bind(token_hash(&token))
+            .execute(&state.db)
+            .await?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "auth.logout",
+        "session",
+        None,
+        "success",
+        json!({}),
+    )
+    .await?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie("", secure_cookies(&state).await?, 0),
+    );
+    Ok(response)
+}
+
+async fn me(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, false).await?;
+    Ok(axum::Json(
+        json!({"user":{"id":user.user_id,"username":user.username,"role":user.role},"csrf_token":user.csrf_token}),
+    ))
+}
+
+async fn dashboard(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+        .fetch_one(&state.db)
+        .await?;
+    let active: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE active=1")
+        .fetch_one(&state.db)
+        .await?;
+    let failed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status='failed'")
+        .fetch_one(&state.db)
+        .await?;
+    let running: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running','retrying')",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let releases = rows_json(sqlx::query("SELECT r.id,r.commit_sha,r.status,r.created_at,p.name project_name,e.name environment_name FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id ORDER BY r.created_at DESC LIMIT 8").fetch_all(&state.db).await?, &["id","commit_sha","status","created_at","project_name","environment_name"]);
+    Ok(axum::Json(
+        json!({"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running},"recent_releases":releases}),
+    ))
+}
+
+async fn diagnostics(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let dependencies = adapters::local_dependencies().await;
+    let db_ok = sqlx::query_scalar::<_, i64>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+        .is_ok();
+    let worker = state.worker_is_healthy();
+    let required_ready =
+        db_ok && worker && dependencies.iter().all(|dependency| dependency.available);
+    let host_address = state.effective_host_address().await;
+    let public_url = state.effective_public_url().await;
+    Ok(axum::Json(
+        json!({"ready":required_ready,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"public_url":public_url,"host_address":host_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
+    ))
+}
+
+async fn events(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    require_auth(&headers, &state, false).await?;
+    let stream = BroadcastStream::new(state.events.subscribe()).filter_map(|result| match result {
+        Ok(message) => Some(Ok(Event::default().data(message))),
+        Err(_) => None,
+    });
+    Ok(Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+#[derive(Deserialize)]
+struct ProjectInput {
+    name: String,
+    slug: String,
+    description: Option<String>,
+    repository: RepositoryInput,
+    source_strategy: Option<SourceStrategy>,
+}
+
+#[derive(Deserialize)]
+struct RepositoryInput {
+    owner: String,
+    name: String,
+    clone_url: String,
+    default_branch: Option<String>,
+    private: Option<bool>,
+    integration_id: Option<String>,
+}
+
+async fn list_projects(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,r.owner repository_owner,r.name repository_name,r.default_branch,(SELECT COUNT(*) FROM environments e WHERE e.project_id=p.id) environment_count,(SELECT status FROM releases x WHERE x.project_id=p.id ORDER BY x.created_at DESC LIMIT 1) last_release_status FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id ORDER BY p.updated_at DESC")
+        .fetch_all(&state.db).await?;
+    let items = rows.into_iter().map(project_json).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+async fn get_project(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let row = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.source_strategy_version,p.created_at,p.updated_at,r.owner repository_owner,r.name repository_name,r.clone_url,r.default_branch,r.private FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id WHERE p.id=?")
+        .bind(&id).fetch_optional(&state.db).await?.ok_or_else(|| ApiError::not_found("Project not found"))?;
+    Ok(axum::Json(project_json(row)))
+}
+
+fn project_json(row: sqlx::sqlite::SqliteRow) -> Value {
+    json!({
+        "id": row.try_get::<String,_>("id").ok(), "slug":row.try_get::<String,_>("slug").ok(), "name":row.try_get::<String,_>("name").ok(),
+        "description":row.try_get::<String,_>("description").ok(), "status":row.try_get::<String,_>("status").ok(),
+        "source_strategy":row.try_get::<Option<String>,_>("source_strategy_json").ok().flatten().and_then(|s|serde_json::from_str::<Value>(&s).ok()),
+        "source_strategy_version":row.try_get::<i64,_>("source_strategy_version").ok(), "updated_at":row.try_get::<String,_>("updated_at").ok(),
+        "repository":{"owner":row.try_get::<String,_>("repository_owner").ok(),"name":row.try_get::<String,_>("repository_name").ok(),"clone_url":row.try_get::<String,_>("clone_url").ok(),"default_branch":row.try_get::<String,_>("default_branch").ok(),"private":row.try_get::<i64,_>("private").ok().map(|v|v!=0)},
+        "environment_count":row.try_get::<i64,_>("environment_count").ok(), "last_release_status":row.try_get::<Option<String>,_>("last_release_status").ok().flatten()
+    })
+}
+
+async fn create_project(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ProjectInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    validate_project_input(&input)?;
+    let project_id = Uuid::now_v7().to_string();
+    let repo_id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    let strategy_json = input
+        .source_strategy
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("INSERT INTO repositories(id,owner,name,clone_url,default_branch,private,integration_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+        .bind(&repo_id).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&now).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'configured',?,?)")
+        .bind(&project_id).bind(&input.slug).bind(input.name.trim()).bind(&repo_id).bind(input.description.as_deref().unwrap_or("")).bind(&strategy_json).bind(if strategy_json.is_some(){1}else{0}).bind(&now).bind(&now).execute(&mut *tx).await?;
+    if let Some(strategy) = strategy_json {
+        sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES (?,?,1,?,?,?)")
+            .bind(Uuid::now_v7().to_string()).bind(&project_id).bind(strategy).bind(&user.user_id).bind(&now).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "project.create",
+        "project",
+        Some(&project_id),
+        "success",
+        json!({"slug":input.slug}),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(json!({"id":project_id}))))
+}
+
+fn validate_project_input(input: &ProjectInput) -> ApiResult<()> {
+    if input.name.trim().is_empty() || !validate_slug(&input.slug) {
+        return Err(ApiError::bad_request(
+            "Project name and a lowercase URL-safe slug are required",
+        ));
+    }
+    if input.repository.owner.trim().is_empty() || input.repository.name.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "GitHub owner and repository are required",
+        ));
+    }
+    let clone_url = url::Url::parse(input.repository.clone_url.trim())
+        .map_err(|_| ApiError::bad_request("Repository clone URL is invalid"))?;
+    let expected_path = format!(
+        "/{}/{}.git",
+        input.repository.owner.trim(),
+        input.repository.name.trim()
+    );
+    if clone_url.scheme() != "https"
+        || clone_url.host_str() != Some("github.com")
+        || !clone_url.username().is_empty()
+        || clone_url.password().is_some()
+        || clone_url.query().is_some()
+        || clone_url.fragment().is_some()
+        || !clone_url.path().eq_ignore_ascii_case(&expected_path)
+    {
+        return Err(ApiError::bad_request(
+            "Repository URL must be https://github.com/<owner>/<repository>.git",
+        ));
+    }
+    if let Some(strategy) = &input.source_strategy {
+        strategy
+            .validate()
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
+    Ok(())
+}
+
+async fn update_project(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    validate_project_input(&input)?;
+    let current =
+        sqlx::query("SELECT repository_id,source_strategy_version,source_strategy_json FROM projects WHERE id=?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Project not found"))?;
+    let current_version: i64 = current.get("source_strategy_version");
+    let repository_id: String = current.get("repository_id");
+    let strategy = input
+        .source_strategy
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let strategy_changed = strategy != current.get::<Option<String>, _>("source_strategy_json");
+    let version = if strategy_changed {
+        current_version + 1
+    } else {
+        current_version
+    };
+    let now = Utc::now().to_rfc3339();
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE projects SET name=?,slug=?,description=?,source_strategy_json=?,source_strategy_version=?,updated_at=? WHERE id=?")
+        .bind(input.name.trim()).bind(&input.slug).bind(input.description.as_deref().unwrap_or("")).bind(&strategy).bind(version).bind(&now).bind(&id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE repositories SET owner=?,name=?,clone_url=?,default_branch=?,private=?,integration_id=?,updated_at=? WHERE id=?")
+        .bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&repository_id).execute(&mut *tx).await?;
+    if strategy_changed && let Some(strategy) = strategy {
+        sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES (?,?,?,?,?,?)").bind(Uuid::now_v7().to_string()).bind(&id).bind(version).bind(strategy).bind(&user.user_id).bind(&now).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "project.update",
+        "project",
+        Some(&id),
+        "success",
+        json!({"version":version,"strategy_changed":strategy_changed,"repository_id":repository_id}),
+    )
+    .await?;
+    Ok(axum::Json(
+        json!({"id":id,"source_strategy_version":version}),
+    ))
+}
+
+async fn delete_project(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?")
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+    if exists == 0 {
+        return Err(ApiError::not_found("Project not found"));
+    }
+    sqlx::query("UPDATE projects SET status='pending_deletion',updated_at=? WHERE id=?")
+        .bind(Utc::now().to_rfc3339())
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    let job_id = jobs::enqueue(
+        &state,
+        "project.cleanup",
+        json!({"project_id":id}),
+        &format!("project.cleanup:{id}"),
+    )
+    .await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "project.cleanup.request",
+        "project",
+        Some(&id),
+        "success",
+        json!({"job_id":job_id}),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, axum::Json(json!({"job_id":job_id}))))
+}
+
+#[derive(Deserialize)]
+struct EnvironmentInput {
+    name: String,
+    slug: String,
+    branch_pattern: String,
+    trigger_mode: Option<String>,
+    auto_deploy: Option<bool>,
+    approval_required: Option<bool>,
+    preview_policy: Option<String>,
+    health_path: Option<String>,
+    readiness_timeout_seconds: Option<i64>,
+    retention_count: Option<i64>,
+    resource_limits: Option<Value>,
+}
+
+async fn list_environments(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
+    Ok(axum::Json(
+        json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
+    ))
+}
+
+async fn list_all_environments(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
+        .fetch_all(&state.db).await?;
+    Ok(axum::Json(
+        json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
+    ))
+}
+
+fn environment_json(r: sqlx::sqlite::SqliteRow) -> Value {
+    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
+}
+
+fn validate_environment(i: &EnvironmentInput) -> ApiResult<()> {
+    let name = i.name.trim();
+    let branch = i.branch_pattern.trim();
+    if name.is_empty()
+        || name.len() > 128
+        || !validate_slug(&i.slug)
+        || branch.is_empty()
+        || branch.len() > 256
+        || branch.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad_request(
+            "Environment name, slug, and branch pattern are invalid",
+        ));
+    }
+    let health_path = i.health_path.as_deref().unwrap_or("/health");
+    if health_path.len() > 2048
+        || !health_path.starts_with('/')
+        || health_path.starts_with("//")
+        || health_path.contains('#')
+        || health_path.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad_request(
+            "Health path must be a bounded absolute HTTP path",
+        ));
+    }
+    if !(1..=900).contains(&i.readiness_timeout_seconds.unwrap_or(120)) {
+        return Err(ApiError::bad_request(
+            "Readiness timeout must be between 1 and 900 seconds",
+        ));
+    }
+    if !(1..=50).contains(&i.retention_count.unwrap_or(5)) {
+        return Err(ApiError::bad_request(
+            "Retention count must be between 1 and 50 releases",
+        ));
+    }
+    Ok(())
+}
+
+async fn create_environment(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    axum::Json(i): axum::Json<EnvironmentInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    if let Some(limits) = &i.resource_limits {
+        crate::runtime::validate_resource_limits(limits)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    }
+    validate_environment(&i)?;
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,trigger_mode,auto_deploy,approval_required,preview_policy,health_path,readiness_timeout_seconds,retention_count,resource_limits_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&now).bind(&now).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.create",
+        "environment",
+        Some(&id),
+        "success",
+        json!({"project_id":project_id}),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+async fn update_environment(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(i): axum::Json<EnvironmentInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    if let Some(limits) = &i.resource_limits {
+        crate::runtime::validate_resource_limits(limits)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    }
+    validate_environment(&i)?;
+    let now = Utc::now().to_rfc3339();
+    let changed=sqlx::query("UPDATE environments SET name=?,slug=?,branch_pattern=?,trigger_mode=?,auto_deploy=?,approval_required=?,preview_policy=?,health_path=?,readiness_timeout_seconds=?,retention_count=?,resource_limits_json=?,updated_at=? WHERE id=?")
+        .bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&now).bind(&id).execute(&state.db).await?.rows_affected();
+    if changed == 0 {
+        return Err(ApiError::not_found("Environment not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.update",
+        "environment",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"id":id})))
+}
+
+#[derive(Deserialize)]
+struct ReleaseInput {
+    environment_id: String,
+    commit_sha: String,
+    ref_name: Option<String>,
+    actor: Option<String>,
+    trigger_kind: Option<String>,
+}
+async fn create_release(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    axum::Json(i): axum::Json<ReleaseInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    validate_sha(&i.commit_sha)?;
+    let row = sqlx::query("SELECT p.source_strategy_version,p.source_strategy_json FROM projects p JOIN environments e ON e.project_id=p.id WHERE p.id=? AND e.id=?")
+            .bind(&project_id).bind(&i.environment_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Project or environment not found"))?;
+    let version: i64 = row.get("source_strategy_version");
+    let snapshot: Option<String> = row.get("source_strategy_json");
+    if snapshot.is_none() {
+        return Err(ApiError::conflict(
+            "Select and validate a source strategy first",
+        ));
+    }
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    let secret_snapshot = secret_snapshot(&state, &i.environment_id).await?;
+    let result=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot.unwrap()).bind(secret_snapshot).bind(&now).bind(&now).execute(&state.db).await;
+    if let Err(error) = result {
+        if error.to_string().contains("UNIQUE") {
+            return Err(ApiError::conflict(
+                "This commit and configuration already have a release",
+            ));
+        }
+        return Err(error.into());
+    }
+    sqlx::query("INSERT INTO release_events(release_id,to_status,message,created_at) VALUES (?,'queued','Release queued',?)").bind(&id).bind(&now).execute(&state.db).await?;
+    let job_id = jobs::enqueue(
+        &state,
+        "release.pipeline",
+        json!({"release_id":id}),
+        &format!("release.pipeline:{id}"),
+    )
+    .await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "release.create",
+        "release",
+        Some(&id),
+        "success",
+        json!({"job_id":job_id}),
+    )
+    .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"id":id,"job_id":job_id})),
+    ))
+}
+
+async fn secret_snapshot(state: &AppState, environment_id: &str) -> ApiResult<String> {
+    let rows = sqlx::query("SELECT secret_id,runtime_name,use_at_build FROM environment_secret_links WHERE environment_id=? ORDER BY runtime_name")
+        .bind(environment_id).fetch_all(&state.db).await?;
+    let snapshot = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "secret_id":row.get::<String,_>("secret_id"),
+                "runtime_name":row.get::<String,_>("runtime_name"),
+                "use_at_build":row.get::<i64,_>("use_at_build"),
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&snapshot).map_err(|error| anyhow::Error::from(error).into())
+}
+
+fn validate_sha(v: &str) -> ApiResult<()> {
+    if (v.len() == 40 || v.len() == 64) && v.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "A full hexadecimal commit SHA is required",
+        ))
+    }
+}
+
+async fn list_releases(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug FROM releases r JOIN environments e ON e.id=r.environment_id WHERE r.project_id=? ORDER BY r.created_at DESC").bind(project_id).fetch_all(&state.db).await?;
+    Ok(axum::Json(
+        json!({"items":rows.into_iter().map(release_json).collect::<Vec<_>>()}),
+    ))
+}
+
+fn release_json(r: sqlx::sqlite::SqliteRow) -> Value {
+    json!({"id":r.get::<String,_>("id"),"commit_sha":r.get::<String,_>("commit_sha"),"ref_name":r.get::<String,_>("ref_name"),"actor":r.get::<String,_>("actor"),"trigger_kind":r.get::<String,_>("trigger_kind"),"status":r.get::<String,_>("status"),"created_at":r.get::<String,_>("created_at"),"started_at":r.try_get::<Option<String>,_>("started_at").ok().flatten(),"finished_at":r.try_get::<Option<String>,_>("finished_at").ok().flatten(),"environment_name":r.try_get::<String,_>("environment_name").ok(),"environment_slug":r.try_get::<String,_>("environment_slug").ok()})
+}
+
+async fn get_release(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let r=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug FROM releases r JOIN environments e ON e.id=r.environment_id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
+    let events=sqlx::query("SELECT id,from_status,to_status,message,metadata_json,created_at FROM release_events WHERE release_id=? ORDER BY id").bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<i64,_>("id"),"from_status":x.get::<Option<String>,_>("from_status"),"to_status":x.get::<String,_>("to_status"),"message":x.get::<String,_>("message"),"created_at":x.get::<String,_>("created_at")})).collect::<Vec<_>>();
+    let job_events=sqlx::query("SELECT je.id,je.level,je.event_type,je.message,je.created_at FROM jobs j JOIN job_events je ON je.job_id=j.id WHERE json_extract(j.payload_json,'$.release_id')=? ORDER BY je.id")
+        .bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<i64,_>("id"),"level":x.get::<String,_>("level"),"event_type":x.get::<String,_>("event_type"),"message":x.get::<String,_>("message"),"created_at":x.get::<String,_>("created_at")})).collect::<Vec<_>>();
+    Ok(axum::Json(
+        json!({"release":release_json(r),"events":events,"job_events":job_events}),
+    ))
+}
+
+async fn promote_release(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let status: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Release not found"))?;
+    if status != "ready" {
+        return Err(ApiError::conflict(
+            "Only a healthy ready release can be promoted",
+        ));
+    }
+    let job = jobs::enqueue(
+        &state,
+        "release.promote",
+        json!({"release_id":id}),
+        &format!("release.promote:{id}"),
+    )
+    .await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "release.promote",
+        "release",
+        Some(&id),
+        "success",
+        json!({"job_id":job}),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, axum::Json(json!({"job_id":job}))))
+}
+
+async fn rollback_release(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE release_id=?")
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+    if exists == 0 {
+        return Err(ApiError::conflict(
+            "The release has no retained deployment to reactivate",
+        ));
+    }
+    let job = jobs::enqueue(
+        &state,
+        "release.rollback",
+        json!({"release_id":id}),
+        &format!("release.rollback:{id}:{}", Utc::now().timestamp() / 30),
+    )
+    .await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "release.rollback",
+        "release",
+        Some(&id),
+        "success",
+        json!({"job_id":job,"warning":"Persistent data is not rolled back"}),
+    )
+    .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(
+            json!({"job_id":job,"warning":"Infrastructure rollback does not reverse database migrations or persistent data."}),
+        ),
+    ))
+}
+
+#[derive(Deserialize)]
+struct SecretInput {
+    scope_type: String,
+    scope_id: Option<String>,
+    name: String,
+    value: String,
+}
+async fn list_secrets(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let scope = q.get("scope_id").cloned();
+    let rows = if let Some(scope) = scope {
+        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_id=? ORDER BY name").bind(scope).fetch_all(&state.db).await?
+    } else {
+        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets ORDER BY scope_type,name").fetch_all(&state.db).await?
+    };
+    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"scope_type":r.get::<String,_>("scope_type"),"scope_id":r.get::<Option<String>,_>("scope_id"),"name":r.get::<String,_>("name"),"key_version":r.get::<i64,_>("key_version"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at"),"last_used_at":r.get::<Option<String>,_>("last_used_at"),"value":"[stored]"})).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+async fn create_secret(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(i): axum::Json<SecretInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    if i.name.trim().is_empty() || i.value.is_empty() {
+        return Err(ApiError::bad_request("Secret name and value are required"));
+    }
+    let id = Uuid::now_v7().to_string();
+    let (nonce, cipher) = state.vault.encrypt(i.value.as_bytes())?;
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at").bind(&id).bind(&i.scope_type).bind(&i.scope_id).bind(i.name.trim()).bind(nonce).bind(cipher).bind(&now).bind(&now).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "secret.store",
+        "secret",
+        Some(&id),
+        "success",
+        json!({"name":i.name,"scope_type":i.scope_type}),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(json!({"id":id,"name":i.name,"value":"[stored]"})),
+    ))
+}
+
+async fn delete_secret(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let changed = sqlx::query("DELETE FROM secrets WHERE id=?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::not_found("Secret not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "secret.delete",
+        "secret",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct EnvironmentSecretInput {
+    secret_id: String,
+    runtime_name: String,
+    #[serde(default)]
+    use_at_build: bool,
+}
+
+fn valid_environment_name(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(chars.next(), Some(first) if first == '_' || first.is_ascii_alphabetic())
+        && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
+        && value.len() <= 128
+}
+
+async fn list_environment_secrets(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM environments WHERE id=?")
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+    if exists == 0 {
+        return Err(ApiError::not_found("Environment not found"));
+    }
+    let rows = sqlx::query("SELECT l.secret_id,l.runtime_name,l.use_at_build,s.name,s.updated_at FROM environment_secret_links l JOIN secrets s ON s.id=l.secret_id WHERE l.environment_id=? ORDER BY l.runtime_name")
+        .bind(&id).fetch_all(&state.db).await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "secret_id": row.get::<String, _>("secret_id"),
+                "secret_name": row.get::<String, _>("name"),
+                "runtime_name": row.get::<String, _>("runtime_name"),
+                "use_at_build": row.get::<i64, _>("use_at_build") != 0,
+                "updated_at": row.get::<String, _>("updated_at"),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items": items})))
+}
+
+async fn link_environment_secret(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<EnvironmentSecretInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    if !valid_environment_name(&input.runtime_name) {
+        return Err(ApiError::bad_request(
+            "Runtime name must be a valid environment variable name",
+        ));
+    }
+    let allowed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM environments e JOIN secrets s ON s.id=? AND s.scope_type='project' AND s.scope_id=e.project_id WHERE e.id=?")
+        .bind(&input.secret_id).bind(&id).fetch_one(&state.db).await?;
+    if allowed == 0 {
+        return Err(ApiError::bad_request(
+            "Secret must belong to the environment's project",
+        ));
+    }
+    sqlx::query("INSERT INTO environment_secret_links(environment_id,secret_id,runtime_name,use_at_build) VALUES (?,?,?,?) ON CONFLICT(environment_id,runtime_name) DO UPDATE SET secret_id=excluded.secret_id,use_at_build=excluded.use_at_build")
+        .bind(&id).bind(&input.secret_id).bind(&input.runtime_name).bind(i64::from(input.use_at_build)).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.secret.link",
+        "environment",
+        Some(&id),
+        "success",
+        json!({"runtime_name":input.runtime_name,"use_at_build":input.use_at_build}),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(json!({"status":"linked"}))))
+}
+
+async fn unlink_environment_secret(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, runtime_name)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let changed = sqlx::query(
+        "DELETE FROM environment_secret_links WHERE environment_id=? AND runtime_name=?",
+    )
+    .bind(&id)
+    .bind(&runtime_name)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::not_found("Environment secret link not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.secret.unlink",
+        "environment",
+        Some(&id),
+        "success",
+        json!({"runtime_name":runtime_name}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct IntegrationInput {
+    id: Option<String>,
+    kind: String,
+    name: String,
+    base_url: Option<String>,
+    config: Option<Value>,
+    credential: Option<String>,
+}
+async fn list_integrations(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows=sqlx::query("SELECT id,kind,name,base_url,config_json,status,last_checked_at,last_error,created_at,updated_at FROM integrations ORDER BY kind,name").fetch_all(&state.db).await?;
+    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"kind":r.get::<String,_>("kind"),"name":r.get::<String,_>("name"),"base_url":r.get::<Option<String>,_>("base_url"),"config":serde_json::from_str::<Value>(r.get::<String,_>("config_json").as_str()).unwrap_or(json!({})),"status":r.get::<String,_>("status"),"last_checked_at":r.get::<Option<String>,_>("last_checked_at"),"last_error":r.get::<Option<String>,_>("last_error"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+async fn upsert_integration(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(i): axum::Json<IntegrationInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    if !["github", "nginx_ui", "voidauth"].contains(&i.kind.as_str()) {
+        return Err(ApiError::bad_request("Unsupported integration kind"));
+    }
+    if i.name.trim().is_empty() {
+        return Err(ApiError::bad_request("Connection name is required"));
+    }
+    let base_url = validate_integration_url(&i.kind, i.base_url.as_deref())?;
+    let id = i.id.unwrap_or_else(|| Uuid::now_v7().to_string());
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO integrations(id,kind,name,base_url,config_json,status,created_at,updated_at) VALUES (?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,name=excluded.name,base_url=excluded.base_url,config_json=excluded.config_json,status='not_tested',updated_at=excluded.updated_at").bind(&id).bind(&i.kind).bind(i.name.trim()).bind(&base_url).bind(i.config.unwrap_or(json!({})).to_string()).bind(&now).bind(&now).execute(&state.db).await?;
+    if let Some(value) = i.credential.filter(|value| !value.trim().is_empty()) {
+        let sid = Uuid::now_v7().to_string();
+        let (nonce, cipher) = state.vault.encrypt(value.as_bytes())?;
+        sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'integration',?,'credential',?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at").bind(&sid).bind(&id).bind(nonce).bind(cipher).bind(&now).bind(&now).execute(&state.db).await?;
+        let actual:String=sqlx::query_scalar("SELECT id FROM secrets WHERE scope_type='integration' AND scope_id=? AND name='credential'").bind(&id).fetch_one(&state.db).await?;
+        sqlx::query("INSERT INTO integration_secrets(integration_id,purpose,secret_id) VALUES (?,'credential',?) ON CONFLICT(integration_id,purpose) DO UPDATE SET secret_id=excluded.secret_id").bind(&id).bind(actual).execute(&state.db).await?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "integration.configure",
+        "integration",
+        Some(&id),
+        "success",
+        json!({"kind":i.kind}),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+fn validate_integration_url(kind: &str, value: Option<&str>) -> ApiResult<String> {
+    let value = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("Integration base URL is required"))?;
+    let parsed = url::Url::parse(value)
+        .map_err(|_| ApiError::bad_request("Integration base URL is invalid"))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(ApiError::bad_request(
+            "Integration base URL must be HTTP(S) without credentials, query, or fragment",
+        ));
+    }
+    if kind == "github"
+        && (parsed.scheme() != "https"
+            || parsed.host_str() != Some("api.github.com")
+            || parsed.path() != "/")
+    {
+        return Err(ApiError::bad_request(
+            "GitHub API URL must be https://api.github.com",
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+async fn test_integration(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let r = sqlx::query("SELECT kind,base_url FROM integrations WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Integration not found"))?;
+    let kind: String = r.get("kind");
+    let base: Option<String> = r.get("base_url");
+    let secret=sqlx::query("SELECT s.nonce,s.ciphertext FROM secrets s JOIN integration_secrets x ON x.secret_id=s.id WHERE x.integration_id=? AND x.purpose='credential'").bind(&id).fetch_optional(&state.db).await?;
+    let credential = if let Some(s) = secret {
+        let plain = state.vault.decrypt(s.get("nonce"), s.get("ciphertext"))?;
+        Some(String::from_utf8_lossy(&plain).into_owned())
+    } else {
+        None
+    };
+    let probe = adapters::probe_http_integration(
+        &state.http,
+        &kind,
+        base.as_deref().unwrap_or(""),
+        credential.as_deref(),
+    )
+    .await;
+    let status = if probe.reachable {
+        "connected"
+    } else {
+        "error"
+    };
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE integrations SET status=?,last_checked_at=?,last_error=?,updated_at=? WHERE id=?",
+    )
+    .bind(status)
+    .bind(&now)
+    .bind(if probe.reachable {
+        None
+    } else {
+        Some(probe.detail.clone())
+    })
+    .bind(&now)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+    sqlx::query("DELETE FROM integration_capabilities WHERE integration_id=?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    for capability in &probe.capabilities {
+        sqlx::query("INSERT INTO integration_capabilities(integration_id,capability,supported,observed_at) VALUES (?,?,1,?)").bind(&id).bind(capability).bind(&now).execute(&state.db).await?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "integration.test",
+        "integration",
+        Some(&id),
+        if probe.reachable {
+            "success"
+        } else {
+            "failure"
+        },
+        json!({"detail":probe.detail}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"status":status,"probe":probe})))
+}
+
+#[derive(Deserialize)]
+struct RouteInput {
+    id: Option<String>,
+    environment_id: String,
+    domain: String,
+    path: Option<String>,
+    tls_mode: Option<String>,
+    certificate_ref: Option<String>,
+    dns_mode: Option<String>,
+    dns_value: Option<String>,
+    protection_mode: Option<String>,
+    allowed_groups: Option<Vec<String>>,
+}
+async fn list_routes(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows=sqlx::query("SELECT r.id,r.environment_id,r.domain,r.path,r.tls_mode,r.certificate_ref,r.dns_mode,r.dns_value,r.protection_mode,r.allowed_groups_json,r.status,r.updated_at,p.name project_name,e.name environment_name FROM routes r JOIN environments e ON e.id=r.environment_id JOIN projects p ON p.id=e.project_id ORDER BY r.domain,r.path").fetch_all(&state.db).await?;
+    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"environment_id":r.get::<String,_>("environment_id"),"domain":r.get::<String,_>("domain"),"path":r.get::<String,_>("path"),"tls_mode":r.get::<String,_>("tls_mode"),"certificate_ref":r.get::<Option<String>,_>("certificate_ref"),"dns_mode":r.get::<String,_>("dns_mode"),"dns_value":r.get::<Option<String>,_>("dns_value"),"protection_mode":r.get::<String,_>("protection_mode"),"allowed_groups":serde_json::from_str::<Value>(r.get::<String,_>("allowed_groups_json").as_str()).unwrap_or(json!([])),"status":r.get::<String,_>("status"),"updated_at":r.get::<String,_>("updated_at"),"project_name":r.get::<String,_>("project_name"),"environment_name":r.get::<String,_>("environment_name")})).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+async fn upsert_route(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(i): axum::Json<RouteInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let domain = normalize_domain(&i.domain)
+        .ok_or_else(|| ApiError::bad_request("A valid public domain is required"))?;
+    let path = i.path.unwrap_or_else(|| "/".into());
+    if !path.starts_with('/') || path.contains("..") {
+        return Err(ApiError::bad_request(
+            "Route path must be an absolute URL path",
+        ));
+    }
+    let id = i.id.unwrap_or_else(|| Uuid::now_v7().to_string());
+    let protection = i.protection_mode.unwrap_or_else(|| "public".into());
+    let status = if protection == "voidauth" {
+        "manual_action_required"
+    } else {
+        "pending"
+    };
+    let desired = json!({"domain":domain,"path":path,"tls_mode":i.tls_mode.as_deref().unwrap_or("existing"),"dns_mode":i.dns_mode.as_deref().unwrap_or("none"),"protection_mode":protection});
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO routes(id,environment_id,domain,path,tls_mode,certificate_ref,dns_mode,dns_value,protection_mode,allowed_groups_json,desired_state_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET environment_id=excluded.environment_id,domain=excluded.domain,path=excluded.path,tls_mode=excluded.tls_mode,certificate_ref=excluded.certificate_ref,dns_mode=excluded.dns_mode,dns_value=excluded.dns_value,protection_mode=excluded.protection_mode,allowed_groups_json=excluded.allowed_groups_json,desired_state_json=excluded.desired_state_json,status=excluded.status,updated_at=excluded.updated_at").bind(&id).bind(&i.environment_id).bind(&domain).bind(&path).bind(i.tls_mode.as_deref().unwrap_or("existing")).bind(&i.certificate_ref).bind(i.dns_mode.as_deref().unwrap_or("none")).bind(&i.dns_value).bind(&protection).bind(serde_json::to_string(&i.allowed_groups.unwrap_or_default()).unwrap()).bind(desired.to_string()).bind(status).bind(&now).bind(&now).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "route.configure",
+        "route",
+        Some(&id),
+        "success",
+        json!({"domain":domain,"status":status}),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(
+            json!({"id":id,"status":status,"manual_action":if status=="manual_action_required"{Some("Register the domain and groups in VoidAuth, then complete the verification check.")}else{None}}),
+        ),
+    ))
+}
+
+async fn list_deployments(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows = sqlx::query("SELECT d.id,d.release_id,d.engine,d.runtime_name,d.status,d.active,d.candidate,d.started_at,d.stopped_at,d.created_at,d.updated_at,r.commit_sha,p.id project_id,p.name project_name,e.id environment_id,e.name environment_name,(SELECT COUNT(*) FROM deployment_services ds WHERE ds.deployment_id=d.id) service_count FROM deployments d JOIN releases r ON r.id=d.release_id JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=d.environment_id ORDER BY d.created_at DESC LIMIT 100")
+        .fetch_all(&state.db).await?;
+    let items = rows.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),"release_id":row.get::<String,_>("release_id"),
+        "engine":row.get::<String,_>("engine"),"runtime_name":row.get::<String,_>("runtime_name"),
+        "status":row.get::<String,_>("status"),"active":row.get::<i64,_>("active")!=0,
+        "candidate":row.get::<i64,_>("candidate")!=0,"started_at":row.get::<Option<String>,_>("started_at"),
+        "stopped_at":row.get::<Option<String>,_>("stopped_at"),"created_at":row.get::<String,_>("created_at"),
+        "updated_at":row.get::<String,_>("updated_at"),"commit_sha":row.get::<String,_>("commit_sha"),
+        "project_id":row.get::<String,_>("project_id"),"project_name":row.get::<String,_>("project_name"),
+        "environment_id":row.get::<String,_>("environment_id"),"environment_name":row.get::<String,_>("environment_name"),
+        "service_count":row.get::<i64,_>("service_count"),
+    })).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+async fn get_deployment(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let row = sqlx::query("SELECT d.id,d.release_id,d.environment_id,d.engine,d.runtime_name,d.status,d.active,d.candidate,d.observed_state_json,d.started_at,d.stopped_at,d.created_at,d.updated_at,r.commit_sha,p.name project_name,e.name environment_name FROM deployments d JOIN releases r ON r.id=d.release_id JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=d.environment_id WHERE d.id=?")
+        .bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Deployment not found"))?;
+    let services = sqlx::query("SELECT id,name,container_id,internal_port,host_address,host_port,health_status FROM deployment_services WHERE deployment_id=? ORDER BY name")
+        .bind(&id).fetch_all(&state.db).await?.into_iter().map(|service| json!({
+            "id":service.get::<String,_>("id"),"name":service.get::<String,_>("name"),
+            "container_id":service.get::<Option<String>,_>("container_id"),"internal_port":service.get::<i64,_>("internal_port"),
+            "host_address":service.get::<String,_>("host_address"),"host_port":service.get::<i64,_>("host_port"),
+            "health_status":service.get::<String,_>("health_status"),
+        })).collect::<Vec<_>>();
+    let checks = sqlx::query("SELECT id,check_type,target,status,status_code,latency_ms,detail,checked_at FROM health_checks WHERE deployment_id=? ORDER BY id DESC LIMIT 100")
+        .bind(&id).fetch_all(&state.db).await?.into_iter().map(|check| json!({
+            "id":check.get::<i64,_>("id"),"check_type":check.get::<String,_>("check_type"),
+            "target":check.get::<String,_>("target"),"status":check.get::<String,_>("status"),
+            "status_code":check.get::<Option<i64>,_>("status_code"),"latency_ms":check.get::<Option<i64>,_>("latency_ms"),
+            "detail":check.get::<Option<String>,_>("detail"),"checked_at":check.get::<String,_>("checked_at"),
+        })).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"deployment":{
+        "id":row.get::<String,_>("id"),"release_id":row.get::<String,_>("release_id"),"environment_id":row.get::<String,_>("environment_id"),
+        "engine":row.get::<String,_>("engine"),"runtime_name":row.get::<String,_>("runtime_name"),"status":row.get::<String,_>("status"),
+        "active":row.get::<i64,_>("active")!=0,"candidate":row.get::<i64,_>("candidate")!=0,
+        "observed_state":serde_json::from_str::<Value>(row.get::<String,_>("observed_state_json").as_str()).unwrap_or(json!({})),
+        "started_at":row.get::<Option<String>,_>("started_at"),"stopped_at":row.get::<Option<String>,_>("stopped_at"),
+        "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at"),
+        "commit_sha":row.get::<String,_>("commit_sha"),"project_name":row.get::<String,_>("project_name"),"environment_name":row.get::<String,_>("environment_name")
+    },"services":services,"health_checks":checks})))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    tail: Option<u16>,
+}
+
+async fn deployment_logs(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<LogQuery>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let deployment = sqlx::query("SELECT d.runtime_name,e.project_id FROM deployments d JOIN environments e ON e.id=d.environment_id WHERE d.id=?")
+        .bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Deployment not found"))?;
+    let containers = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT container_id FROM deployment_services WHERE deployment_id=? ORDER BY name",
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await?;
+    let targets = if containers.iter().any(Option::is_some) {
+        containers.into_iter().flatten().collect::<Vec<_>>()
+    } else {
+        vec![deployment.get::<String, _>("runtime_name")]
+    };
+    let secret_rows = sqlx::query(
+        "SELECT nonce,ciphertext FROM secrets WHERE scope_type='project' AND scope_id=?",
+    )
+    .bind(deployment.get::<String, _>("project_id"))
+    .fetch_all(&state.db)
+    .await?;
+    let mut secrets = Vec::with_capacity(secret_rows.len());
+    for secret in secret_rows {
+        let plaintext = state
+            .vault
+            .decrypt(secret.get("nonce"), secret.get("ciphertext"))?;
+        secrets.push(String::from_utf8_lossy(&plaintext).into_owned());
+    }
+    let tail = query.tail.unwrap_or(300).clamp(1, 2000).to_string();
+    let mut combined = String::new();
+    for target in targets {
+        let output = adapters::run_safe(
+            "docker",
+            &["logs".into(), "--tail".into(), tail.clone(), target.clone()],
+            &state.config.data_dir,
+            &std::collections::BTreeMap::new(),
+            Duration::from_secs(20),
+        )
+        .await?;
+        let raw = format!("== {target} ==\n{}{}", output.stdout, output.stderr);
+        let redacted = crate::security::redact(&raw, &secrets);
+        combined.push_str(&redacted);
+        if combined.len() >= 262_144 {
+            break;
+        }
+    }
+    let truncated = combined.len() >= 262_144;
+    let logs = combined.chars().take(262_144).collect::<String>();
+    Ok(axum::Json(
+        json!({"deployment_id":id,"logs":logs,"truncated":truncated}),
+    ))
+}
+
+async fn list_jobs(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows=sqlx::query("SELECT id,job_type,status,attempts,max_attempts,cancellation_requested,error_category,error_message,created_at,updated_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100").fetch_all(&state.db).await?;
+    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"job_type":r.get::<String,_>("job_type"),"status":r.get::<String,_>("status"),"attempts":r.get::<i64,_>("attempts"),"max_attempts":r.get::<i64,_>("max_attempts"),"cancellation_requested":r.get::<i64,_>("cancellation_requested")!=0,"error_category":r.get::<Option<String>,_>("error_category"),"error_message":r.get::<Option<String>,_>("error_message"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at"),"finished_at":r.get::<Option<String>,_>("finished_at")})).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+async fn cancel_job(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let changed=sqlx::query("UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE id=? AND status IN ('queued','running','retrying')").bind(Utc::now().to_rfc3339()).bind(&id).execute(&state.db).await?.rows_affected();
+    if changed == 0 {
+        return Err(ApiError::conflict("Job is not cancelable"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "job.cancel",
+        "job",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn list_audit(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows=sqlx::query("SELECT id,actor_type,actor_id,action,target_type,target_id,outcome,detail_json,created_at FROM audit_events ORDER BY id DESC LIMIT 200").fetch_all(&state.db).await?;
+    let items=rows.into_iter().map(|r|json!({"id":r.get::<i64,_>("id"),"actor_type":r.get::<String,_>("actor_type"),"actor_id":r.get::<Option<String>,_>("actor_id"),"action":r.get::<String,_>("action"),"target_type":r.get::<String,_>("target_type"),"target_id":r.get::<Option<String>,_>("target_id"),"outcome":r.get::<String,_>("outcome"),"detail":serde_json::from_str::<Value>(r.get::<String,_>("detail_json").as_str()).unwrap_or(json!({})),"created_at":r.get::<String,_>("created_at")})).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+async fn github_webhook(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let delivery = headers
+        .get("x-github-delivery")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::bad_request("Missing GitHub delivery ID"))?;
+    let event = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::bad_request("Missing GitHub event type"))?;
+    if event != "push" && event != "create" {
+        return Ok(StatusCode::ACCEPTED);
+    }
+    let repository = sqlx::query(
+        "SELECT r.provider_repository_id,r.owner,r.name FROM projects p JOIN repositories r ON r.id=p.repository_id WHERE p.id=?",
+    )
+    .bind(&project_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Project not found"))?;
+    let secret_row=sqlx::query("SELECT nonce,ciphertext FROM secrets WHERE scope_type='project' AND scope_id=? AND name='github_webhook_secret'").bind(&project_id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::forbidden("Webhook secret is not configured"))?;
+    let secret = state
+        .vault
+        .decrypt(secret_row.get("nonce"), secret_row.get("ciphertext"))?;
+    let signature = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("sha256="))
+        .and_then(|v| hex::decode(v).ok())
+        .ok_or_else(|| ApiError::forbidden("Invalid webhook signature"))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&secret)
+        .map_err(|_| ApiError::forbidden("Invalid webhook secret"))?;
+    mac.update(&body);
+    mac.verify_slice(&signature)
+        .map_err(|_| ApiError::forbidden("Webhook signature mismatch"))?;
+    let duplicate: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM webhook_deliveries WHERE provider='github' AND delivery_id=?",
+    )
+    .bind(delivery)
+    .fetch_one(&state.db)
+    .await?;
+    if duplicate > 0 {
+        return Ok(StatusCode::OK);
+    }
+    let payload: Value =
+        serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("Invalid JSON payload"))?;
+    let repository_id = payload.pointer("/repository/id").map(|v| v.to_string());
+    let expected_id: Option<String> = repository.get("provider_repository_id");
+    if !webhook_repository_matches(
+        expected_id.as_deref(),
+        repository.get("owner"),
+        repository.get("name"),
+        &payload,
+    ) {
+        return Err(ApiError::forbidden(
+            "Webhook repository does not match this project",
+        ));
+    }
+    let ref_name = payload.get("ref").and_then(Value::as_str).unwrap_or("");
+    let sha = payload.get("after").and_then(Value::as_str).unwrap_or("");
+    let sender = payload
+        .pointer("/sender/login")
+        .and_then(Value::as_str)
+        .unwrap_or("github");
+    validate_sha(sha)?;
+    let env=sqlx::query("SELECT e.id,e.auto_deploy FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.id=? AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
+    let result = if let Some(env) = env {
+        let environment_id: String = env.get("id");
+        let existing:Option<String>=sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=? AND status='queued' ORDER BY created_at DESC LIMIT 1").bind(&environment_id).fetch_optional(&state.db).await?;
+        if let Some(old) = existing {
+            sqlx::query("UPDATE releases SET status='superseded',updated_at=? WHERE id=?")
+                .bind(Utc::now().to_rfc3339())
+                .bind(&old)
+                .execute(&state.db)
+                .await?;
+            sqlx::query("UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE job_type='release.pipeline' AND json_extract(payload_json,'$.release_id')=? AND status IN ('queued','retrying')")
+                .bind(Utc::now().to_rfc3339()).bind(old).execute(&state.db).await?;
+        }
+        let rid = Uuid::now_v7().to_string();
+        let project = sqlx::query(
+            "SELECT source_strategy_version,source_strategy_json FROM projects WHERE id=?",
+        )
+        .bind(&project_id)
+        .fetch_one(&state.db)
+        .await?;
+        let source_config: Option<String> = project.get("source_strategy_json");
+        let source_config = source_config.ok_or_else(|| {
+            ApiError::conflict("Select and validate a source strategy before accepting webhooks")
+        })?;
+        let secret_snapshot = secret_snapshot(&state, &environment_id).await?;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?)").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(project.get::<i64,_>("source_strategy_version")).bind(source_config).bind(secret_snapshot).bind(&now).bind(&now).execute(&state.db).await?;
+        sqlx::query("INSERT INTO release_events(release_id,to_status,message,created_at) VALUES (?,'queued','Release queued by GitHub webhook',?)")
+            .bind(&rid).bind(&now).execute(&state.db).await?;
+        jobs::enqueue(
+            &state,
+            "release.pipeline",
+            json!({"release_id":rid}),
+            &format!("release.pipeline:{rid}"),
+        )
+        .await?;
+        "queued"
+    } else {
+        "ignored_no_environment"
+    };
+    sqlx::query("INSERT INTO webhook_deliveries(id,provider,delivery_id,event_type,repository_id,ref_name,sender,result,received_at) VALUES (?,'github',?,?,?,?,?,?,?)").bind(Uuid::now_v7().to_string()).bind(delivery).bind(event).bind(repository_id).bind(ref_name).bind(sender).bind(result).bind(Utc::now().to_rfc3339()).execute(&state.db).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn webhook_repository_matches(
+    expected_id: Option<&str>,
+    expected_owner: &str,
+    expected_repository: &str,
+    payload: &Value,
+) -> bool {
+    if let Some(expected_id) = expected_id {
+        return payload
+            .pointer("/repository/id")
+            .map(Value::to_string)
+            .as_deref()
+            == Some(expected_id);
+    }
+    let expected_name = format!("{expected_owner}/{expected_repository}");
+    payload
+        .pointer("/repository/full_name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case(&expected_name))
+}
+
+fn rows_json(rows: Vec<sqlx::sqlite::SqliteRow>, columns: &[&str]) -> Vec<Value> {
+    rows.into_iter()
+        .map(|r| {
+            let mut map = serde_json::Map::new();
+            for column in columns {
+                let value = r
+                    .try_get::<Option<String>, _>(*column)
+                    .ok()
+                    .flatten()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null);
+                map.insert((*column).into(), value);
+            }
+            Value::Object(map)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secure_cookie_flags_follow_the_public_scheme() {
+        let secure = session_cookie("token", true, 60)
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let local = session_cookie("token", false, 60)
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(secure.contains("; Secure"));
+        assert!(secure.contains("; HttpOnly"));
+        assert!(secure.contains("; SameSite=Strict"));
+        assert!(!local.contains("; Secure"));
+    }
+
+    #[test]
+    fn webhook_payload_is_bound_to_the_configured_repository() {
+        let payload = json!({"repository":{"id":42,"full_name":"Acme/API"}});
+        assert!(webhook_repository_matches(None, "acme", "api", &payload));
+        assert!(webhook_repository_matches(
+            Some("42"),
+            "other",
+            "repo",
+            &payload
+        ));
+        assert!(!webhook_repository_matches(
+            Some("43"),
+            "acme",
+            "api",
+            &payload
+        ));
+        assert!(!webhook_repository_matches(None, "acme", "web", &payload));
+    }
+
+    #[test]
+    fn credential_input_is_bounded_before_password_hashing() {
+        assert!(validate_credentials("owner", "short").is_err());
+        assert!(validate_credentials("owner", &"x".repeat(257)).is_err());
+        assert!(validate_credentials("owner", "a safe passphrase").is_ok());
+    }
+
+    #[test]
+    fn setup_origins_and_host_addresses_are_strictly_validated() {
+        assert_eq!(
+            validate_public_url("https://deploy.example.com/").unwrap(),
+            "https://deploy.example.com"
+        );
+        assert!(validate_public_url("http://localhost:8080").is_ok());
+        assert!(validate_public_url("http://deploy.example.com").is_err());
+        assert!(validate_public_url("https://user@example.com").is_err());
+        assert!(validate_public_url("https://example.com/admin").is_err());
+        assert_eq!(
+            validate_host_address("192.168.1.20").unwrap(),
+            "192.168.1.20"
+        );
+        assert!(validate_host_address("host.example.com").is_err());
+    }
+
+    #[test]
+    fn first_run_claim_requires_the_exact_out_of_band_token() {
+        assert!(verify_setup_token(
+            "correct-test-setup-token-value",
+            "correct-test-setup-token-value"
+        ));
+        assert!(!verify_setup_token(
+            "correct-test-setup-token-value",
+            "incorrect-test-setup-token"
+        ));
+        assert!(!verify_setup_token("correct-test-setup-token-value", ""));
+    }
+
+    #[test]
+    fn integration_urls_reject_credential_injection_and_github_impersonation() {
+        assert_eq!(
+            validate_integration_url("github", Some("https://api.github.com/")).unwrap(),
+            "https://api.github.com"
+        );
+        assert!(
+            validate_integration_url("github", Some("https://api.github.com.evil.test")).is_err()
+        );
+        assert!(
+            validate_integration_url("nginx_ui", Some("http://admin:secret@proxy.internal"))
+                .is_err()
+        );
+        assert!(
+            validate_integration_url("nginx_ui", Some("http://proxy.internal:8080/api")).is_ok()
+        );
+    }
+
+    #[test]
+    fn repository_clone_url_is_bound_to_github_identity() {
+        let mut input = ProjectInput {
+            name: "API".into(),
+            slug: "api".into(),
+            description: None,
+            repository: RepositoryInput {
+                owner: "acme".into(),
+                name: "api".into(),
+                clone_url: "https://github.com/acme/api.git".into(),
+                default_branch: None,
+                private: None,
+                integration_id: None,
+            },
+            source_strategy: None,
+        };
+        assert!(validate_project_input(&input).is_ok());
+        input.repository.clone_url = "https://github.com@attacker.example/acme/api.git".into();
+        assert!(validate_project_input(&input).is_err());
+        input.repository.clone_url = "https://github.com/acme/other.git".into();
+        assert!(validate_project_input(&input).is_err());
+    }
+
+    #[test]
+    fn environment_readiness_targets_and_bounds_are_strictly_validated() {
+        let mut input = EnvironmentInput {
+            name: "Production".into(),
+            slug: "production".into(),
+            branch_pattern: "main".into(),
+            trigger_mode: Some("push".into()),
+            auto_deploy: Some(false),
+            approval_required: Some(true),
+            preview_policy: Some("candidate".into()),
+            health_path: Some("/health/ready?deep=true".into()),
+            readiness_timeout_seconds: Some(120),
+            retention_count: Some(5),
+            resource_limits: Some(json!({})),
+        };
+        assert!(validate_environment(&input).is_ok());
+
+        input.health_path = Some("https://attacker.example/health".into());
+        assert!(validate_environment(&input).is_err());
+        input.health_path = Some("//attacker.example/health".into());
+        assert!(validate_environment(&input).is_err());
+        input.health_path = Some("/health".into());
+        input.readiness_timeout_seconds = Some(901);
+        assert!(validate_environment(&input).is_err());
+        input.readiness_timeout_seconds = Some(120);
+        input.retention_count = Some(0);
+        assert!(validate_environment(&input).is_err());
+    }
+}
