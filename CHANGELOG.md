@@ -2,6 +2,34 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.1.0 - 2026-11-24
+
+### Added
+
+- Service-aware Nginx UI managed-ingress reconciliation for public routes, including multi-path host grouping, owned resources, dry-run previews, desired/observed state, and explicit reconcile actions.
+- Atomic promotion and rollback ordering: Nginx UI must apply and report the candidate backend ready before DEPLj changes the active release or retires the previous runtime.
+- Production-readiness gates covering the control plane, local runtime dependencies, failed work, managed routes, protected-route manual actions, and recovery evidence.
+- Owner-authenticated, audited SQLite snapshot downloads using a consistent online `VACUUM INTO` copy. The master key remains deliberately separate.
+- Workload-service selection, TLS policy selection, and actionable integration errors in the route workflow.
+
+### Changed
+
+- Page-level code splitting reduces initial console JavaScript and loads projects, Kubernetes, observability, and operations workspaces on demand.
+- Nginx UI probing now checks the managed-ingress API with the configured service token instead of treating an unauthenticated response as connected.
+- Existing-certificate routes now require the numeric Nginx UI certificate ID; ACME and HTTP-only routes are explicit choices.
+
+### Security
+
+- Nginx ingress writes always use the stable `deplj` owner and `force: false`; owner conflicts fail closed.
+- Failed Nginx applies do not change DEPLj's active deployment, and observed errors remain visible on the route.
+- Database snapshots contain encrypted values and are audited, but never include or reveal the master key.
+
+### Known limitations
+
+- The disposable Linux Docker acceptance matrix and a real target Nginx UI contract run are still required before a 1.0.0 production claim.
+- VoidAuth remains a visible, blocking guided-manual workflow until a safe machine credential contract is verified.
+- Kubernetes workload apply/promotion remains experimental; Docker/Compose is the production runtime for this milestone.
+
 ## 0.0.2 - 2026-11-23
 
 ### Added

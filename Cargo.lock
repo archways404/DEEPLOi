@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "deplj"
-version = "0.0.2"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",

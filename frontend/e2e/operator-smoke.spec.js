@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.0.2',
+  version: '0.1.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
@@ -22,7 +22,7 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Projects')
-  await expect(navigation.getByText('v0.0.2')).toBeVisible()
+  await expect(navigation.getByText('v0.1.0')).toBeVisible()
 })
 
 test('first-run setup accepts a valid origin and deployment address', async ({ page }) => {

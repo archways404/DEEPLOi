@@ -164,7 +164,7 @@ fn validate(manifest: &ApplicationManifest) -> Result<()> {
         }
         if service.role != ServiceRole::Stateless && service.replicas != 1 {
             bail!(
-                "stateful service {} must use exactly one replica in v0.0.2",
+                "stateful service {} must use exactly one replica",
                 service.name
             );
         }

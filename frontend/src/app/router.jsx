@@ -1,50 +1,62 @@
 import { createBrowserRouter, Navigate } from 'react-router'
 import { AppGate, AppLayout, ProjectLayout } from './shells'
-import { AuthPage, SetupPage } from '../pages/auth'
-import { DashboardPage } from '../pages/dashboard'
-import { ProjectsPage, ImportProjectPage, ProjectOverviewPage, EnvironmentsPage, ReleasesPage, ReleaseDetailPage, ProjectSecretsPage } from '../pages/projects'
-import { DeploymentsPage, IntegrationsPage, RoutesPage, ActivityPage, SettingsPage } from '../pages/operations'
-import { NotFoundPage } from '../pages/states'
-import { ClustersPage } from '../pages/clusters'
-import { ObservabilityPage } from '../pages/observability'
+import { LoadingState } from '../components/ui'
+
+const pages = {
+  auth: () => import('../pages/auth'),
+  clusters: () => import('../pages/clusters'),
+  dashboard: () => import('../pages/dashboard'),
+  observability: () => import('../pages/observability'),
+  operations: () => import('../pages/operations'),
+  projects: () => import('../pages/projects'),
+  states: () => import('../pages/states'),
+}
+
+const page = (load, name, props) => async () => {
+  const module = await load()
+  const Component = module[name]
+  return { Component: props ? () => <Component {...props} /> : Component, HydrateFallback: LoadingState }
+}
 
 export const router = createBrowserRouter([
   {
     element: <AppGate />,
+    HydrateFallback: LoadingState,
     children: [
-      { path: '/setup', element: <SetupPage /> },
-      { path: '/login', element: <AuthPage /> },
+      { path: '/setup', lazy: page(pages.auth, 'SetupPage') },
+      { path: '/login', lazy: page(pages.auth, 'AuthPage') },
       {
         element: <AppLayout />,
+        HydrateFallback: LoadingState,
         children: [
           { index: true, element: <Navigate to="/dashboard" replace /> },
-          { path: '/dashboard', element: <DashboardPage /> },
-          { path: '/projects', element: <ProjectsPage /> },
-          { path: '/projects/import', element: <ImportProjectPage /> },
+          { path: '/dashboard', lazy: page(pages.dashboard, 'DashboardPage') },
+          { path: '/projects', lazy: page(pages.projects, 'ProjectsPage') },
+          { path: '/projects/import', lazy: page(pages.projects, 'ImportProjectPage') },
           {
             path: '/projects/:projectId',
             element: <ProjectLayout />,
             children: [
-              { index: true, element: <ProjectOverviewPage /> },
-              { path: 'environments', element: <EnvironmentsPage /> },
-              { path: 'releases', element: <ReleasesPage /> },
-              { path: 'releases/:releaseId', element: <ReleaseDetailPage /> },
-              { path: 'logs', element: <DeploymentsPage embedded /> },
-              { path: 'routes', element: <RoutesPage embedded /> },
-              { path: 'secrets', element: <ProjectSecretsPage /> },
-              { path: 'settings', element: <ProjectOverviewPage settings /> },
+              { index: true, lazy: page(pages.projects, 'ProjectOverviewPage') },
+              { path: 'environments', lazy: page(pages.projects, 'EnvironmentsPage') },
+              { path: 'releases', lazy: page(pages.projects, 'ReleasesPage') },
+              { path: 'releases/:releaseId', lazy: page(pages.projects, 'ReleaseDetailPage') },
+              { path: 'logs', lazy: page(pages.operations, 'DeploymentsPage', { embedded: true }) },
+              { path: 'routes', lazy: page(pages.operations, 'RoutesPage', { embedded: true }) },
+              { path: 'secrets', lazy: page(pages.projects, 'ProjectSecretsPage') },
+              { path: 'settings', lazy: page(pages.projects, 'ProjectOverviewPage', { settings: true }) },
             ],
           },
-          { path: '/deployments', element: <DeploymentsPage /> },
-          { path: '/clusters', element: <ClustersPage /> },
-          { path: '/observability', element: <ObservabilityPage /> },
-          { path: '/integrations', element: <IntegrationsPage /> },
-          { path: '/routes', element: <RoutesPage /> },
-          { path: '/activity', element: <ActivityPage /> },
-          { path: '/settings', element: <SettingsPage /> },
+          { path: '/deployments', lazy: page(pages.operations, 'DeploymentsPage') },
+          { path: '/clusters', lazy: page(pages.clusters, 'ClustersPage') },
+          { path: '/observability', lazy: page(pages.observability, 'ObservabilityPage') },
+          { path: '/integrations', lazy: page(pages.operations, 'IntegrationsPage') },
+          { path: '/routes', lazy: page(pages.operations, 'RoutesPage') },
+          { path: '/activity', lazy: page(pages.operations, 'ActivityPage') },
+          { path: '/settings', lazy: page(pages.operations, 'SettingsPage') },
         ],
       },
-      { path: '*', element: <NotFoundPage /> },
+      { path: '*', lazy: page(pages.states, 'NotFoundPage') },
     ],
   },
 ])

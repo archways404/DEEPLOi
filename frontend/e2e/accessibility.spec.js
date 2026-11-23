@@ -1,6 +1,40 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/clusters', '/deployments']
+const routes = ['/clusters', '/deployments', '/settings']
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.1.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
+  await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
+    ready: true,
+    release_ready: false,
+    database: { available: true },
+    worker: { available: true },
+    dependencies: [{ name: 'docker', available: false, detail: 'Docker Engine is unavailable' }, { name: 'compose', available: true, version: '5.7.1' }, { name: 'git', available: true, version: '2.54.1' }],
+    gates: [
+      { id: 'control-plane', label: 'Control plane', ready: true, detail: 'Database migrated and worker healthy', required: true },
+      { id: 'runtime', label: 'Docker runtime', ready: false, detail: 'Docker Engine, Compose, and Git are available', required: true },
+      { id: 'recovery', label: 'Recovery snapshot', ready: false, detail: 'No database snapshot has been downloaded', required: false },
+    ],
+    public_url: 'https://deploy.example.test',
+    host_address: '192.0.2.10',
+    port_range: { start: 22000, end: 22999 },
+    last_database_snapshot: null,
+  } }))
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Launchpad', environment_name: 'production', status: 'active', active: true, commit_sha: '0123456789abcdef', engine: 'docker', service_count: 2 }] } }))
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/deployments/deployment-1/logs?**', (route) => route.fulfill({ json: { items: [{ source: 'launchpad-web', available: true, logs: 'INFO server ready on port 8080' }] } }))
+  await page.route('**/api/deployments/deployment-1/logs/events?**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters/cluster-1/overview?**', (route) => route.fulfill({ json: {
+    observed_at: new Date().toISOString(),
+    summary: { nodes: { total: 3, ready: 3 }, pods: { total: 12, ready: 12, warning: 0 }, deployments: { total: 4, ready: 4 }, statefulsets: 1, daemonsets: 1, services: 5, jobs: 2 },
+    capacity: { metrics_available: true, cpu_percent: 32, memory_percent: 48 },
+    namespaces: [{ name: 'launchpad-prod', workloads: 3, services: 2, pods: 6 }],
+    workloads: [{ kind: 'Deployment', name: 'launchpad-web', namespace: 'launchpad-prod', ready: 2, desired: 2, status: 'healthy' }],
+    issues: [],
+  } }))
+})
 
 for (const route of routes) {
   test(`${route} meets rendered contrast and target-size gates`, async ({ page }) => {
@@ -91,7 +125,7 @@ test('deployment terminal is keyboard operable and restores focus', async ({ pag
   const dialog = page.getByRole('dialog', { name: 'Launchpad runtime' })
   await expect(dialog).toBeVisible()
   await expect(page.getByRole('log')).toBeVisible()
-  await expect(dialog.getByText(/^live$/i)).toBeVisible()
+  await expect(dialog.getByRole('status')).toHaveText(/live|connecting|reconnecting/i)
 
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()

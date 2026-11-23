@@ -6,18 +6,21 @@ import {
   CloudCog,
   Container,
   ExternalLink,
+  FileSearch,
   GitBranch,
   KeyRound,
   Network,
+  Download,
   Plus,
   Route as RouteIcon,
+  RefreshCw,
   Server,
   ShieldCheck,
   Square,
   TerminalSquare,
   Waypoints,
 } from "lucide-react";
-import { api, queries } from "../lib/api";
+import { api, downloadApi, queries } from "../lib/api";
 import {
   Button,
   Card,
@@ -374,9 +377,10 @@ export function RoutesPage({ embedded = false }) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({
     environment_id: "",
+    service_name: "",
     domain: "",
     path: "/",
-    tls_mode: "existing",
+    tls_mode: "acme",
     certificate_ref: "",
     dns_mode: "none",
     dns_value: "",
@@ -393,6 +397,9 @@ export function RoutesPage({ embedded = false }) {
   if (routes.isLoading || environments.isLoading) return <LoadingState />;
   if (routes.error || environments.error)
     return <ErrorState error={routes.error || environments.error} />;
+  const selectedEnvironment = environments.data.items.find(
+    (environment) => environment.id === form.environment_id,
+  );
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -409,6 +416,10 @@ export function RoutesPage({ embedded = false }) {
               ...form,
               environment_id:
                 form.environment_id || environments.data.items[0]?.id || "",
+              service_name:
+                form.service_name ||
+                environments.data.items[0]?.route_targets?.[0]?.name ||
+                "",
             });
             setOpen(true);
           }}
@@ -420,39 +431,7 @@ export function RoutesPage({ embedded = false }) {
       <div className="mt-6 grid gap-4">
         {routes.data.items.length ? (
           routes.data.items.map((route) => (
-            <Card
-              key={route.id}
-              className="grid gap-4 sm:grid-cols-[auto_1fr_auto] sm:items-center"
-            >
-              <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-surface-muted">
-                <RouteIcon className="size-4" />
-              </span>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-mono text-sm font-semibold">
-                    {route.domain}
-                    {route.path}
-                  </p>
-                  <Status value={route.status} />
-                </div>
-                <p className="mt-2 text-xs text-muted">
-                  {route.project_name} · {route.environment_name} ·{" "}
-                  {titleCase(route.tls_mode)} TLS ·{" "}
-                  {route.protection_mode === "voidauth"
-                    ? "VoidAuth protected"
-                    : "Public"}
-                </p>
-              </div>
-              <a
-                className="inline-flex min-h-9 items-center justify-center rounded-[var(--radius-sm)] px-3 hover:bg-surface-muted"
-                href={`https://${route.domain}${route.path}`}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`Open ${route.domain}`}
-              >
-                <ExternalLink className="size-4" />
-              </a>
-            </Card>
+            <ManagedRouteCard key={route.id} route={route} />
           ))
         ) : (
           <EmptyState
@@ -473,7 +452,12 @@ export function RoutesPage({ embedded = false }) {
               Cancel
             </Button>
             <Button
-              disabled={!form.environment_id || !form.domain}
+              disabled={
+                !form.environment_id ||
+                !form.service_name ||
+                !form.domain ||
+                (form.tls_mode === "existing" && !form.certificate_ref)
+              }
               loading={save.isPending}
               onClick={() => save.mutate()}
             >
@@ -486,11 +470,33 @@ export function RoutesPage({ embedded = false }) {
           <SelectField
             label="Environment"
             value={form.environment_id}
-            onChange={(value) => setForm({ ...form, environment_id: value })}
+            onChange={(value) => {
+              const environment = environments.data.items.find(
+                (item) => item.id === value,
+              );
+              setForm({
+                ...form,
+                environment_id: value,
+                service_name: environment?.route_targets?.[0]?.name || "",
+              });
+            }}
             options={environments.data.items.map((environment) => ({
               value: environment.id,
               label: `${environment.project_name} · ${environment.name}`,
             }))}
+          />
+          <SelectField
+            label="Routed service"
+            value={form.service_name}
+            onChange={(value) => setForm({ ...form, service_name: value })}
+            options={(selectedEnvironment?.route_targets || []).map((target) => ({
+              value: target.name,
+              label: target.name,
+              detail: `Container port ${target.port}`,
+            }))}
+            placeholder="No routed service available"
+            hint="Traffic for this path follows this service across promotions and rollbacks."
+            disabled={!selectedEnvironment?.route_targets?.length}
           />
           <Input
             label="Domain"
@@ -503,40 +509,139 @@ export function RoutesPage({ embedded = false }) {
             value={form.path}
             onChange={(e) => setForm({ ...form, path: e.target.value })}
           />
-          <Input
-            label="Existing certificate reference"
-            value={form.certificate_ref}
-            onChange={(e) =>
-              setForm({ ...form, certificate_ref: e.target.value })
-            }
+          <SelectField
+            label="TLS policy"
+            value={form.tls_mode}
+            onChange={(value) => setForm({ ...form, tls_mode: value })}
+            options={[
+              { value: "acme", label: "Automatic ACME", detail: "Nginx UI issues and renews the certificate" },
+              { value: "existing", label: "Existing certificate", detail: "Use a certificate already stored in Nginx UI" },
+              { value: "none", label: "HTTP only", detail: "No certificate or HTTPS redirect" },
+            ]}
           />
+          {form.tls_mode === "existing" && (
+            <Input
+              label="Nginx UI certificate ID"
+              inputMode="numeric"
+              value={form.certificate_ref}
+              onChange={(e) =>
+                setForm({ ...form, certificate_ref: e.target.value })
+              }
+              hint="Use the numeric ID shown on the certificate detail page."
+            />
+          )}
           <div>
             <p className="mb-2 text-sm font-medium">Access policy</p>
-            <div className="grid grid-cols-2 gap-2" role="radiogroup">
+            <div className="grid grid-cols-2 gap-2">
               {[
                 ["public", "Public"],
                 ["voidauth", "VoidAuth"],
               ].map(([value, label]) => (
-                <button
+                <label
                   key={value}
-                  type="button"
-                  role="radio"
-                  aria-checked={form.protection_mode === value}
-                  className={`flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm ${form.protection_mode === value ? "border-accent bg-accent-soft" : ""}`}
-                  onClick={() => setForm({ ...form, protection_mode: value })}
+                  className={`flex min-h-11 cursor-pointer items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm focus-within:ring-2 focus-within:ring-accent ${form.protection_mode === value ? "border-accent bg-accent-soft" : ""}`}
                 >
+                  <input
+                    className="sr-only"
+                    type="radio"
+                    name="route-access-policy"
+                    value={value}
+                    checked={form.protection_mode === value}
+                    onChange={() => setForm({ ...form, protection_mode: value })}
+                  />
                   {label}
                   {form.protection_mode === value && (
                     <Check className="size-4" />
                   )}
-                </button>
+                </label>
               ))}
             </div>
+            {form.protection_mode === "voidauth" && (
+              <p className="mt-2 text-xs leading-5 text-warning" role="status">
+                VoidAuth remains a guided manual gate. DEPLj will not move traffic until that workflow is verified.
+              </p>
+            )}
           </div>
           {save.error && <ErrorState error={save.error} />}
         </div>
       </Dialog>
     </div>
+  );
+}
+
+function ManagedRouteCard({ route }) {
+  const client = useQueryClient();
+  const [preview, setPreview] = useState(null);
+  const previewRoute = useMutation({
+    mutationFn: () => api(`/routes/${route.id}/preview`, { method: "POST" }),
+    onSuccess: (data) => setPreview(data),
+  });
+  const reconcile = useMutation({
+    mutationFn: () => api(`/routes/${route.id}/reconcile`, { method: "POST" }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["routes"] }),
+  });
+  const observedPhase = route.observed_state?.status?.phase || route.observed_state?.phase;
+  const observedMessage = route.observed_state?.message;
+  return (
+    <Card className="grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)_auto] lg:items-start">
+      <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-surface-muted">
+        <RouteIcon className="size-4" aria-hidden="true" />
+      </span>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="break-all font-mono text-sm font-semibold">
+            {route.domain}{route.path}
+          </p>
+          <Status value={route.status} />
+        </div>
+        <p className="mt-2 text-xs leading-5 text-muted">
+          {route.project_name} · {route.environment_name} · {route.service_name || "Unassigned service"} · {titleCase(route.tls_mode)} TLS · {route.protection_mode === "voidauth" ? "VoidAuth protected" : "Public"}
+        </p>
+        {observedPhase && (
+          <p className="mt-2 text-xs leading-5 text-muted">
+            Observed by Nginx UI: <span className="font-medium text-foreground">{observedPhase}</span>
+            {observedMessage ? ` · ${observedMessage}` : ""}
+          </p>
+        )}
+        {(previewRoute.error || reconcile.error) && (
+          <div className="mt-3"><ErrorState error={previewRoute.error || reconcile.error} /></div>
+        )}
+        <details className="mt-3 rounded-[var(--radius-sm)] border bg-surface-inset px-3 py-2 text-xs">
+          <summary className="cursor-pointer font-medium">Desired and observed state</summary>
+          <div className="mt-3 grid gap-3 xl:grid-cols-2">
+            <pre className="scroll-cue overflow-x-auto rounded-[var(--radius-sm)] bg-surface p-3 font-mono leading-5 text-muted">{JSON.stringify(route.desired_state, null, 2)}</pre>
+            <pre className="scroll-cue overflow-x-auto rounded-[var(--radius-sm)] bg-surface p-3 font-mono leading-5 text-muted">{JSON.stringify(route.observed_state, null, 2)}</pre>
+          </div>
+        </details>
+      </div>
+      <div className="flex flex-wrap gap-2 lg:justify-end">
+        <Button variant="secondary" size="sm" loading={previewRoute.isPending} onClick={() => previewRoute.mutate()}>
+          <FileSearch className="size-4" aria-hidden="true" />Preview
+        </Button>
+        <Button size="sm" loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
+          <RefreshCw className="size-4" aria-hidden="true" />Reconcile
+        </Button>
+        <a
+          className="inline-flex min-h-[var(--control-sm)] items-center justify-center rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted"
+          href={`${route.tls_mode === "none" ? "http" : "https"}://${route.domain}${route.path}`}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={`Open ${route.domain}`}
+        >
+          <ExternalLink className="size-4" aria-hidden="true" />
+        </a>
+      </div>
+      <Dialog
+        open={Boolean(preview)}
+        onClose={() => setPreview(null)}
+        title="Nginx configuration preview"
+        description="Dry-run output from Nginx UI. No traffic or managed files were changed."
+        size="lg"
+        actions={<Button variant="secondary" onClick={() => setPreview(null)}>Close preview</Button>}
+      >
+        <pre className="scroll-cue max-h-[60vh] overflow-auto rounded-[var(--radius-md)] border bg-surface-inset p-4 font-mono text-xs leading-5 text-muted">{JSON.stringify(preview, null, 2)}</pre>
+      </Dialog>
+    </Card>
   );
 }
 
@@ -594,10 +699,15 @@ export function ActivityPage() {
 }
 
 export function SettingsPage() {
+  const client = useQueryClient();
   const diagnostics = useQuery({
     queryKey: ["diagnostics"],
     queryFn: queries.diagnostics,
     refetchInterval: 30000,
+  });
+  const backup = useMutation({
+    mutationFn: () => downloadApi("/backups/database", "deplj-control-plane.db"),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["diagnostics"] }),
   });
   if (diagnostics.isLoading) return <LoadingState />;
   if (diagnostics.error)
@@ -624,14 +734,36 @@ export function SettingsPage() {
   return (
     <div>
       <Header
-        eyebrow="Installation readiness"
-        title="Settings"
-        description="The control plane reports partial configuration instead of accepting it silently."
+        eyebrow="Release operations"
+        title="Readiness and recovery"
+        description="DEPLj keeps release blockers explicit and gives operators a consistent control-plane snapshot without exposing the master key."
       />
+      <Card className="mt-7" tone={data.release_ready ? "default" : "accent"}>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="font-mono text-xs font-semibold uppercase tracking-[0.12em] text-muted">Production gate</p>
+            <h2 className="mt-2 text-2xl font-semibold tracking-tight">{data.release_ready ? "This installation is operationally ready" : "Resolve the required checks before release"}</h2>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-muted">Optional recovery evidence improves confidence but does not replace a restore drill with the matching master key.</p>
+          </div>
+          <Status value={data.release_ready ? "ready" : "manual_action_required"} />
+        </div>
+        <div className="mt-6 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {data.gates.map((gate) => (
+            <div key={gate.id} className="rounded-[var(--radius-md)] border bg-surface-raised p-4">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm font-semibold">{gate.label}</p>
+                <Status value={gate.ready ? "ready" : gate.required ? "failed" : "manual_action_required"} />
+              </div>
+              <p className="mt-3 text-xs leading-5 text-muted">{gate.detail}</p>
+              <p className="mt-3 font-mono text-[0.6875rem] uppercase tracking-[0.08em] text-muted">{gate.required ? "Required" : "Recommended evidence"}</p>
+            </div>
+          ))}
+        </div>
+      </Card>
       <div className="mt-7 grid gap-5 lg:grid-cols-[1.4fr_1fr]">
         <Card>
-          <div className="flex items-start justify-between">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-lg font-semibold">Required release checks</h2>
               <p className="mt-2 text-sm text-muted">
                 Database, worker, Docker, Compose, and Git must all be available
@@ -644,9 +776,9 @@ export function SettingsPage() {
             {checks.map((item) => (
               <div
                 key={item.name}
-                className="flex items-center justify-between gap-4 py-4"
+                className="flex min-w-0 items-center justify-between gap-4 py-4"
               >
-                <div className="flex items-center gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <span className="grid size-9 place-items-center rounded-[var(--radius-sm)] bg-surface-muted">
                     {item.name === "docker" ? (
                       <Container className="size-4" />
@@ -658,7 +790,7 @@ export function SettingsPage() {
                       <Server className="size-4" />
                     )}
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-sm font-semibold">{item.label}</p>
                     <p className="mt-1 max-w-lg truncate text-xs text-muted">
                       {item.version || item.detail}
@@ -670,7 +802,7 @@ export function SettingsPage() {
             ))}
           </div>
         </Card>
-        <div className="grid content-start gap-5">
+        <div className="grid min-w-0 content-start gap-5">
           <Card>
             <Server className="size-5 text-muted" />
             <p className="mt-4 text-xs font-semibold uppercase tracking-[0.12em] text-muted">
@@ -697,6 +829,12 @@ export function SettingsPage() {
               together. A database backup without the key cannot recover
               encrypted values.
             </p>
+            <Button className="mt-5 w-full" loading={backup.isPending} onClick={() => backup.mutate()}>
+              <Download className="size-4" aria-hidden="true" />Download database snapshot
+            </Button>
+            {data.last_database_snapshot && <p className="mt-3 text-xs leading-5 text-muted">Last generated {formatTime(data.last_database_snapshot)}</p>}
+            {backup.error && <div className="mt-3"><ErrorState error={backup.error} /></div>}
+            <p className="mt-3 text-xs leading-5 text-warning">The snapshot contains encrypted credentials. Store it securely and back up the exact master key separately.</p>
           </Card>
           <Card className="bg-danger-soft">
             <div className="flex gap-3 text-danger">

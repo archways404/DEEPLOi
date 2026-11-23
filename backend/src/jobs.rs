@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{AppState, domain::ReleaseStatus, runtime};
+use crate::{AppState, domain::ReleaseStatus, ingress, runtime};
 
 pub async fn enqueue(
     state: &AppState,
@@ -382,13 +382,25 @@ async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Resul
     if current != "ready" && current != "promoting" {
         bail!("release cannot be promoted from {current}");
     }
-    ensure_routes_reconciled(state, &environment_id).await?;
     if current == "ready" {
         transition_release(
             state,
             release_id,
             ReleaseStatus::Promoting,
             "Promotion checks passed; switching the active deployment",
+        )
+        .await?;
+    }
+    let reconciled =
+        ingress::reconcile_environment_routes(state, &environment_id, release_id).await?;
+    if !reconciled.is_empty() {
+        event(
+            state,
+            job_id,
+            "info",
+            "routes_reconciled",
+            "Nginx UI applied the candidate backends before activation",
+            json!({"ingresses": reconciled}),
         )
         .await?;
     }
@@ -538,9 +550,21 @@ async fn run_rollback(state: &AppState, job_id: &str, payload: &Value) -> Result
             .bind(release_id)
             .fetch_one(&state.db)
             .await?;
-    ensure_routes_reconciled(state, &environment_id).await?;
     let ctx = runtime::start_retained(state, job_id, release_id).await?;
     runtime::verify(state, job_id, &ctx).await?;
+    let reconciled =
+        ingress::reconcile_environment_routes(state, &environment_id, release_id).await?;
+    if !reconciled.is_empty() {
+        event(
+            state,
+            job_id,
+            "info",
+            "rollback_routes_reconciled",
+            "Nginx UI restored the retained backends before rollback activation",
+            json!({"ingresses": reconciled}),
+        )
+        .await?;
+    }
     let previous_releases = sqlx::query_scalar::<_, String>(
         "SELECT release_id FROM deployments WHERE environment_id=? AND active=1 AND release_id<>?",
     )
@@ -584,19 +608,6 @@ async fn run_rollback(state: &AppState, job_id: &str, payload: &Value) -> Result
             )
             .await?;
         }
-    }
-    Ok(())
-}
-
-async fn ensure_routes_reconciled(state: &AppState, environment_id: &str) -> Result<()> {
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routes WHERE environment_id=?")
-        .bind(environment_id)
-        .fetch_one(&state.db)
-        .await?;
-    if total > 0 {
-        bail!(
-            "managed route switching is capability-gated until the target Nginx UI contract is configured; traffic remains unchanged"
-        );
     }
     Ok(())
 }

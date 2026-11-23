@@ -24,7 +24,7 @@ const navigationGroups = [
   { label: 'Observe', items: [['/observability', 'Observability', Radar], ['/activity', 'Activity', Activity], ['/settings', 'Settings', Settings]] },
 ]
 
-const routeTitles = { dashboard: 'Operations overview', projects: 'Project inventory', deployments: 'Runtime deployments', clusters: 'Kubernetes', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Installation' }
+const routeTitles = { dashboard: 'Operations overview', projects: 'Project inventory', deployments: 'Runtime deployments', clusters: 'Kubernetes', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
 
 export function AppLayout() {
   const [open, setOpen] = useState(false)
@@ -41,6 +41,9 @@ export function AppLayout() {
   useEffect(() => {
     document.title = `${routeTitles[rootRoute] || 'Project workspace'} · DEPLj`
   }, [rootRoute])
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+  }, [location.pathname])
   useEffect(() => {
     const stream = new EventSource('/api/events')
     stream.onmessage = () => {
@@ -77,7 +80,7 @@ export function AppLayout() {
 }
 
 function Brand({ inverse = false }) {
-  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v0.0.2</span></NavLink>
+  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v0.1.0</span></NavLink>
 }
 
 const projectTabs = [['', 'Overview'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Secrets'], ['settings', 'Settings']]

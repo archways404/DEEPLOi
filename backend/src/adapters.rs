@@ -102,7 +102,10 @@ pub async fn probe_http_integration(
     token: Option<&str>,
 ) -> CapabilityProbe {
     let endpoint = match kind {
-        "nginx_ui" => format!("{}/api/", base_url.trim_end_matches('/')),
+        "nginx_ui" => format!(
+            "{}/api/ingresses?owner=deplj",
+            base_url.trim_end_matches('/')
+        ),
         "voidauth" => format!("{}/api/admin/proxyauths", base_url.trim_end_matches('/')),
         "github" => "https://api.github.com/user".to_owned(),
         _ => base_url.to_owned(),
@@ -114,10 +117,10 @@ pub async fn probe_http_integration(
     match request.send().await {
         Ok(response) => {
             let code = response.status();
-            let reachable = code.is_success() || code.as_u16() == 401 || code.as_u16() == 403;
+            let reachable = code.is_success();
             let capabilities = match (kind, code.is_success()) {
                 ("github", true) => vec!["repositories:read".into(), "webhooks:conditional".into()],
-                ("nginx_ui", true) => vec!["api:reachable".into(), "ingress:discover".into()],
+                ("nginx_ui", true) => vec!["api:read".into(), "ingress:reconcile".into()],
                 ("voidauth", true) => vec!["proxyauth:interactive_admin".into()],
                 _ => vec![],
             };

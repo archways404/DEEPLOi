@@ -1,6 +1,6 @@
 services:
   deplj:
-    image: ghcr.io/deplj/deplj:0.0.2
+    image: ghcr.io/deplj/deplj:0.1.0
     restart: unless-stopped
     ports:
       - "8080:8080"

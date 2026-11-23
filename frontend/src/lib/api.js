@@ -27,6 +27,27 @@ export async function api(path, options = {}) {
   return data
 }
 
+export async function downloadApi(path, fallbackName) {
+  const headers = new Headers()
+  if (csrfToken) headers.set('x-csrf-token', csrfToken)
+  const response = await fetch(`/api${path}`, { method: 'POST', headers, credentials: 'same-origin' })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(data.error?.message || `Download failed with status ${response.status}`)
+  }
+  const disposition = response.headers.get('content-disposition') || ''
+  const filename = disposition.match(/filename="([^"]+)"/)?.[1] || fallbackName
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+  return filename
+}
+
 export const queries = {
   dashboard: () => api('/dashboard'),
   projects: () => api('/projects'),

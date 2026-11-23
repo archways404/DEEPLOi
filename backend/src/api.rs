@@ -43,6 +43,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/me", get(me))
         .route("/dashboard", get(dashboard))
         .route("/diagnostics", get(diagnostics))
+        .route("/backups/database", post(database_backup))
         .route("/clusters", get(list_clusters).post(upsert_cluster))
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
@@ -87,6 +88,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/integrations/{id}/test", post(test_integration))
         .route("/routes", get(list_routes).post(upsert_route))
+        .route("/routes/{id}/preview", post(preview_route))
+        .route("/routes/{id}/reconcile", post(reconcile_route))
         .route("/deployments", get(list_deployments))
         .route("/deployments/{id}", get(get_deployment))
         .route("/deployments/{id}/logs", get(deployment_logs))
@@ -688,9 +691,95 @@ async fn diagnostics(
         db_ok && worker && dependencies.iter().all(|dependency| dependency.available);
     let host_address = state.effective_host_address().await;
     let public_url = state.effective_public_url().await;
+    let failed_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status='failed'")
+        .fetch_one(&state.db)
+        .await?;
+    let public_routes: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM routes WHERE protection_mode='public'")
+            .fetch_one(&state.db)
+            .await?;
+    let active_public_routes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM routes WHERE protection_mode='public' AND status='active'",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let manual_routes: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM routes WHERE status='manual_action_required'")
+            .fetch_one(&state.db)
+            .await?;
+    let nginx_connected: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM integrations WHERE kind='nginx_ui' AND status='connected'",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let last_snapshot: Option<String> = sqlx::query_scalar::<_, String>(
+        "SELECT value_json FROM settings WHERE key='last_database_snapshot'",
+    )
+    .fetch_optional(&state.db)
+    .await?
+    .and_then(|raw| serde_json::from_str::<String>(&raw).ok());
+    let dependency_ready = dependencies.iter().all(|dependency| dependency.available);
+    let route_ready =
+        public_routes == 0 || (nginx_connected > 0 && public_routes == active_public_routes);
+    let release_ready = required_ready && failed_jobs == 0 && route_ready && manual_routes == 0;
+    let gates = vec![
+        json!({"id":"control-plane","label":"Control plane","ready":db_ok && worker,"detail":"Database migrated and durable worker heartbeat observed","required":true}),
+        json!({"id":"runtime","label":"Docker runtime","ready":dependency_ready,"detail":"Docker Engine, Compose, and Git are available","required":true}),
+        json!({"id":"failed-jobs","label":"Failed work","ready":failed_jobs == 0,"detail":format!("{failed_jobs} failed job(s) require review"),"required":true}),
+        json!({"id":"routes","label":"Managed routes","ready":route_ready,"detail":if public_routes == 0 {"No public routes require reconciliation".to_owned()} else {format!("{active_public_routes} of {public_routes} public routes are observed active")},"required":public_routes > 0}),
+        json!({"id":"voidauth","label":"Protected routes","ready":manual_routes == 0,"detail":format!("{manual_routes} protected route(s) still require guided verification"),"required":manual_routes > 0}),
+        json!({"id":"recovery","label":"Recovery snapshot","ready":last_snapshot.is_some(),"detail":last_snapshot.as_ref().map(|value|format!("Last database snapshot: {value}")).unwrap_or_else(||"No database snapshot has been downloaded from this installation".into()),"required":false}),
+    ];
     Ok(axum::Json(
-        json!({"ready":required_ready,"demo_mode":state.config.demo_mode,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"public_url":public_url,"host_address":host_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
+        json!({"ready":required_ready,"release_ready":release_ready,"demo_mode":state.config.demo_mode,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"gates":gates,"last_database_snapshot":last_snapshot,"public_url":public_url,"host_address":host_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
     ))
+}
+
+async fn database_backup(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<Response> {
+    let user = require_auth(&headers, &state, true).await?;
+    let backup_dir = state.config.data_dir.join("backups");
+    fs::create_dir_all(&backup_dir).map_err(anyhow::Error::from)?;
+    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let filename = format!("deplj-control-plane-{stamp}.db");
+    let path = backup_dir.join(format!("{}-{filename}", Uuid::now_v7()));
+    let path_text = path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("backup path is not valid UTF-8"))?;
+    let result = sqlx::query("VACUUM INTO ?")
+        .bind(path_text)
+        .execute(&state.db)
+        .await;
+    if let Err(error) = result {
+        let _ = fs::remove_file(&path);
+        return Err(anyhow::anyhow!("creating consistent SQLite snapshot: {error}").into());
+    }
+    let bytes = fs::read(&path).map_err(anyhow::Error::from)?;
+    let _ = fs::remove_file(&path);
+    let created_at = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO settings(key,value_json,updated_at) VALUES ('last_database_snapshot',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at")
+        .bind(json!(created_at).to_string()).bind(&created_at).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "backup.database.download",
+        "installation",
+        None,
+        "success",
+        json!({"filename":filename,"bytes":bytes.len()}),
+    )
+    .await?;
+    let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+        .map_err(anyhow::Error::from)?;
+    let mut response = Bytes::from(bytes).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.sqlite3"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_DISPOSITION, disposition);
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -1722,7 +1811,7 @@ async fn list_environments(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
+    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
     ))
@@ -1733,7 +1822,7 @@ async fn list_all_environments(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
+    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
         .fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
@@ -1741,7 +1830,25 @@ async fn list_all_environments(
 }
 
 fn environment_json(r: sqlx::sqlite::SqliteRow) -> Value {
-    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
+    let route_targets = r
+        .try_get::<Option<String>, _>("source_strategy_json")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<SourceStrategy>(&raw).ok())
+        .map(|strategy| match strategy {
+            SourceStrategy::Compose {
+                routed_services, ..
+            } => routed_services
+                .into_iter()
+                .map(|service| json!({"name":service.service,"port":service.port}))
+                .collect::<Vec<_>>(),
+            SourceStrategy::Dockerfile { runtime_port, .. }
+            | SourceStrategy::Command { runtime_port, .. } => {
+                vec![json!({"name":"app","port":runtime_port})]
+            }
+        })
+        .unwrap_or_default();
+    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"route_targets":route_targets,"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
 }
 
 fn validate_environment(i: &EnvironmentInput) -> ApiResult<()> {
@@ -2399,6 +2506,7 @@ async fn test_integration(
 struct RouteInput {
     id: Option<String>,
     environment_id: String,
+    service_name: String,
     domain: String,
     path: Option<String>,
     tls_mode: Option<String>,
@@ -2413,8 +2521,8 @@ async fn list_routes(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT r.id,r.environment_id,r.domain,r.path,r.tls_mode,r.certificate_ref,r.dns_mode,r.dns_value,r.protection_mode,r.allowed_groups_json,r.status,r.updated_at,p.name project_name,e.name environment_name FROM routes r JOIN environments e ON e.id=r.environment_id JOIN projects p ON p.id=e.project_id ORDER BY r.domain,r.path").fetch_all(&state.db).await?;
-    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"environment_id":r.get::<String,_>("environment_id"),"domain":r.get::<String,_>("domain"),"path":r.get::<String,_>("path"),"tls_mode":r.get::<String,_>("tls_mode"),"certificate_ref":r.get::<Option<String>,_>("certificate_ref"),"dns_mode":r.get::<String,_>("dns_mode"),"dns_value":r.get::<Option<String>,_>("dns_value"),"protection_mode":r.get::<String,_>("protection_mode"),"allowed_groups":serde_json::from_str::<Value>(r.get::<String,_>("allowed_groups_json").as_str()).unwrap_or(json!([])),"status":r.get::<String,_>("status"),"updated_at":r.get::<String,_>("updated_at"),"project_name":r.get::<String,_>("project_name"),"environment_name":r.get::<String,_>("environment_name")})).collect::<Vec<_>>();
+    let rows=sqlx::query("SELECT r.id,r.environment_id,r.service_name,r.domain,r.path,r.tls_mode,r.certificate_ref,r.dns_mode,r.dns_value,r.protection_mode,r.allowed_groups_json,r.desired_state_json,r.observed_state_json,r.external_resource_id,r.status,r.content_hash,r.updated_at,p.name project_name,e.name environment_name FROM routes r JOIN environments e ON e.id=r.environment_id JOIN projects p ON p.id=e.project_id ORDER BY r.domain,r.path").fetch_all(&state.db).await?;
+    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"environment_id":r.get::<String,_>("environment_id"),"service_name":r.get::<Option<String>,_>("service_name"),"domain":r.get::<String,_>("domain"),"path":r.get::<String,_>("path"),"tls_mode":r.get::<String,_>("tls_mode"),"certificate_ref":r.get::<Option<String>,_>("certificate_ref"),"dns_mode":r.get::<String,_>("dns_mode"),"dns_value":r.get::<Option<String>,_>("dns_value"),"protection_mode":r.get::<String,_>("protection_mode"),"allowed_groups":serde_json::from_str::<Value>(r.get::<String,_>("allowed_groups_json").as_str()).unwrap_or(json!([])),"desired_state":serde_json::from_str::<Value>(r.get::<String,_>("desired_state_json").as_str()).unwrap_or(json!({})),"observed_state":serde_json::from_str::<Value>(r.get::<String,_>("observed_state_json").as_str()).unwrap_or(json!({})),"external_resource_id":r.get::<Option<String>,_>("external_resource_id"),"content_hash":r.get::<Option<String>,_>("content_hash"),"status":r.get::<String,_>("status"),"updated_at":r.get::<String,_>("updated_at"),"project_name":r.get::<String,_>("project_name"),"environment_name":r.get::<String,_>("environment_name")})).collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
 }
 
@@ -2427,21 +2535,86 @@ async fn upsert_route(
     let domain = normalize_domain(&i.domain)
         .ok_or_else(|| ApiError::bad_request("A valid public domain is required"))?;
     let path = i.path.unwrap_or_else(|| "/".into());
-    if !path.starts_with('/') || path.contains("..") {
+    if !path.starts_with('/')
+        || path.contains("..")
+        || path
+            .chars()
+            .any(|character| matches!(character, ' ' | ';' | '{' | '}' | '\"' | '#' | '\n' | '\r'))
+    {
         return Err(ApiError::bad_request(
             "Route path must be an absolute URL path",
         ));
     }
+    let service_name = i.service_name.trim();
+    if service_name.is_empty()
+        || service_name.len() > 128
+        || !service_name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
+    {
+        return Err(ApiError::bad_request("Select a valid routed service"));
+    }
+    let strategy_json: Option<String> = sqlx::query_scalar("SELECT p.source_strategy_json FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.id=?")
+        .bind(&i.environment_id).fetch_optional(&state.db).await?.flatten();
+    let target_exists = strategy_json
+        .and_then(|raw| serde_json::from_str::<SourceStrategy>(&raw).ok())
+        .is_some_and(|strategy| match strategy {
+            SourceStrategy::Compose {
+                routed_services, ..
+            } => routed_services
+                .iter()
+                .any(|service| service.service == service_name),
+            SourceStrategy::Dockerfile { .. } | SourceStrategy::Command { .. } => {
+                service_name == "app"
+            }
+        });
+    if !target_exists {
+        return Err(ApiError::bad_request(
+            "The selected service is not routed by this project's deployment strategy",
+        ));
+    }
+    let conflicting_environment: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM routes WHERE domain=? AND environment_id<>?")
+            .bind(&domain)
+            .bind(&i.environment_id)
+            .fetch_one(&state.db)
+            .await?;
+    if conflicting_environment > 0 {
+        return Err(ApiError::conflict(
+            "All paths for one domain must belong to the same environment",
+        ));
+    }
     let id = i.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let protection = i.protection_mode.unwrap_or_else(|| "public".into());
+    if !["public", "voidauth"].contains(&protection.as_str()) {
+        return Err(ApiError::bad_request("Unsupported access policy"));
+    }
+    let tls_mode = i.tls_mode.as_deref().unwrap_or("acme");
+    if !["none", "acme", "existing", "cert"].contains(&tls_mode) {
+        return Err(ApiError::bad_request("Unsupported TLS mode"));
+    }
+    if matches!(tls_mode, "existing" | "cert")
+        && i.certificate_ref
+            .as_deref()
+            .and_then(|value| value.parse::<i64>().ok())
+            .is_none()
+    {
+        return Err(ApiError::bad_request(
+            "Existing TLS requires a numeric Nginx UI certificate ID",
+        ));
+    }
+    let dns_mode = i.dns_mode.as_deref().unwrap_or("none");
+    if !["none", "manual", "dns01"].contains(&dns_mode) {
+        return Err(ApiError::bad_request("Unsupported DNS mode"));
+    }
     let status = if protection == "voidauth" {
         "manual_action_required"
     } else {
         "pending"
     };
-    let desired = json!({"domain":domain,"path":path,"tls_mode":i.tls_mode.as_deref().unwrap_or("existing"),"dns_mode":i.dns_mode.as_deref().unwrap_or("none"),"protection_mode":protection});
+    let desired = json!({"domain":domain,"path":path,"service_name":service_name,"tls_mode":tls_mode,"certificate_ref":i.certificate_ref,"dns_mode":dns_mode,"dns_value":i.dns_value,"protection_mode":protection});
     let now = Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO routes(id,environment_id,domain,path,tls_mode,certificate_ref,dns_mode,dns_value,protection_mode,allowed_groups_json,desired_state_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET environment_id=excluded.environment_id,domain=excluded.domain,path=excluded.path,tls_mode=excluded.tls_mode,certificate_ref=excluded.certificate_ref,dns_mode=excluded.dns_mode,dns_value=excluded.dns_value,protection_mode=excluded.protection_mode,allowed_groups_json=excluded.allowed_groups_json,desired_state_json=excluded.desired_state_json,status=excluded.status,updated_at=excluded.updated_at").bind(&id).bind(&i.environment_id).bind(&domain).bind(&path).bind(i.tls_mode.as_deref().unwrap_or("existing")).bind(&i.certificate_ref).bind(i.dns_mode.as_deref().unwrap_or("none")).bind(&i.dns_value).bind(&protection).bind(serde_json::to_string(&i.allowed_groups.unwrap_or_default()).unwrap()).bind(desired.to_string()).bind(status).bind(&now).bind(&now).execute(&state.db).await?;
+    sqlx::query("INSERT INTO routes(id,environment_id,service_name,domain,path,tls_mode,certificate_ref,dns_mode,dns_value,protection_mode,allowed_groups_json,desired_state_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET environment_id=excluded.environment_id,service_name=excluded.service_name,domain=excluded.domain,path=excluded.path,tls_mode=excluded.tls_mode,certificate_ref=excluded.certificate_ref,dns_mode=excluded.dns_mode,dns_value=excluded.dns_value,protection_mode=excluded.protection_mode,allowed_groups_json=excluded.allowed_groups_json,desired_state_json=excluded.desired_state_json,status=excluded.status,updated_at=excluded.updated_at").bind(&id).bind(&i.environment_id).bind(service_name).bind(&domain).bind(&path).bind(tls_mode).bind(&i.certificate_ref).bind(dns_mode).bind(&i.dns_value).bind(&protection).bind(serde_json::to_string(&i.allowed_groups.unwrap_or_default()).unwrap()).bind(desired.to_string()).bind(status).bind(&now).bind(&now).execute(&state.db).await?;
     audit(
         &state.db,
         "user",
@@ -2459,6 +2632,53 @@ async fn upsert_route(
             json!({"id":id,"status":status,"manual_action":if status=="manual_action_required"{Some("Register the domain and groups in VoidAuth, then complete the verification check.")}else{None}}),
         ),
     ))
+}
+
+async fn active_route_release(state: &AppState, route_id: &str) -> ApiResult<(String, String)> {
+    let row = sqlx::query("SELECT r.environment_id,d.release_id FROM routes r JOIN deployments d ON d.environment_id=r.environment_id AND d.active=1 WHERE r.id=? ORDER BY d.updated_at DESC LIMIT 1")
+        .bind(route_id).fetch_optional(&state.db).await?
+        .ok_or_else(|| ApiError::conflict("This route has no active deployment to inspect"))?;
+    Ok((row.get("environment_id"), row.get("release_id")))
+}
+
+async fn preview_route(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    let (environment_id, release_id) = active_route_release(&state, &id).await?;
+    let previews = crate::ingress::preview_environment_routes(&state, &environment_id, &release_id)
+        .await
+        .map_err(|error| ApiError::conflict(error.to_string()))?;
+    Ok(axum::Json(
+        json!({"items":previews,"release_id":release_id}),
+    ))
+}
+
+async fn reconcile_route(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (environment_id, release_id) = active_route_release(&state, &id).await?;
+    let results =
+        crate::ingress::reconcile_environment_routes(&state, &environment_id, &release_id)
+            .await
+            .map_err(|error| ApiError::conflict(error.to_string()))?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "route.reconcile",
+        "environment",
+        Some(&environment_id),
+        "success",
+        json!({"release_id":release_id,"ingresses":results}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"items":results,"release_id":release_id})))
 }
 
 async fn list_deployments(

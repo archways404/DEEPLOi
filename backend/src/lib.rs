@@ -4,6 +4,7 @@ pub mod application_manifest;
 pub mod config;
 pub mod db;
 pub mod domain;
+pub mod ingress;
 pub mod jobs;
 pub mod observability;
 pub mod runtime;

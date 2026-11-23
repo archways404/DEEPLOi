@@ -79,12 +79,12 @@ export function Status({ value, className }) {
   const [tone, Icon] = statusMap[value] || ['muted', Circle]
   const tones = { success: 'bg-success-soft text-success', danger: 'bg-danger-soft text-danger', warning: 'bg-warning-soft text-warning', info: 'bg-info-soft text-info', muted: 'bg-surface-muted text-muted' }
   const spinning = ['running','fetching','validating','building','staging','verifying','promoting','retrying'].includes(value)
-  return <span className={cn('inline-flex min-h-6 items-center gap-1.5 rounded-full px-2.5 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.06em]', tones[tone], className)}><Icon className={cn('size-3.5', spinning && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />{titleCase(value)}</span>
+  return <span className={cn('inline-flex min-h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.06em]', tones[tone], className)}><Icon className={cn('size-3.5', spinning && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />{titleCase(value)}</span>
 }
 
 export function Card({ className, children, tone = 'default', ...props }) {
   const tones = { default: 'bg-surface', raised: 'bg-surface-raised shadow-[var(--shadow-panel)]', inset: 'bg-surface-inset', accent: 'border-accent/40 bg-accent-soft' }
-  return <section className={cn('rounded-[var(--radius-lg)] border p-5', tones[tone], className)} {...props}>{children}</section>
+  return <section className={cn('min-w-0 rounded-[var(--radius-lg)] border p-5', tones[tone], className)} {...props}>{children}</section>
 }
 
 export function EmptyState({ icon: Icon = Circle, title, description, action }) {

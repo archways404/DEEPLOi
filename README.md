@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and emerging Kubernetes environments. It turns a GitHub repository into immutable releases, keeps development and production policies distinct, stages production candidates before promotion, and models external infrastructure as authorities whose state must be verified.
 
-Version 0.0.2 adds an operations-focused console, an isolated populated demo, and a Kubernetes technical preview. The Docker/Compose release pipeline remains the production runtime. Cluster onboarding and health probes are functional; Kubernetes workload promotion remains capability-gated until registry and namespace policies are verified.
+Version 0.1.0 adds owned Nginx UI ingress reconciliation, atomic traffic switching, release-readiness gates, consistent database snapshot downloads, and page-level code splitting. The Docker/Compose release pipeline remains the production runtime. Cluster onboarding and health probes are functional; Kubernetes workload promotion remains capability-gated until registry and namespace policies are verified.
 
 ## What is implemented
 
@@ -19,6 +19,7 @@ Version 0.0.2 adds an operations-focused console, an isolated populated demo, an
 - Strict release state transitions, candidates, explicit promotion, retained-deployment rollback, and persistent-data warnings.
 - GitHub webhook HMAC validation, delivery deduplication, repository/environment matching, and queued-release superseding.
 - GitHub, Nginx UI, and VoidAuth connection/capability probes. VoidAuth falls back to explicit manual action when no safe service credential exists.
+- Idempotent Nginx UI managed-ingress writes with stable ownership, dry-run previews, multi-path hosts, observed state, and traffic switching before active-release mutation.
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
 - Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
@@ -90,13 +91,19 @@ Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` docu
 - migrations render as content-addressed `Job` resources so schema work is separate from API replica count;
 - changing a web or API image does not recreate an unchanged database workload or its volume.
 
-The generated YAML is a reviewable plan in v0.0.2. Applying it to a connected cluster remains capability-gated.
+The generated YAML is a reviewable plan in v0.1.0. Applying it to a connected cluster remains capability-gated.
 
 ## Observability
 
 Open **Observability** to inspect the installation as it runs. The live stream records method, path, response status, duration, and timestamp for the most recent 512 requests in memory; it never captures headers, cookies, bodies, query values, or credentials. Refreshing or restarting DEPLj clears the in-memory request history.
 
 The combined terminal can show all projects, one project, or one runtime source. It streams bounded snapshots every two seconds and supports pause, follow, filter, copy and download controls. Timestamps, log levels, HTTP methods and response status are highlighted without interpreting arbitrary output as HTML. Docker-backed deployments read recent container output; Kubernetes output reports unavailable until deployments are associated with a connected cluster. The resource view samples the DEPLj process and host, Docker containers when the socket is present, and SQLite pool occupancy, probe latency, page allocation, and WAL size. SQLite does not expose server-style query load, so these are pressure indicators rather than a query profiler.
+
+## Managed routes
+
+Public routes use Nginx UI's managed-ingress API. A route selects an environment workload service, path, and TLS policy. DEPLj groups paths for the same host into one owned ingress, sends idempotent writes with `owner=deplj` and `force=false`, waits for the requested generation to become `Ready`, and only then changes the active release. A failed render, certificate, health check, `nginx -t`, reload, ownership conflict, or timeout leaves the previous traffic configuration and active deployment unchanged.
+
+The Nginx UI service token needs `api:read` for connection checks and `api:write` for previews and reconciliation. Its `AllowedBackends` setting must include `DEPLJ_HOST_ADDRESS`. Existing-certificate routes use the numeric certificate ID; ACME routes can use HTTP-01 or a configured DNS credential. VoidAuth-protected routes remain a blocking guided-manual workflow until its machine-authentication contract is verified.
 
 ## Portainer installation
 
@@ -127,6 +134,8 @@ docker compose start deplj
 
 Store the master key separately from the database backup. A database without its matching key cannot decrypt integration credentials or project secrets. Application volumes are not part of a DEPLj backup.
 
+An owner can also open **Readiness and recovery** and download a consistent online SQLite snapshot. This uses SQLite `VACUUM INTO`, records an audit event, and never packages the master key. The downloaded file still contains encrypted credentials and must be stored as sensitive data.
+
 To restore, stop DEPLj, restore the database into the data volume, restore the identical master key, then start the same or a migration-compatible newer image. Confirm `/health/ready` and the Settings readiness report before promoting any release.
 
 ## Health endpoints
@@ -139,12 +148,11 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 
 - Docker must be available on a Linux deployment host. The development machine used for the initial implementation did not have a running Docker daemon, so the implemented checkout/build/stage/readiness/cleanup lifecycle has compile-time and unit coverage but its disposable-engine acceptance matrix is not claimed as passing.
 - Compose applications must use DEPLj-managed secret bindings and routed ports. Non-built service images must be pinned by SHA-256 digest; host binds, external volumes/networks, custom driver options, replicas, and elevated runtime features are rejected instead of silently expanding Docker-socket authority.
-- Environments with managed routes intentionally block promotion and rollback until the target Nginx UI mutation contract is implemented and verified. Environments without a managed route can exercise the local runtime lifecycle.
-- Nginx UI APIs vary by version. DEPLj probes capabilities before enabling mutation paths and does not edit unowned sites.
+- Managed public routes require a current Nginx UI release exposing the documented managed-ingress API and a service token with `api:write`. A real target-version contract run remains a release gate; DEPLj does not edit unowned sites or use force takeover.
 - VoidAuth's current interactive-admin routes are not treated as a service-token contract. When safe machine authentication is unavailable, the route remains `manual_action_required` until the operator completes and verifies the guided action.
 - Infrastructure rollback switches traffic and runtime state only. It cannot reverse database migrations or shared persistent data.
-- Kubernetes workload promotion is not yet enabled. v0.0.2 onboards and probes k3s or Kubernetes control planes while Docker remains the default release engine.
-- Kubernetes pod metrics and logs require cluster association plus Metrics Server/log capability work planned after v0.0.2; the current observability screen reports this boundary instead of fabricating values.
+- Kubernetes workload promotion is not yet enabled. v0.1.0 onboards and probes k3s or Kubernetes control planes while Docker remains the default release engine.
+- Kubernetes pod metrics and logs require cluster association plus Metrics Server/log capability work planned after v0.1.0; the current observability screen reports this boundary instead of fabricating values.
 
 Before publishing a tag, complete [the release checklist](docs/release-checklist.md). The checklist deliberately blocks a production claim until the disposable Linux Docker acceptance matrix and the target integration contracts have been exercised.
 
