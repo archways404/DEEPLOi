@@ -11,12 +11,15 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - Kubernetes technical preview with encrypted kubeconfig storage, cluster inventory, live `kubectl` capability probes, and a guided k3s bootstrap workflow.
 - Strict `deplj.io/v1alpha1` application manifest validation and Kubernetes YAML planning for independently scalable Deployments, singleton StatefulSets with persistent volumes, Services, and migration Jobs.
 - Live request metadata over server-sent events, combined project/runtime console output, visual route topology, host/process resource metrics, Docker container samples, and SQLite pressure indicators.
+- Streaming deployment and combined-runtime terminals with source selection, pause/follow controls, filtering, copy/download, ANSI removal, line numbers, and semantic log highlighting.
+- A guided Kubernetes operations workspace for nodes, pods, workloads, Services, Jobs, namespaces, capacity and plain-language issue recovery.
 - A dedicated demo Compose definition that builds locally without mounting the Docker socket.
 
 ### Changed
 
 - Rebuilt the console around a denser operations-first visual system, grouped infrastructure navigation, stronger release-state hierarchy, responsive layouts, and accessible custom selection controls.
 - Added `kubectl` to the production image and exposed connected-cluster state on the operational overview.
+- Replaced the oversized Kubernetes introduction with a denser Radar-inspired health, topology, workload and issue layout designed for operators who do not already know every Kubernetes resource.
 
 ### Security
 

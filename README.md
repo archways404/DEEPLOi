@@ -23,7 +23,7 @@ Version 0.0.2 adds an operations-focused console, an isolated populated demo, an
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
 - Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
 - Strict `deplj.yaml` parsing and Kubernetes plan generation for multi-component applications, with independently scalable stateless workloads, singleton stateful/database workloads, stable PVC identity, and one-shot migration jobs.
-- An observability workspace with live request metadata, combined per-project runtime output, route topology, host/process CPU, memory and disk I/O, Docker container samples, and SQLite pressure signals.
+- An observability workspace with live request metadata, a streaming syntax-highlighted terminal for combined or per-deployment output, route topology, host/process CPU, memory and disk I/O, Docker container samples, and SQLite pressure signals.
 - One multi-stage production image, a Portainer stack, health endpoints, CI, and backup/restore documentation.
 
 ## Security boundary
@@ -79,6 +79,8 @@ Open `http://localhost:8081`. The workspace contains two projects, three environ
 
 Open **Kubernetes** in the console to connect an existing cluster or follow the k3s setup guide. DEPLj encrypts the submitted kubeconfig, invokes `kubectl` with a short-lived local file for capability checks, and reports the observed API version. The wizard shows commands but never installs software on another host automatically.
 
+Connected clusters have a guided operations overview for nodes, pods, Deployments, StatefulSets, DaemonSets, Services, Jobs, namespaces, capacity and actionable health issues. DEPLj reads resource state through the encrypted kubeconfig. Metrics Server is optional; health remains available when live CPU and memory usage are not.
+
 ### Multi-component application plans
 
 Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:
@@ -94,7 +96,7 @@ The generated YAML is a reviewable plan in v0.0.2. Applying it to a connected cl
 
 Open **Observability** to inspect the installation as it runs. The live stream records method, path, response status, duration, and timestamp for the most recent 512 requests in memory; it never captures headers, cookies, bodies, query values, or credentials. Refreshing or restarting DEPLj clears the in-memory request history.
 
-The combined console can show all projects or one project. Docker-backed deployments read bounded recent container output; Kubernetes output reports unavailable until deployments are associated with a connected cluster. The resource view samples the DEPLj process and host, Docker containers when the socket is present, and SQLite pool occupancy, probe latency, page allocation, and WAL size. SQLite does not expose server-style query load, so these are pressure indicators rather than a query profiler.
+The combined terminal can show all projects, one project, or one runtime source. It streams bounded snapshots every two seconds and supports pause, follow, filter, copy and download controls. Timestamps, log levels, HTTP methods and response status are highlighted without interpreting arbitrary output as HTML. Docker-backed deployments read recent container output; Kubernetes output reports unavailable until deployments are associated with a connected cluster. The resource view samples the DEPLj process and host, Docker containers when the socket is present, and SQLite pool occupancy, probe latency, page allocation, and WAL size. SQLite does not expose server-style query load, so these are pressure indicators rather than a query profiler.
 
 ## Portainer installation
 

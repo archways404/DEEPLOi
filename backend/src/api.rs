@@ -1,4 +1,9 @@
-use std::{collections::HashMap, convert::Infallible, fs, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    convert::Infallible,
+    fs,
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -40,11 +45,13 @@ pub fn router(state: AppState) -> Router {
         .route("/diagnostics", get(diagnostics))
         .route("/clusters", get(list_clusters).post(upsert_cluster))
         .route("/clusters/{id}/test", post(test_cluster))
+        .route("/clusters/{id}/overview", get(cluster_overview))
         .route("/applications/plan", post(plan_application))
         .route("/observability", get(observability_snapshot))
         .route("/traffic", get(traffic_snapshot))
         .route("/traffic/events", get(traffic_events))
         .route("/console", get(project_console))
+        .route("/console/events", get(project_console_events))
         .route("/events", get(events))
         .route("/projects", get(list_projects).post(create_project))
         .route("/environments", get(list_all_environments))
@@ -83,6 +90,7 @@ pub fn router(state: AppState) -> Router {
         .route("/deployments", get(list_deployments))
         .route("/deployments/{id}", get(get_deployment))
         .route("/deployments/{id}/logs", get(deployment_logs))
+        .route("/deployments/{id}/logs/events", get(deployment_log_events))
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/audit", get(list_audit))
@@ -891,6 +899,382 @@ async fn test_cluster(
     ))
 }
 
+#[derive(Deserialize)]
+struct ClusterOverviewQuery {
+    namespace: Option<String>,
+}
+
+async fn cluster_overview(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ClusterOverviewQuery>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let namespace = query.namespace.as_deref().unwrap_or("all");
+    if namespace != "all" && !validate_slug(namespace) {
+        return Err(ApiError::bad_request("Namespace is not valid"));
+    }
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM clusters WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("Cluster not found"));
+    }
+    if state.config.demo_mode && id == "demo-cluster-edge" {
+        return Ok(axum::Json(demo_cluster_overview(namespace)));
+    }
+
+    let mut args = vec![
+        "get".to_owned(),
+        "nodes,pods,deployments,statefulsets,daemonsets,services,jobs".to_owned(),
+    ];
+    if namespace == "all" {
+        args.push("--all-namespaces".to_owned());
+    } else {
+        args.extend(["--namespace".to_owned(), namespace.to_owned()]);
+    }
+    args.extend([
+        "--output=json".to_owned(),
+        "--request-timeout=10s".to_owned(),
+    ]);
+    let resources = run_cluster_kubectl(&state, &id, &args).await?;
+    if !resources.success {
+        return Err(ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            code: "cluster_unavailable",
+            message: resources.stderr.trim().to_owned(),
+        });
+    }
+    let document: Value = serde_json::from_str(&resources.stdout).map_err(|error| {
+        ApiError::bad_request(format!("kubectl returned invalid JSON: {error}"))
+    })?;
+    let metrics = run_cluster_kubectl(
+        &state,
+        &id,
+        &[
+            "top".to_owned(),
+            "nodes".to_owned(),
+            "--no-headers".to_owned(),
+            "--request-timeout=8s".to_owned(),
+        ],
+    )
+    .await
+    .ok()
+    .filter(|output| output.success);
+    Ok(axum::Json(build_cluster_overview(
+        &document,
+        metrics.as_ref().map(|output| output.stdout.as_str()),
+        namespace,
+    )))
+}
+
+async fn run_cluster_kubectl(
+    state: &AppState,
+    id: &str,
+    command_args: &[String],
+) -> ApiResult<adapters::CommandOutput> {
+    let row = sqlx::query("SELECT c.context_name,s.nonce,s.ciphertext FROM clusters c LEFT JOIN secrets s ON s.id=c.kubeconfig_secret_id WHERE c.id=?")
+        .bind(id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Cluster not found"))?;
+    let nonce: Option<Vec<u8>> = row.get("nonce");
+    let ciphertext: Option<Vec<u8>> = row.get("ciphertext");
+    let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
+        return Err(ApiError::bad_request(
+            "Add a kubeconfig before loading cluster resources",
+        ));
+    };
+    let plaintext = state.vault.decrypt(&nonce, &ciphertext)?;
+    let runtime_dir = state.config.data_dir.join("runtime");
+    fs::create_dir_all(&runtime_dir).map_err(anyhow::Error::from)?;
+    let path = runtime_dir.join(format!("kubeconfig-{}.yaml", Uuid::now_v7()));
+    fs::write(&path, plaintext.as_slice()).map_err(anyhow::Error::from)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(anyhow::Error::from)?;
+    }
+    let mut args = vec![
+        "--kubeconfig".to_owned(),
+        path.to_string_lossy().into_owned(),
+    ];
+    if let Some(context) = row.get::<Option<String>, _>("context_name") {
+        args.extend(["--context".to_owned(), context]);
+    }
+    args.extend_from_slice(command_args);
+    let result = adapters::run_safe(
+        "kubectl",
+        &args,
+        &state.config.data_dir,
+        &BTreeMap::new(),
+        Duration::from_secs(20),
+    )
+    .await;
+    let _ = fs::remove_file(&path);
+    Ok(result?)
+}
+
+fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &str) -> Value {
+    let items = document
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut nodes = 0_u64;
+    let mut ready_nodes = 0_u64;
+    let mut pods = 0_u64;
+    let mut ready_pods = 0_u64;
+    let mut warning_pods = 0_u64;
+    let mut deployments = 0_u64;
+    let mut ready_deployments = 0_u64;
+    let mut statefulsets = 0_u64;
+    let mut daemonsets = 0_u64;
+    let mut services = 0_u64;
+    let mut jobs = 0_u64;
+    let mut workloads = Vec::new();
+    let mut issues = Vec::new();
+    let mut namespaces: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+
+    for item in &items {
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        let name = item
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let item_namespace = item
+            .pointer("/metadata/namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("cluster");
+        let aggregate = namespaces.entry(item_namespace.to_owned()).or_default();
+        match kind {
+            "Node" => {
+                nodes += 1;
+                let ready = condition_is_true(item, "Ready");
+                ready_nodes += u64::from(ready);
+                if !ready {
+                    issues.push(cluster_issue(
+                        "critical",
+                        "Node is not ready",
+                        name,
+                        "Kubernetes cannot reliably schedule workloads on this node.",
+                        "Inspect node conditions",
+                    ));
+                }
+            }
+            "Pod" => {
+                pods += 1;
+                aggregate.2 += 1;
+                let ready = condition_is_true(item, "Ready");
+                ready_pods += u64::from(ready);
+                let reason = pod_problem_reason(item);
+                if let Some(reason) = reason {
+                    warning_pods += 1;
+                    issues.push(cluster_issue(
+                        "warning",
+                        &format!("Pod needs attention: {reason}"),
+                        name,
+                        &format!("Namespace {item_namespace}. The running unit is not healthy."),
+                        "Open its deployment logs",
+                    ));
+                }
+            }
+            "Deployment" | "StatefulSet" | "DaemonSet" => {
+                aggregate.0 += 1;
+                let desired = desired_replicas(item, kind);
+                let ready = ready_replicas(item, kind);
+                let healthy = desired > 0 && ready >= desired;
+                if kind == "Deployment" {
+                    deployments += 1;
+                    ready_deployments += u64::from(healthy);
+                } else if kind == "StatefulSet" {
+                    statefulsets += 1;
+                } else {
+                    daemonsets += 1;
+                }
+                workloads.push(json!({"kind":kind,"name":name,"namespace":item_namespace,"ready":ready,"desired":desired,"status":if healthy{"healthy"}else{"warning"}}));
+                if !healthy {
+                    issues.push(cluster_issue(
+                        "warning",
+                        &format!("{kind} is below target"),
+                        name,
+                        &format!("{ready} of {desired} instances are ready in {item_namespace}."),
+                        "Inspect workload and pod events",
+                    ));
+                }
+            }
+            "Service" => {
+                services += 1;
+                aggregate.1 += 1;
+            }
+            "Job" => jobs += 1,
+            _ => {}
+        }
+    }
+    workloads.sort_by(|left, right| {
+        left.get("status")
+            .and_then(Value::as_str)
+            .cmp(&right.get("status").and_then(Value::as_str))
+            .then_with(|| {
+                left.get("name")
+                    .and_then(Value::as_str)
+                    .cmp(&right.get("name").and_then(Value::as_str))
+            })
+    });
+    workloads.truncate(30);
+    issues.truncate(12);
+    let namespace_items = namespaces
+        .into_iter()
+        .filter(|(name, _)| name != "cluster")
+        .map(|(name, (workload_count, service_count, pod_count))| {
+            json!({"name":name,"workloads":workload_count,"services":service_count,"pods":pod_count})
+        })
+        .collect::<Vec<_>>();
+    let (cpu_percent, memory_percent, metrics_available) = parse_node_metrics(metrics);
+    json!({
+        "namespace":namespace,
+        "summary":{
+            "nodes":{"total":nodes,"ready":ready_nodes},
+            "pods":{"total":pods,"ready":ready_pods,"warning":warning_pods},
+            "deployments":{"total":deployments,"ready":ready_deployments},
+            "statefulsets":statefulsets,"daemonsets":daemonsets,"services":services,"jobs":jobs
+        },
+        "capacity":{"metrics_available":metrics_available,"cpu_percent":cpu_percent,"memory_percent":memory_percent,"detail":if metrics_available{"Metrics Server is reporting node use"}else{"Install Metrics Server to see live CPU and memory"}},
+        "workloads":workloads,
+        "issues":issues,
+        "namespaces":namespace_items,
+        "observed_at":Utc::now().to_rfc3339()
+    })
+}
+
+fn condition_is_true(item: &Value, condition_type: &str) -> bool {
+    item.pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .is_some_and(|conditions| {
+            conditions.iter().any(|condition| {
+                condition.get("type").and_then(Value::as_str) == Some(condition_type)
+                    && condition.get("status").and_then(Value::as_str) == Some("True")
+            })
+        })
+}
+
+fn pod_problem_reason(item: &Value) -> Option<String> {
+    let phase = item
+        .pointer("/status/phase")
+        .and_then(Value::as_str)
+        .unwrap_or("Unknown");
+    if matches!(phase, "Failed" | "Pending" | "Unknown") {
+        return Some(phase.to_owned());
+    }
+    item.pointer("/status/containerStatuses")
+        .and_then(Value::as_array)
+        .and_then(|statuses| {
+            statuses.iter().find_map(|status| {
+                status
+                    .pointer("/state/waiting/reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        status
+                            .pointer("/state/terminated/reason")
+                            .and_then(Value::as_str)
+                            .filter(|reason| *reason != "Completed")
+                            .map(str::to_owned)
+                    })
+            })
+        })
+}
+
+fn desired_replicas(item: &Value, kind: &str) -> u64 {
+    if kind == "DaemonSet" {
+        item.pointer("/status/desiredNumberScheduled")
+    } else {
+        item.pointer("/spec/replicas")
+    }
+    .and_then(Value::as_u64)
+    .unwrap_or(0)
+}
+
+fn ready_replicas(item: &Value, kind: &str) -> u64 {
+    if kind == "DaemonSet" {
+        item.pointer("/status/numberReady")
+    } else {
+        item.pointer("/status/readyReplicas")
+    }
+    .and_then(Value::as_u64)
+    .unwrap_or(0)
+}
+
+fn cluster_issue(severity: &str, title: &str, resource: &str, detail: &str, action: &str) -> Value {
+    json!({"severity":severity,"title":title,"resource":resource,"detail":detail,"action":action})
+}
+
+fn parse_node_metrics(metrics: Option<&str>) -> (Option<f64>, Option<f64>, bool) {
+    let rows = metrics
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let columns = line.split_whitespace().collect::<Vec<_>>();
+            if columns.len() < 5 {
+                return None;
+            }
+            let cpu = columns[2].trim_end_matches('%').parse::<f64>().ok()?;
+            let memory = columns[4].trim_end_matches('%').parse::<f64>().ok()?;
+            Some((cpu, memory))
+        })
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return (None, None, false);
+    }
+    let count = rows.len() as f64;
+    (
+        Some(rows.iter().map(|row| row.0).sum::<f64>() / count),
+        Some(rows.iter().map(|row| row.1).sum::<f64>() / count),
+        true,
+    )
+}
+
+fn demo_cluster_overview(namespace: &str) -> Value {
+    let namespaces = [
+        json!({"name":"studio-prod","workloads":4,"services":3,"pods":9}),
+        json!({"name":"orbit-prod","workloads":3,"services":2,"pods":7}),
+        json!({"name":"deplj-system","workloads":2,"services":2,"pods":4}),
+    ];
+    let workloads = [
+        json!({"kind":"Deployment","name":"studio-web","namespace":"studio-prod","ready":3,"desired":3,"status":"healthy"}),
+        json!({"kind":"Deployment","name":"studio-api","namespace":"studio-prod","ready":4,"desired":4,"status":"healthy"}),
+        json!({"kind":"StatefulSet","name":"studio-postgres","namespace":"studio-prod","ready":1,"desired":1,"status":"healthy"}),
+        json!({"kind":"Deployment","name":"studio-worker","namespace":"studio-prod","ready":1,"desired":2,"status":"warning"}),
+        json!({"kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","ready":3,"desired":3,"status":"healthy"}),
+        json!({"kind":"StatefulSet","name":"orbit-redis","namespace":"orbit-prod","ready":1,"desired":1,"status":"healthy"}),
+    ];
+    let filter_namespace = |value: &&Value| {
+        namespace == "all"
+            || value.get("namespace").and_then(Value::as_str) == Some(namespace)
+            || value.get("name").and_then(Value::as_str) == Some(namespace)
+    };
+    json!({
+        "namespace":namespace,
+        "summary":{
+            "nodes":{"total":3,"ready":3},
+            "pods":{"total":20,"ready":19,"warning":1},
+            "deployments":{"total":7,"ready":6},
+            "statefulsets":2,"daemonsets":2,"services":7,"jobs":4
+        },
+        "capacity":{"metrics_available":true,"cpu_percent":42.0,"memory_percent":61.0,"detail":"Metrics Server is reporting node use"},
+        "workloads":workloads.iter().filter(filter_namespace).cloned().collect::<Vec<_>>(),
+        "issues":[
+            {"severity":"warning","title":"Worker is below target","resource":"studio-worker","detail":"1 of 2 instances are ready in studio-prod. The API remains available.","action":"Inspect workload and pod logs"},
+            {"severity":"info","title":"Image update is available","resource":"orbit-api","detail":"A newer immutable image is staged but has not been promoted.","action":"Review the release candidate"}
+        ],
+        "namespaces":namespaces.iter().filter(filter_namespace).cloned().collect::<Vec<_>>(),
+        "observed_at":Utc::now().to_rfc3339()
+    })
+}
+
 async fn events(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -948,18 +1332,53 @@ async fn project_console(
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let project_filter = query.get("project_id");
     let tail = query
         .get("tail")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(200)
         .clamp(1, 1000);
+    let entries =
+        collect_console_entries(&state, query.get("project_id").map(String::as_str), tail).await?;
+    Ok(axum::Json(json!({"items":entries,"tail":tail})))
+}
+
+async fn project_console_events(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    require_auth(&headers, &state, false).await?;
+    let project_filter = query.get("project_id").cloned();
+    let tail = query
+        .get("tail")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(250)
+        .clamp(1, 1000);
+    let stream = async_stream::stream! {
+        loop {
+            let payload = match collect_console_entries(&state, project_filter.as_deref(), tail).await {
+                Ok(items) => json!({"items":items,"tail":tail,"observed_at":Utc::now().to_rfc3339()}),
+                Err(error) => json!({"error":error.message}),
+            };
+            yield Ok(Event::default().data(payload.to_string()));
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    };
+    Ok(Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn collect_console_entries(
+    state: &AppState,
+    project_filter: Option<&str>,
+    tail: usize,
+) -> ApiResult<Vec<Value>> {
     let rows = sqlx::query("SELECT d.id,d.engine,d.runtime_name,d.status,e.project_id,e.name environment_name,p.name project_name FROM deployments d JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id ORDER BY d.updated_at DESC")
         .fetch_all(&state.db).await?;
     let mut entries = Vec::new();
     for row in rows {
         let project_id: String = row.get("project_id");
-        if project_filter.is_some_and(|filter| filter != &project_id) {
+        if project_filter.is_some_and(|filter| filter != project_id) {
             continue;
         }
         let deployment_id: String = row.get("id");
@@ -1009,26 +1428,52 @@ async fn project_console(
             "detail":detail
         }));
     }
-    Ok(axum::Json(json!({"items":entries,"tail":tail})))
+    Ok(entries)
 }
 
 fn demo_console_lines(runtime_name: &str, engine: &str) -> Vec<String> {
-    let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    let now = Utc::now();
+    let timestamp = |seconds: i64| {
+        (now - ChronoDuration::seconds(seconds))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
+    };
     if engine == "kubernetes" {
         vec![
-            format!("{now} INFO  {runtime_name} starting HTTP server on :8080"),
-            format!("{now} INFO  database pool ready connections=8"),
             format!(
-                "{now} INFO  request completed method=GET path=/ready status=200 duration_ms=3.2"
+                "{} INFO  pod/{runtime_name} container=api ready=true",
+                timestamp(16)
             ),
-            format!("{now} INFO  worker heartbeat queue_depth=0"),
+            format!(
+                "{} INFO  database pool ready connections=8 idle=7",
+                timestamp(12)
+            ),
+            format!(
+                "{} INFO  request completed method=GET path=/ready status=200 duration_ms=3.2",
+                timestamp(8)
+            ),
+            format!(
+                "{} WARN  retrying upstream request target=inventory attempt=2",
+                timestamp(5)
+            ),
+            format!("{} INFO  worker heartbeat queue_depth=0", timestamp(1)),
         ]
     } else {
         vec![
-            format!("{now} ready - started server on 0.0.0.0:3000"),
-            format!("{now} GET / 200 18ms"),
-            format!("{now} GET /assets/app.js 200 7ms"),
-            format!("{now} GET /api/session 200 12ms"),
+            format!(
+                "{} INFO  server listening address=0.0.0.0:3000",
+                timestamp(14)
+            ),
+            format!("{} INFO  GET / status=200 duration_ms=18", timestamp(10)),
+            format!(
+                "{} INFO  GET /assets/app.js status=200 duration_ms=7",
+                timestamp(7)
+            ),
+            format!("{} DEBUG cache hit key=session:demo", timestamp(4)),
+            format!(
+                "{} INFO  GET /api/session status=200 duration_ms=12",
+                timestamp(1)
+            ),
         ]
     }
 }
@@ -2082,12 +2527,42 @@ async fn deployment_logs(
     Query(query): Query<LogQuery>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let deployment = sqlx::query("SELECT d.runtime_name,e.project_id FROM deployments d JOIN environments e ON e.id=d.environment_id WHERE d.id=?")
-        .bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Deployment not found"))?;
+    let tail = query.tail.unwrap_or(300).clamp(1, 2000) as usize;
+    Ok(axum::Json(
+        collect_deployment_logs(&state, &id, tail).await?,
+    ))
+}
+
+async fn deployment_log_events(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<LogQuery>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    require_auth(&headers, &state, false).await?;
+    let tail = query.tail.unwrap_or(500).clamp(1, 2000) as usize;
+    collect_deployment_logs(&state, &id, 1).await?;
+    let stream = async_stream::stream! {
+        loop {
+            let payload = match collect_deployment_logs(&state, &id, tail).await {
+                Ok(value) => value,
+                Err(error) => json!({"error":error.message}),
+            };
+            yield Ok(Event::default().data(payload.to_string()));
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    };
+    Ok(Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> ApiResult<Value> {
+    let deployment = sqlx::query("SELECT d.runtime_name,d.engine,e.project_id,e.name environment_name,p.name project_name FROM deployments d JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id WHERE d.id=?")
+        .bind(id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Deployment not found"))?;
     let containers = sqlx::query_scalar::<_, Option<String>>(
         "SELECT container_id FROM deployment_services WHERE deployment_id=? ORDER BY name",
     )
-    .bind(&id)
+    .bind(id)
     .fetch_all(&state.db)
     .await?;
     let targets = if containers.iter().any(Option::is_some) {
@@ -2108,29 +2583,65 @@ async fn deployment_logs(
             .decrypt(secret.get("nonce"), secret.get("ciphertext"))?;
         secrets.push(String::from_utf8_lossy(&plaintext).into_owned());
     }
-    let tail = query.tail.unwrap_or(300).clamp(1, 2000).to_string();
+    let engine: String = deployment.get("engine");
+    let tail_arg = tail.clamp(1, 2000).to_string();
     let mut combined = String::new();
+    let mut entries = Vec::new();
     for target in targets {
-        let output = adapters::run_safe(
-            "docker",
-            &["logs".into(), "--tail".into(), tail.clone(), target.clone()],
-            &state.config.data_dir,
-            &std::collections::BTreeMap::new(),
-            Duration::from_secs(20),
-        )
-        .await?;
-        let raw = format!("== {target} ==\n{}{}", output.stdout, output.stderr);
+        let (available, raw, detail) = if state.config.demo_mode {
+            (true, demo_console_lines(&target, &engine).join("\n"), None)
+        } else if engine == "docker" {
+            match adapters::run_safe(
+                "docker",
+                &[
+                    "logs".into(),
+                    "--tail".into(),
+                    tail_arg.clone(),
+                    target.clone(),
+                ],
+                &state.config.data_dir,
+                &BTreeMap::new(),
+                Duration::from_secs(20),
+            )
+            .await
+            {
+                Ok(output) if output.success => {
+                    (true, format!("{}{}", output.stdout, output.stderr), None)
+                }
+                Ok(output) => (false, String::new(), Some(output.stderr.trim().to_owned())),
+                Err(error) => (false, String::new(), Some(error.to_string())),
+            }
+        } else {
+            (
+                false,
+                String::new(),
+                Some("Connect this deployment to a cluster to stream pod logs.".to_owned()),
+            )
+        };
         let redacted = crate::security::redact(&raw, &secrets);
-        combined.push_str(&redacted);
+        combined.push_str(&format!("== {target} ==\n{redacted}\n"));
+        entries.push(json!({
+            "source":target,
+            "engine":engine,
+            "available":available,
+            "logs":redacted.chars().take(131_072).collect::<String>(),
+            "detail":detail
+        }));
         if combined.len() >= 262_144 {
             break;
         }
     }
     let truncated = combined.len() >= 262_144;
     let logs = combined.chars().take(262_144).collect::<String>();
-    Ok(axum::Json(
-        json!({"deployment_id":id,"logs":logs,"truncated":truncated}),
-    ))
+    Ok(json!({
+        "deployment_id":id,
+        "project_name":deployment.get::<String,_>("project_name"),
+        "environment_name":deployment.get::<String,_>("environment_name"),
+        "items":entries,
+        "logs":logs,
+        "truncated":truncated,
+        "observed_at":Utc::now().to_rfc3339()
+    }))
 }
 
 async fn list_jobs(
@@ -2471,5 +2982,36 @@ mod tests {
         input.readiness_timeout_seconds = Some(120);
         input.retention_count = Some(0);
         assert!(validate_environment(&input).is_err());
+    }
+
+    #[test]
+    fn cluster_overview_explains_unhealthy_workloads() {
+        let resources = json!({"items":[
+            {"kind":"Node","metadata":{"name":"edge-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+            {"kind":"Pod","metadata":{"name":"api-1","namespace":"prod"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[{"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+            {"kind":"Deployment","metadata":{"name":"api","namespace":"prod"},"spec":{"replicas":2},"status":{"readyReplicas":1}},
+            {"kind":"Service","metadata":{"name":"api","namespace":"prod"}}
+        ]});
+        let overview = build_cluster_overview(&resources, Some("edge-1 250m 25% 1Gi 50%\n"), "all");
+        assert_eq!(overview.pointer("/summary/nodes/ready"), Some(&json!(1)));
+        assert_eq!(overview.pointer("/summary/pods/warning"), Some(&json!(1)));
+        assert_eq!(
+            overview.pointer("/capacity/cpu_percent"),
+            Some(&json!(25.0))
+        );
+        assert_eq!(overview["issues"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn demo_cluster_overview_can_focus_a_namespace() {
+        let overview = demo_cluster_overview("orbit-prod");
+        assert!(
+            overview["workloads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["namespace"] == "orbit-prod")
+        );
+        assert_eq!(overview["namespaces"].as_array().map(Vec::len), Some(1));
     }
 }

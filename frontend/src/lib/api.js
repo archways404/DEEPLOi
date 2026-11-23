@@ -46,6 +46,7 @@ export const queries = {
   audit: () => api('/audit'),
   diagnostics: () => api('/diagnostics'),
   clusters: () => api('/clusters'),
+  clusterOverview: (id, namespace = 'all') => api(`/clusters/${id}/overview?namespace=${encodeURIComponent(namespace)}`),
   observability: () => api('/observability'),
   traffic: () => api('/traffic'),
   console: (projectId) => api(`/console?tail=250${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`),

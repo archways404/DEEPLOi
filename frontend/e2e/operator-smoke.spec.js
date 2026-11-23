@@ -60,5 +60,40 @@ test('an operator can follow traffic, routing, and combined runtime output', asy
   await expect(page.getByRole('heading', { name: 'Follow the request through the system.' })).toBeVisible()
   await expect(page.getByText('/api/projects')).toBeVisible()
   await expect(page.getByText('studio.example.test')).toBeVisible()
-  await expect(page.getByText('INFO request completed status=200')).toBeVisible()
+  await expect(page.getByText('INFO')).toBeVisible()
+  await expect(page.getByText('status=200')).toBeVisible()
+})
+
+test('Kubernetes presents cluster health without requiring resource expertise', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: {
+    observed_at: new Date().toISOString(),
+    summary: { nodes: { total: 3, ready: 3 }, pods: { total: 20, ready: 19, warning: 1 }, deployments: { total: 7, ready: 6 }, statefulsets: 2, daemonsets: 2, services: 7, jobs: 4 },
+    capacity: { metrics_available: true, cpu_percent: 42, memory_percent: 61 },
+    namespaces: [{ name: 'studio-prod', workloads: 4, services: 3, pods: 9 }],
+    workloads: [{ kind: 'Deployment', name: 'studio-worker', namespace: 'studio-prod', ready: 1, desired: 2, status: 'warning' }],
+    issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
+  } }))
+
+  await page.goto('/clusters')
+  await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
+  await expect(page.getByText('19 of 20 pods are ready')).toBeVisible()
+  await expect(page.getByText('Worker is below target')).toBeVisible()
+  await expect(page.getByText('What these words mean')).toBeVisible()
+})
+
+test('deployment output opens as a live terminal instead of a text block', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Studio', environment_name: 'production', commit_sha: '1234567890abcdef', engine: 'docker', service_count: 1, status: 'active', active: true }] } }))
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/deployments/deployment-1/logs?tail=500', (route) => route.fulfill({ json: { items: [{ source: 'studio-api', available: true, logs: '2026-11-24T10:00:00.000Z INFO GET /ready status=200' }] } }))
+  await page.route('**/api/deployments/deployment-1/logs/events**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
+
+  await page.goto('/deployments')
+  await page.getByRole('button', { name: 'Logs' }).click()
+  await expect(page.getByRole('dialog', { name: 'Studio runtime' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Follow' })).toBeVisible()
+  await expect(page.getByText('status=200')).toBeVisible()
 })

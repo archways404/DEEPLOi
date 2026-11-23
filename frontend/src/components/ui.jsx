@@ -15,12 +15,12 @@ export const Button = forwardRef(function Button({ className, variant = 'primary
   </button>
 })
 
-export const Input = forwardRef(function Input({ label, error, hint, className, id, ...props }, ref) {
+export const Input = forwardRef(function Input({ label, hideLabel = false, error, hint, className, id, ...props }, ref) {
   const generated = useId()
   const inputId = id || generated
   const description = error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined
   return <label className="grid min-w-0 content-start gap-2 text-sm font-medium text-foreground" htmlFor={inputId}>
-    {label}
+    {label && <span className={hideLabel ? 'sr-only' : undefined}>{label}</span>}
     <input ref={ref} id={inputId} className={cn('h-[var(--control-lg)] min-w-0 w-full rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-foreground transition-colors duration-[var(--duration-fast)] placeholder:text-subtle hover:border-border-strong focus-visible:border-accent disabled:bg-surface-muted disabled:text-subtle', error && 'border-danger', className)} aria-invalid={Boolean(error)} aria-describedby={description} {...props} />
     {error && <span id={`${inputId}-error`} className="flex items-center gap-1.5 text-xs font-normal text-danger"><AlertCircle className="size-3.5" aria-hidden="true" />{error}</span>}
     {!error && hint && <span id={`${inputId}-hint`} className="text-xs font-normal leading-5 text-muted">{hint}</span>}
@@ -99,7 +99,7 @@ export function ErrorState({ error, retry }) {
   return <div className="rounded-[var(--radius-md)] border border-danger/40 bg-danger-soft p-4 text-sm text-danger" role="alert"><div className="flex gap-3"><AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><div><p className="font-semibold">The request could not be completed</p><p className="mt-1 leading-5">{error?.message || 'An unexpected error occurred.'}</p>{retry && <Button variant="secondary" size="sm" className="mt-3" onClick={retry}>Try again</Button>}</div></div></div>
 }
 
-export function Dialog({ open, onClose, title, description, children, actions, destructive = false }) {
+export function Dialog({ open, onClose, title, description, children, actions, destructive = false, size = 'md', bodyClassName }) {
   const panelRef = useRef(null)
   const titleId = useId()
   const descriptionId = useId()
@@ -107,11 +107,13 @@ export function Dialog({ open, onClose, title, description, children, actions, d
   useEffect(() => {
     if (!open) return
     previousFocus.current = document.activeElement
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     panelRef.current?.focus()
     const onKey = (event) => {
       if (event.key === 'Escape') onClose()
       if (event.key === 'Tab') {
-        const focusable = [...panelRef.current.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+        const focusable = [...panelRef.current.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
         if (!focusable.length) return
         const first = focusable[0]
         const last = focusable[focusable.length - 1]
@@ -120,8 +122,9 @@ export function Dialog({ open, onClose, title, description, children, actions, d
       }
     }
     document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('keydown', onKey); previousFocus.current?.focus?.() }
+    return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = previousOverflow; previousFocus.current?.focus?.() }
   }, [open, onClose])
   if (!open) return null
-  return <div className="fixed inset-0 z-50 grid place-items-center bg-[var(--overlay)] p-4" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose() }}><div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} tabIndex={-1} className="max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-[var(--radius-lg)] border bg-surface-raised p-6 shadow-[var(--shadow-float)] scroll-cue"><div className="flex items-start justify-between gap-4"><div><h2 id={titleId} className="text-xl font-semibold tracking-tight">{title}</h2>{description && <p id={descriptionId} className={cn('mt-2 max-w-[65ch] text-sm leading-6', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}</div><Button variant="ghost" size="sm" aria-label="Close dialog" onClick={onClose}><X className="size-4" /></Button></div><div className="mt-5">{children}</div>{actions && <div className="mt-6 flex flex-wrap justify-end gap-2 border-t pt-5">{actions}</div>}</div></div>
+  const sizes = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-3xl', xl: 'max-w-6xl' }
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-[var(--overlay)] p-4" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose() }}><div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} tabIndex={-1} className={cn('max-h-[calc(100vh-2rem)] w-full overflow-y-auto rounded-[var(--radius-lg)] border bg-surface-raised p-6 shadow-[var(--shadow-float)] scroll-cue', sizes[size] || sizes.md)}><div className="flex items-start justify-between gap-4"><div><h2 id={titleId} className="text-xl font-semibold tracking-tight">{title}</h2>{description && <p id={descriptionId} className={cn('mt-2 max-w-[65ch] text-sm leading-6', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}</div><Button variant="ghost" size="sm" aria-label="Close dialog" onClick={onClose}><X className="size-4" /></Button></div><div className={cn('mt-5', bodyClassName)}>{children}</div>{actions && <div className="mt-6 flex flex-wrap justify-end gap-2 border-t pt-5">{actions}</div>}</div></div>
 }

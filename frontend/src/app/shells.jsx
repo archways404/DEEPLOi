@@ -39,6 +39,9 @@ export function AppLayout() {
     document.documentElement.dataset.theme = theme
   }, [theme])
   useEffect(() => {
+    document.title = `${routeTitles[rootRoute] || 'Project workspace'} · DEPLj`
+  }, [rootRoute])
+  useEffect(() => {
     const stream = new EventSource('/api/events')
     stream.onmessage = () => {
       for (const key of ['dashboard', 'jobs', 'releases', 'audit', 'clusters']) queryClient.invalidateQueries({ queryKey: [key] })
@@ -51,6 +54,7 @@ export function AppLayout() {
     localStorage.setItem('deplj-theme', next)
   }
   return <div className="min-h-screen bg-canvas text-foreground">
+    <a href="#main-content" className="fixed left-4 top-4 z-[60] -translate-y-24 rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-semibold text-accent-ink transition-transform focus:translate-y-0 motion-reduce:transition-none">Skip to main content</a>
     <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-canvas/95 px-4 backdrop-blur lg:hidden"><Brand /><Button variant="ghost" size="sm" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="primary-navigation" aria-label="Toggle navigation">{open ? <X className="size-5" /> : <Menu className="size-5" />}</Button></header>
     <aside id="primary-navigation" className={cn('fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-sidebar-raised bg-sidebar text-sidebar-foreground transition-transform duration-[var(--duration-normal)] motion-reduce:transition-none lg:translate-x-0', open ? 'translate-x-0' : '-translate-x-full')} aria-label="Primary navigation">
       <div className="flex h-16 items-center border-b border-sidebar-raised px-5"><Brand inverse /></div>
@@ -65,9 +69,9 @@ export function AppLayout() {
     </aside>
     {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" aria-label="Close navigation" onClick={() => setOpen(false)} />}
     <div className="lg:pl-72">
-      <div className="sticky top-0 z-20 hidden h-16 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-subtle">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><div className="flex items-center gap-3"><span className="flex items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}</div></div>
+      <div className="sticky top-0 z-20 hidden h-16 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><div className="flex items-center gap-3"><span className="flex items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}</div></div>
       {demo && <div className="border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> Actions on the overview change sample state only. No host, registry, or cluster is modified.</div>}
-      <main className="app-grid min-h-[calc(100vh-4rem)]"><div className="mx-auto max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
+      <main id="main-content" tabIndex={-1} className="app-grid min-h-[calc(100vh-4rem)]"><div className="mx-auto max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
     </div>
   </div>
 }

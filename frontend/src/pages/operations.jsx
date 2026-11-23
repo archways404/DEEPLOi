@@ -30,6 +30,7 @@ import {
   Status,
 } from "../components/ui";
 import { formatTime, titleCase } from "../lib/utils";
+import { LiveTerminal } from "../components/live-terminal";
 
 export function DeploymentsPage({ embedded = false }) {
   const deployments = useQuery({
@@ -47,8 +48,8 @@ export function DeploymentsPage({ embedded = false }) {
     queryKey: ["deployment-logs", selected],
     queryFn: () => queries.deploymentLogs(selected, 500),
     enabled: Boolean(selected),
-    refetchInterval: selected ? 5000 : false,
   });
+  const selectedDeployment = deployments.data?.items.find((item) => item.id === selected);
   const client = useQueryClient();
   const cancel = useMutation({
     mutationFn: (id) => api(`/jobs/${id}/cancel`, { method: "POST" }),
@@ -178,22 +179,21 @@ export function DeploymentsPage({ embedded = false }) {
       <Dialog
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
-        title="Deployment logs"
-        description="The latest 500 lines per service. Stored project secret values are redacted before the response leaves the server."
-        actions={
-          <Button variant="secondary" onClick={() => setSelected(null)}>
-            Close
-          </Button>
-        }
+        title={selectedDeployment ? `${selectedDeployment.project_name} runtime` : "Deployment runtime"}
+        description="Live output from every service in this deployment. Pause, filter, follow, copy, or save without exposing stored secret values."
+        size="xl"
       >
         {logs.isLoading ? (
           <LoadingState label="Reading container logs" />
         ) : logs.error ? (
           <ErrorState error={logs.error} />
         ) : (
-          <pre className="max-h-[60vh] overflow-auto rounded-[var(--radius-sm)] bg-surface-muted p-4 font-mono text-xs leading-5 whitespace-pre-wrap">
-            {logs.data?.logs || "No log output."}
-          </pre>
+          <LiveTerminal
+            key={selected}
+            title={`${selectedDeployment?.project_name || 'deployment'}.${selectedDeployment?.environment_name || 'runtime'}`}
+            initialEntries={logs.data?.items || [{ source: selectedDeployment?.project_name || 'runtime', available: true, logs: logs.data?.logs || '' }]}
+            streamUrl={`/api/deployments/${selected}/logs/events?tail=500`}
+          />
         )}
       </Dialog>
     </div>

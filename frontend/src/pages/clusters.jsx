@@ -1,60 +1,190 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, CloudCog, Copy, Database, ExternalLink, FileCode2, Layers3, Network, Plus, Server, ShieldCheck, TerminalSquare } from 'lucide-react'
+import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Workflow } from 'lucide-react'
 import { api, queries } from '../lib/api'
-import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, Status, Textarea } from '../components/ui'
-import { formatTime } from '../lib/utils'
+import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
+import { cn, formatTime } from '../lib/utils'
 
 export function ClustersPage() {
-  const query = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
+  const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
   const client = useQueryClient()
-  const [open, setOpen] = useState(false)
+  const [selectedClusterId, setSelectedClusterId] = useState(null)
+  const [namespace, setNamespace] = useState('all')
+  const [connectOpen, setConnectOpen] = useState(false)
   const [blueprintOpen, setBlueprintOpen] = useState(false)
   const [manifest, setManifest] = useState(EXAMPLE_MANIFEST)
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'k3s', server_url: '', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
-  const save = useMutation({ mutationFn: () => api('/clusters', { method: 'POST', body: form }), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['clusters'] }); setOpen(false) } })
-  const test = useMutation({ mutationFn: (id) => api(`/clusters/${id}/test`, { method: 'POST' }), onSuccess: () => client.invalidateQueries({ queryKey: ['clusters'] }) })
+  const clusters = clustersQuery.data?.items || []
+  const selectedId = selectedClusterId || clusters[0]?.id
+  const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
+  const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
+  const save = useMutation({ mutationFn: () => api('/clusters', { method: 'POST', body: form }), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['clusters'] }); setConnectOpen(false) } })
+  const test = useMutation({ mutationFn: (id) => api(`/clusters/${id}/test`, { method: 'POST' }), onSuccess: async (_data, id) => { await client.invalidateQueries({ queryKey: ['clusters'] }); await client.invalidateQueries({ queryKey: ['cluster-overview', id] }) } })
   const plan = useMutation({ mutationFn: () => queries.applicationPlan(manifest) })
-  if (query.isLoading) return <LoadingState label="Loading clusters" />
-  if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
-  const clusters = query.data.items
-  return <div className="space-y-8 signal-in">
-    <header className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end"><div><div className="mb-4 flex items-center gap-3"><span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-accent">Infrastructure</span><span className="h-px w-12 bg-border-strong" /></div><h1 className="max-w-[18ch] text-balance text-5xl font-semibold tracking-[-0.055em] sm:text-6xl">Kubernetes without the ceremony.</h1><p className="mt-5 max-w-[65ch] text-sm leading-6 text-muted">Install a small k3s control plane, connect any conformant Kubernetes cluster, then model each application component with an inspectable DEPLj manifest.</p></div><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setBlueprintOpen(true)}><FileCode2 className="size-4" />Plan application</Button><Button onClick={() => setOpen(true)}><Plus className="size-4" />Connect cluster</Button></div></header>
 
-    <section className="grid gap-4 lg:grid-cols-3"><Capability icon={ShieldCheck} title="Encrypted credentials" detail="Kubeconfigs use the same XChaCha20 vault as runtime secrets." /><Capability icon={Network} title="Capability probe" detail="DEPLj asks the API for its server version before reporting connected." /><Capability icon={TerminalSquare} title="Reviewed bootstrap" detail="The UI shows each k3s command. Nothing runs on a host without you." /></section>
+  if (clustersQuery.isLoading) return <LoadingState label="Loading Kubernetes" />
+  if (clustersQuery.error) return <ErrorState error={clustersQuery.error} retry={clustersQuery.refetch} />
 
-    <section><div className="mb-4 flex items-end justify-between gap-4"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Cluster inventory</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Control planes</h2></div><span className="font-mono text-xs text-muted">{clusters.length} configured</span></div>{clusters.length ? <div className="grid gap-4 xl:grid-cols-2">{clusters.map((cluster) => <ClusterCard key={cluster.id} cluster={cluster} onTest={() => test.mutate(cluster.id)} testing={test.isPending && test.variables === cluster.id} result={test.variables === cluster.id ? test.data : null} error={test.variables === cluster.id ? test.error : null} />)}</div> : <EmptyState icon={CloudCog} title="No clusters connected" description="Start with k3s on one Linux host, or add a kubeconfig for an existing cluster." action={<Button onClick={() => setOpen(true)}>Connect the first cluster</Button>} />}</section>
-
-    <section><div className="mb-4"><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Application model</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Independent component lifecycles</h2></div><div className="grid gap-4 lg:grid-cols-[1.15fr_0.85fr]"><Card tone="raised"><div className="flex items-start gap-4"><span className="grid size-11 shrink-0 place-items-center rounded-[var(--radius-md)] bg-accent-soft text-accent"><Layers3 className="size-5" /></span><div><h3 className="text-lg font-semibold">One application, several workloads</h3><p className="mt-2 max-w-[65ch] text-sm leading-6 text-muted">The manifest separates web, API, workers, databases, and migration jobs. Applying a new web image updates only the web Deployment. API replicas scale independently.</p></div></div><div className="mt-6 grid gap-3 sm:grid-cols-3"><Lifecycle label="Web" value="Deployment" detail="Rolling update" /><Lifecycle label="API" value="Deployment" detail="Independent replicas" /><Lifecycle label="Database" value="StatefulSet" detail="One replica + stable PVC" /></div><Button className="mt-6" onClick={() => setBlueprintOpen(true)}>Validate a manifest</Button></Card><Card tone="inset"><Database className="size-5 text-accent" /><h3 className="mt-4 font-semibold">Database safety defaults</h3><ul className="mt-3 grid gap-3 text-xs leading-5 text-muted"><li>Database and stateful roles require persistent storage.</li><li>Stateful services are limited to one replica in this release.</li><li>Stable workload names preserve PVC identity between releases.</li><li>OnDelete updates require an explicit database pod replacement.</li></ul></Card></div></section>
-
-    <Card tone="inset" className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Technical preview boundary</p><h2 className="mt-3 text-xl font-semibold">Cluster onboarding and health are live in v0.0.2.</h2><p className="mt-2 max-w-[70ch] text-sm leading-6 text-muted">Docker remains the default deployment engine. Kubernetes workload promotion is intentionally capability-gated until registry and namespace policies are verified for the target cluster.</p></div><a href="https://docs.k3s.io/" target="_blank" rel="noreferrer" className="inline-flex min-h-[var(--control-md)] items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted">k3s documentation <ExternalLink className="size-4" /></a></Card>
-
-    <Dialog open={open} onClose={() => setOpen(false)} title="Connect a Kubernetes control plane" description="Choose the path that matches your infrastructure. Credentials remain encrypted and are never returned by the API." actions={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button loading={save.isPending} disabled={!form.name || !form.kubeconfig} onClick={() => save.mutate()}>Save and test later</Button></>}>
-      <div className="grid gap-5"><div role="radiogroup" aria-label="Cluster connection method" className="grid grid-cols-2 gap-2">{[['k3s','New k3s'],['kubernetes','Existing cluster']].map(([value,label]) => <button key={value} type="button" role="radio" aria-checked={method === value} onClick={() => { setMethod(value); setForm((current) => ({ ...current, provider: value })) }} className={`flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm font-semibold transition-colors ${method === value ? 'border-accent bg-accent-soft text-accent-strong' : 'bg-surface hover:bg-surface-muted'}`}>{label}{method === value && <Check className="size-4" />}</button>)}</div>
-        {method === 'k3s' && <K3sGuide serverUrl={form.server_url} />}
-        <div className="grid gap-4 sm:grid-cols-2"><Input label="Cluster name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /><Input label="API server" type="url" placeholder="https://192.168.1.30:6443" value={form.server_url} onChange={(event) => setForm({ ...form, server_url: event.target.value })} /><Input label="Kubeconfig context" placeholder="Current context" value={form.context_name} onChange={(event) => setForm({ ...form, context_name: event.target.value })} /><Input label="Default namespace" value={form.default_namespace} onChange={(event) => setForm({ ...form, default_namespace: event.target.value })} /></div>
-        <Textarea label="Kubeconfig" className="min-h-44" value={form.kubeconfig} onChange={(event) => setForm({ ...form, kubeconfig: event.target.value })} placeholder={'apiVersion: v1\nclusters:\n  - cluster: ...'} hint="For k3s, copy /etc/rancher/k3s/k3s.yaml and replace 127.0.0.1 with the server address." />
-        {save.error && <ErrorState error={save.error} />}
+  return <div className="space-y-6 signal-in">
+    <header className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+      <div>
+        <div className="mb-3 flex items-center gap-3"><span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-accent">Infrastructure</span><span className="h-px w-10 bg-border-strong" /></div>
+        <h1 className="text-4xl font-semibold tracking-[-0.045em] sm:text-5xl">Kubernetes</h1>
+        <p className="mt-3 max-w-[65ch] text-sm leading-6 text-muted">See what is healthy, what needs attention, and where each application is running. Kubernetes detail stays available without making it the starting point.</p>
       </div>
-    </Dialog>
-    <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan a multi-component application" description="DEPLj accepts a constrained application schema, validates lifecycle and storage rules, then renders the Kubernetes resources for inspection." actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button></>}>
-      <div className="grid gap-5"><Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => setManifest(event.target.value)} hint="Unknown and privileged fields are rejected. Use digest-pinned images before production apply." />{plan.error && <ErrorState error={plan.error} />}{plan.data && <PlanResult plan={plan.data} />}</div>
+      <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setBlueprintOpen(true)}><FileCode2 className="size-4" aria-hidden="true" />Plan application</Button><Button onClick={() => setConnectOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect cluster</Button></div>
+    </header>
+
+    {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
+      <ClusterCommandBar clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all') }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} />
+
+      {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} />}
+    </>}
+
+    <ConnectClusterDialog open={connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
+    <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan a multi-component application" description="Validate lifecycle and storage rules, then inspect the exact Kubernetes resources before anything can be applied." size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button></>}>
+      <div className="grid gap-5"><Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => setManifest(event.target.value)} hint="Unknown and privileged fields are rejected. Pin image digests before a production apply." />{plan.error && <ErrorState error={plan.error} />}{plan.data && <PlanResult plan={plan.data} />}</div>
     </Dialog>
   </div>
 }
 
-function Capability({ icon: Icon, title, detail }) { return <Card className="flex gap-4"><span className="grid size-10 shrink-0 place-items-center rounded-[var(--radius-md)] bg-accent-soft text-accent"><Icon className="size-5" /></span><div><h2 className="text-sm font-semibold">{title}</h2><p className="mt-1 text-xs leading-5 text-muted">{detail}</p></div></Card> }
-
-function ClusterCard({ cluster, onTest, testing, result, error }) {
-  return <Card tone="raised" className="p-0 overflow-hidden"><div className="flex items-start justify-between gap-4 border-b p-5"><div className="flex min-w-0 items-start gap-4"><span className="grid size-11 shrink-0 place-items-center rounded-[var(--radius-md)] bg-surface-muted text-muted"><Server className="size-5" /></span><div className="min-w-0"><h3 className="truncate text-lg font-semibold">{cluster.name}</h3><p className="mt-1 font-mono text-xs text-muted">{cluster.provider === 'k3s' ? 'k3s' : 'Kubernetes'} · {cluster.server_url || 'API endpoint hidden'}</p></div></div><Status value={cluster.status} /></div><div className="grid grid-cols-3 divide-x border-b bg-surface-inset"><Datum label="Version" value={cluster.kubernetes_version || 'Unknown'} /><Datum label="Nodes" value={cluster.node_count ?? 'Unknown'} /><Datum label="Namespace" value={cluster.default_namespace} /></div><div className="flex flex-wrap items-center justify-between gap-3 p-5"><p className="text-xs text-muted">{cluster.last_checked_at ? `Checked ${formatTime(cluster.last_checked_at)}` : 'Connection has not been tested'}</p><Button variant="secondary" size="sm" loading={testing} onClick={onTest}>Test connection</Button></div>{(result || error || cluster.last_error) && <div className={`border-t px-5 py-3 text-xs ${error || cluster.last_error ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success'}`}>{error?.message || result?.detail || cluster.last_error}</div>}</Card>
+function ClusterCommandBar({ clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing }) {
+  const namespaceOptions = [{ value: 'all', label: 'All namespaces', detail: 'Everything in this cluster' }, ...(overview?.namespaces || []).map((item) => ({ value: item.name, label: item.name, detail: `${item.workloads} workloads · ${item.pods} pods` }))]
+  return <Card tone="raised" className="grid gap-4 p-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(15rem,0.65fr)_minmax(0,1fr)_auto] xl:items-end">
+    <SelectField label="Cluster" value={selectedId} onChange={onSelect} options={clusters.map((item) => ({ value: item.id, label: item.name, detail: `${item.provider} · ${item.kubernetes_version || 'version unknown'}` }))} />
+    <SelectField label="Namespace" value={namespace} onChange={onNamespace} options={namespaceOptions} />
+    <div className="min-w-0 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2"><Status value={cluster?.status || 'not_tested'} /><span className="font-mono text-xs font-semibold">{cluster?.kubernetes_version || 'Not probed'}</span><span className="text-xs text-muted">{cluster?.node_count ?? overview?.summary.nodes.total ?? 0} nodes</span></div>
+      <p className="mt-1 truncate text-xs text-muted">{cluster?.server_url || 'API endpoint stored in kubeconfig'} · checked {cluster?.last_checked_at ? formatTime(cluster.last_checked_at) : 'never'}</p>
+    </div>
+    <div className="flex gap-2"><Button variant="secondary" size="sm" loading={testing} onClick={onTest}>Test</Button><Button variant="secondary" size="sm" loading={refreshing} onClick={onRefresh}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button></div>
+  </Card>
 }
 
-function Datum({ label, value }) { return <div className="min-w-0 p-4"><p className="font-mono text-[0.625rem] uppercase tracking-[0.1em] text-subtle">{label}</p><p className="mt-2 truncate font-mono text-xs font-semibold">{value}</p></div> }
+function ClusterWorkspace({ data, cluster }) {
+  const pods = data.summary.pods
+  const deployments = data.summary.deployments
+  const nodes = data.summary.nodes
+  return <div className="grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,0.55fr)]">
+    <div className="grid min-w-0 gap-4">
+      <Card className="overflow-hidden p-0">
+        <div className="grid gap-6 p-5 2xl:grid-cols-[minmax(20rem,1fr)_auto] 2xl:items-center">
+          <div>
+            <div className="flex flex-wrap items-center gap-2"><Status value={data.issues.some((issue) => issue.severity === 'critical') ? 'error' : data.issues.some((issue) => issue.severity === 'warning') ? 'manual_action_required' : 'healthy'} /><span className="font-mono text-xs text-muted">observed {formatTime(data.observed_at)}</span></div>
+            <h2 className="mt-4 text-2xl font-semibold tracking-tight">{pods.ready} of {pods.total} pods are ready</h2>
+            <p className="mt-2 max-w-[60ch] text-sm leading-6 text-muted">Pods are the running units behind your applications. One unhealthy pod does not always mean an outage, but it should have an explanation.</p>
+          </div>
+          <div className="flex flex-wrap gap-5 sm:flex-nowrap">
+            <GaugeRing label="Pods" value={pods.ready} total={pods.total} detail={`${pods.warning} need attention`} />
+            <GaugeRing label="Deployments" value={deployments.ready} total={deployments.total} detail="rolling workloads" />
+            <GaugeRing label="Nodes" value={nodes.ready} total={nodes.total} detail="cluster machines" />
+          </div>
+        </div>
+        <ResourceStrip summary={data.summary} />
+      </Card>
 
-function Lifecycle({ label, value, detail }) { return <div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><p className="font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted">{label}</p><p className="mt-3 text-sm font-semibold">{value}</p><p className="mt-1 text-xs text-muted">{detail}</p></div> }
+      <TopologyPanel data={data} cluster={cluster} />
+      <WorkloadTable workloads={data.workloads} />
+    </div>
 
-function PlanResult({ plan }) { return <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><div className="flex items-center gap-2 font-semibold"><Check className="size-4" />Valid application plan</div><p className="mt-2 text-xs">{plan.components.length} workloads, {plan.migrations.length} migration jobs, namespace {plan.namespace}</p></div><div className="grid gap-2">{plan.components.map((component) => <div key={component.name} className="flex items-center justify-between gap-4 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><div><p className="font-mono text-xs font-semibold">{component.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{component.update_behavior}</p></div><span className="font-mono text-[0.6875rem] text-muted">{component.workload} · {component.replicas}</span></div>)}</div>{plan.warnings.length > 0 && <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-xs text-warning">{plan.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>}<details className="rounded-[var(--radius-md)] border bg-surface-inset"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Generated Kubernetes YAML</summary><pre className="scroll-cue max-h-72 overflow-auto border-t p-4 font-mono text-[0.6875rem] leading-5 text-muted">{plan.manifest_yaml}</pre></details></div> }
+    <aside className="grid content-start gap-4">
+      <CapacityPanel capacity={data.capacity} />
+      <IssuesPanel issues={data.issues} />
+      <KubernetesGuide />
+    </aside>
+  </div>
+}
+
+function GaugeRing({ label, value, total, detail }) {
+  const percent = total ? Math.round((value / total) * 100) : 0
+  return <div className="flex items-center gap-3">
+    <div className="relative grid size-16 place-items-center" role="img" aria-label={`${label}: ${value} of ${total} ready`}>
+      <svg viewBox="0 0 36 36" className="absolute inset-0 size-full -rotate-90" aria-hidden="true"><circle cx="18" cy="18" r="15.5" fill="none" stroke="var(--surface-inset)" strokeWidth="3" /><circle cx="18" cy="18" r="15.5" fill="none" stroke="var(--success)" strokeWidth="3" strokeLinecap="round" pathLength="100" strokeDasharray={`${percent} 100`} /></svg>
+      <span className="font-mono text-lg font-semibold tabular">{value}</span>
+    </div>
+    <div><p className="text-xs font-semibold">{label}</p><p className="mt-1 max-w-24 text-[0.6875rem] leading-4 text-muted">{detail}</p></div>
+  </div>
+}
+
+function ResourceStrip({ summary }) {
+  const items = [
+    ['StatefulSets', summary.statefulsets, Database],
+    ['DaemonSets', summary.daemonsets, Network],
+    ['Services', summary.services, Route],
+    ['Jobs', summary.jobs, TerminalSquare],
+  ]
+  return <div className="grid grid-cols-2 border-t bg-surface-inset sm:grid-cols-4">{items.map(([label, value, Icon]) => <div key={label} className="flex items-center gap-3 border-r border-b px-4 py-3 last:border-r-0 sm:border-b-0"><Icon className="size-4 text-muted" aria-hidden="true" /><div><p className="font-mono text-base font-semibold tabular">{value}</p><p className="text-[0.6875rem] text-muted">{label}</p></div></div>)}</div>
+}
+
+function TopologyPanel({ data, cluster }) {
+  return <Card className="p-0 overflow-hidden">
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Workflow className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Resource flow</h2></div><p className="mt-1 text-xs text-muted">A plain-language map of how traffic reaches running application units.</p></div><span className="font-mono text-[0.6875rem] text-muted">{cluster?.name}</span></div>
+    <div className="scroll-cue overflow-x-auto p-5">
+      <div className="grid min-w-[42rem] grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] items-center gap-3">
+        <FlowStage icon={Network} label="Incoming traffic" detail="Routes and gateways" />
+        <FlowArrow />
+        <FlowStage icon={Route} label={`${data.summary.services} Services`} detail="Stable internal addresses" />
+        <FlowArrow />
+        <FlowStage icon={Layers3} label={`${data.summary.deployments.total + data.summary.statefulsets} workloads`} detail="Desired application state" />
+        <FlowArrow />
+        <FlowStage icon={Boxes} label={`${data.summary.pods.total} Pods`} detail="Running application units" />
+      </div>
+    </div>
+    <div className="border-t bg-surface-inset px-5 py-4"><p className="mb-3 font-mono text-[0.625rem] font-semibold uppercase tracking-[0.1em] text-muted">Namespaces</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{data.namespaces.map((item) => <div key={item.name} className="rounded-[var(--radius-sm)] border bg-surface px-3 py-2"><p className="truncate font-mono text-xs font-semibold">{item.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{item.workloads} workloads · {item.services} services · {item.pods} pods</p></div>)}</div></div>
+  </Card>
+}
+
+function FlowStage({ icon: Icon, label, detail }) {
+  return <div className="rounded-[var(--radius-md)] border bg-surface-raised p-4"><span className="grid size-9 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent"><Icon className="size-4" aria-hidden="true" /></span><p className="mt-3 text-sm font-semibold">{label}</p><p className="mt-1 text-xs text-muted">{detail}</p></div>
+}
+
+function FlowArrow() {
+  return <div className="flex items-center" aria-hidden="true"><span className="h-px w-6 bg-border-strong" /><span className="size-2 rotate-45 border-r border-t border-border-strong" /></div>
+}
+
+function WorkloadTable({ workloads }) {
+  return <Card className="overflow-hidden p-0">
+    <div className="flex items-center justify-between gap-3 border-b px-5 py-4"><div><h2 className="font-semibold">Workloads</h2><p className="mt-1 text-xs text-muted">Deployments roll out stateless services. StatefulSets keep stable identities for databases and queues.</p></div><span className="font-mono text-xs text-muted">{workloads.length} shown</span></div>
+    <div className="scroll-cue overflow-x-auto"><table className="w-full min-w-[38rem] text-left"><thead className="bg-surface-inset font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted"><tr><th className="px-4 py-3">Workload</th><th className="px-4 py-3">Namespace</th><th className="px-4 py-3">Ready</th><th className="px-4 py-3">State</th></tr></thead><tbody className="divide-y">{workloads.map((workload) => <tr key={`${workload.namespace}-${workload.kind}-${workload.name}`} className="text-xs hover:bg-surface-muted/60"><td className="px-4 py-3"><p className="font-mono font-semibold">{workload.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{workload.kind}</p></td><td className="px-4 py-3 font-mono text-muted">{workload.namespace}</td><td className="px-4 py-3"><div className="flex items-center gap-3"><span className="font-mono font-semibold tabular">{workload.ready}/{workload.desired}</span><span className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-inset"><span className={cn('block h-full rounded-full', workload.status === 'healthy' ? 'bg-success' : 'bg-warning')} style={{ width: `${workload.desired ? Math.min(100, (workload.ready / workload.desired) * 100) : 0}%` }} /></span></div></td><td className="px-4 py-3"><Status value={workload.status === 'healthy' ? 'healthy' : 'manual_action_required'} /></td></tr>)}</tbody></table></div>
+  </Card>
+}
+
+function CapacityPanel({ capacity }) {
+  return <Card tone="raised"><div className="flex items-center gap-2"><Gauge className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Cluster capacity</h2></div>{capacity.metrics_available ? <div className="mt-5 grid gap-5"><CapacityMeter icon={Cpu} label="CPU in use" value={capacity.cpu_percent} /><CapacityMeter icon={MemoryStick} label="Memory in use" value={capacity.memory_percent} /></div> : <div className="mt-5 rounded-[var(--radius-sm)] bg-surface-inset p-4"><p className="text-sm font-semibold">Usage metrics are not connected</p><p className="mt-2 text-xs leading-5 text-muted">{capacity.detail}. Workload health still works without it.</p></div>}</Card>
+}
+
+function CapacityMeter({ icon: Icon, label, value }) {
+  const tone = value >= 90 ? 'bg-danger' : value >= 75 ? 'bg-warning' : 'bg-success'
+  return <div><div className="flex items-center justify-between gap-3 text-xs"><span className="flex items-center gap-2 font-semibold"><Icon className="size-3.5 text-muted" aria-hidden="true" />{label}</span><span className="font-mono font-semibold tabular">{Number(value).toFixed(0)}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-inset"><span className={cn('block h-full rounded-full', tone)} style={{ width: `${Math.min(100, value)}%` }} /></div></div>
+}
+
+function IssuesPanel({ issues }) {
+  return <Card className="p-0 overflow-hidden"><div className="flex items-center justify-between border-b px-5 py-4"><div className="flex items-center gap-2"><AlertTriangle className={cn('size-4', issues.length ? 'text-warning' : 'text-success')} aria-hidden="true" /><h2 className="font-semibold">Needs attention</h2></div><span className="font-mono text-xs text-muted">{issues.length}</span></div>{issues.length ? <div className="divide-y">{issues.map((issue) => <article key={`${issue.resource}-${issue.title}`} className="p-4"><div className="flex items-start gap-3"><span className={cn('mt-1 size-2 shrink-0 rounded-full', issue.severity === 'critical' ? 'bg-danger' : issue.severity === 'warning' ? 'bg-warning' : 'bg-info')} aria-hidden="true" /><div><h3 className="text-sm font-semibold">{issue.title}</h3><p className="mt-1 font-mono text-[0.6875rem] text-muted">{issue.resource}</p><p className="mt-2 text-xs leading-5 text-muted">{issue.detail}</p><p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-foreground"><CheckCircle2 className="size-3.5 text-accent" aria-hidden="true" />Next: {issue.action}</p></div></div></article>)}</div> : <div className="p-5"><CheckCircle2 className="size-5 text-success" aria-hidden="true" /><p className="mt-3 text-sm font-semibold">No active cluster issues</p><p className="mt-1 text-xs leading-5 text-muted">Every observed node, pod and workload matches its requested state.</p></div>}</Card>
+}
+
+function KubernetesGuide() {
+  return <Card tone="inset"><div className="flex items-center gap-2"><ShieldCheck className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">What these words mean</h2></div><dl className="mt-4 grid gap-4 text-xs"><GuideTerm term="Pod" detail="One running copy of part of your application." /><GuideTerm term="Deployment" detail="Keeps the requested number of replaceable pods running." /><GuideTerm term="StatefulSet" detail="Keeps a stable name and disk for a database or queue." /><GuideTerm term="Namespace" detail="A boundary that groups related application resources." /></dl><a href="https://docs.k3s.io/" target="_blank" rel="noreferrer" className="mt-5 inline-flex min-h-[var(--control-sm)] items-center gap-2 text-xs font-semibold text-accent hover:text-accent-strong">Open k3s documentation <ExternalLink className="size-3.5" aria-hidden="true" /></a></Card>
+}
+
+function GuideTerm({ term, detail }) {
+  return <div><dt className="font-mono font-semibold text-foreground">{term}</dt><dd className="mt-1 leading-5 text-muted">{detail}</dd></div>
+}
+
+function ConnectClusterDialog({ open, onClose, method, setMethod, form, setForm, save }) {
+  return <Dialog open={open} onClose={onClose} title="Connect a Kubernetes control plane" description="Choose a guided k3s setup or provide an existing kubeconfig. Credentials are encrypted and never returned by the API." size="lg" actions={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={save.isPending} disabled={!form.name || !form.kubeconfig} onClick={() => save.mutate()}>Save cluster</Button></>}>
+    <div className="grid gap-5"><div role="radiogroup" aria-label="Cluster connection method" className="grid grid-cols-2 gap-2">{[['k3s','New k3s'],['kubernetes','Existing cluster']].map(([value,label]) => <button key={value} type="button" role="radio" aria-checked={method === value} onClick={() => { setMethod(value); setForm((current) => ({ ...current, provider: value })) }} className={cn('flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm font-semibold transition-colors', method === value ? 'border-accent bg-accent-soft text-accent-strong' : 'bg-surface hover:bg-surface-muted')}>{label}{method === value && <Check className="size-4" aria-hidden="true" />}</button>)}</div>
+      {method === 'k3s' && <K3sGuide serverUrl={form.server_url} />}
+      <div className="grid items-start gap-4 sm:grid-cols-2"><Input label="Cluster name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /><Input label="API server" type="url" placeholder="https://192.168.1.30:6443" value={form.server_url} onChange={(event) => setForm({ ...form, server_url: event.target.value })} /><Input label="Kubeconfig context" placeholder="Current context" value={form.context_name} onChange={(event) => setForm({ ...form, context_name: event.target.value })} /><Input label="Default namespace" value={form.default_namespace} onChange={(event) => setForm({ ...form, default_namespace: event.target.value })} /></div>
+      <Textarea label="Kubeconfig" className="min-h-44" value={form.kubeconfig} onChange={(event) => setForm({ ...form, kubeconfig: event.target.value })} placeholder={'apiVersion: v1\nclusters:\n  - cluster: ...'} hint="For k3s, copy /etc/rancher/k3s/k3s.yaml and replace 127.0.0.1 with the server address." />
+      {save.error && <ErrorState error={save.error} />}
+    </div>
+  </Dialog>
+}
+
+function PlanResult({ plan }) {
+  return <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><div className="flex items-center gap-2 font-semibold"><Check className="size-4" aria-hidden="true" />Valid application plan</div><p className="mt-2 text-xs">{plan.components.length} workloads, {plan.migrations.length} migration jobs, namespace {plan.namespace}</p></div><div className="grid gap-2">{plan.components.map((component) => <div key={component.name} className="flex items-center justify-between gap-4 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><div><p className="font-mono text-xs font-semibold">{component.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{component.update_behavior}</p></div><span className="font-mono text-[0.6875rem] text-muted">{component.workload} · {component.replicas}</span></div>)}</div>{plan.warnings.length > 0 && <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-xs text-warning">{plan.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>}<details className="rounded-[var(--radius-md)] border bg-surface-inset"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Generated Kubernetes YAML</summary><pre className="scroll-cue max-h-72 overflow-auto border-t p-4 font-mono text-[0.6875rem] leading-5 text-muted">{plan.manifest_yaml}</pre></details></div>
+}
 
 function K3sGuide({ serverUrl }) {
   const [copied, setCopied] = useState(null)
@@ -65,7 +195,7 @@ function K3sGuide({ serverUrl }) {
     { label: 'Read the kubeconfig', value: `sudo sed 's/127.0.0.1/${address}/' /etc/rancher/k3s/k3s.yaml` },
   ]
   async function copy(index, value) { await navigator.clipboard.writeText(value); setCopied(index); window.setTimeout(() => setCopied(null), 1600) }
-  return <div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><TerminalSquare className="mt-0.5 size-5 shrink-0 text-accent" /><div><p className="text-sm font-semibold">Three reviewed host steps</p><p className="mt-1 text-xs leading-5 text-muted">Run these on the Linux server over SSH. DEPLj does not execute them remotely.</p></div></div><ol className="mt-4 grid gap-3">{commands.map((command, index) => <li key={command.label}><p className="mb-1.5 text-xs font-medium text-muted">{index + 1}. {command.label}</p><div className="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised p-2"><code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-1 font-mono text-[0.6875rem] scroll-cue">{command.value}</code><Button variant="ghost" size="sm" aria-label={`Copy ${command.label}`} onClick={() => copy(index, command.value)}>{copied === index ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}</Button></div></li>)}</ol></div>
+  return <div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><TerminalSquare className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><p className="text-sm font-semibold">Three reviewed host steps</p><p className="mt-1 text-xs leading-5 text-muted">Run these on the Linux server over SSH. DEPLj does not execute them remotely.</p></div></div><ol className="mt-4 grid gap-3">{commands.map((command, index) => <li key={command.label}><p className="mb-1.5 text-xs font-medium text-muted">{index + 1}. {command.label}</p><div className="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised p-2"><code className="scroll-cue min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-1 font-mono text-[0.6875rem]">{command.value}</code><Button variant="ghost" size="sm" aria-label={`Copy ${command.label}`} onClick={() => copy(index, command.value)}>{copied === index ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}</Button></div></li>)}</ol></div>
 }
 
 const EXAMPLE_MANIFEST = `apiVersion: deplj.io/v1alpha1

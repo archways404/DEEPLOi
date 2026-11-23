@@ -40,6 +40,8 @@
   --control-sm: 2rem;
   --control-md: 2.5rem;
   --control-lg: 2.875rem;
+  --terminal-height: 32rem;
+  --terminal-height-compact: 24rem;
   --duration-fast: 120ms;
   --duration-normal: 200ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, Box, Boxes, CircleGauge, Database, HardDrive, MemoryStick, Network, Radio, Route, TerminalSquare } from 'lucide-react'
+import { ArrowRight, Box, Boxes, CircleGauge, Database, HardDrive, MemoryStick, Network, Radio, Route } from 'lucide-react'
 import { queries } from '../lib/api'
 import { Card, ErrorState, LoadingState, SelectField, Status } from '../components/ui'
 import { formatTime } from '../lib/utils'
+import { LiveTerminal } from '../components/live-terminal'
 
 export function ObservabilityPage() {
   const metrics = useQuery({ queryKey: ['observability'], queryFn: queries.observability, refetchInterval: 5_000 })
@@ -11,7 +12,7 @@ export function ObservabilityPage() {
   const deployments = useQuery({ queryKey: ['deployments'], queryFn: queries.deployments, refetchInterval: 5_000 })
   const projects = useQuery({ queryKey: ['projects'], queryFn: queries.projects })
   const [projectId, setProjectId] = useState('all')
-  const consoleOutput = useQuery({ queryKey: ['console', projectId], queryFn: () => queries.console(projectId === 'all' ? null : projectId), refetchInterval: 3_000 })
+  const consoleOutput = useQuery({ queryKey: ['console', projectId], queryFn: () => queries.console(projectId === 'all' ? null : projectId) })
   const [liveTraffic, setLiveTraffic] = useState([])
   useEffect(() => {
     const stream = new EventSource('/api/traffic/events')
@@ -36,7 +37,7 @@ export function ObservabilityPage() {
 
     <RouteMap routes={routes.data.items} deployments={deployments.data.items} />
 
-    <section><div className="mb-4 flex flex-wrap items-end justify-between gap-4"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Runtime output</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Combined console</h2></div><div className="w-full sm:w-64"><SelectField label="Project filter" value={projectId} onChange={setProjectId} options={[{ value: 'all', label: 'Entire installation' }, ...projects.data.items.map((project) => ({ value: project.id, label: project.name }))]} /></div></div>{consoleOutput.isLoading ? <LoadingState label="Reading runtime output" /> : consoleOutput.error ? <ErrorState error={consoleOutput.error} /> : <Console entries={consoleOutput.data.items} />}</section>
+    <section><div className="mb-4 flex flex-wrap items-end justify-between gap-4"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Runtime output</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Combined live terminal</h2><p className="mt-2 max-w-[65ch] text-sm text-muted">Follow every runtime together or isolate one project and source.</p></div><div className="w-full sm:w-64"><SelectField label="Project filter" value={projectId} onChange={setProjectId} options={[{ value: 'all', label: 'Entire installation' }, ...projects.data.items.map((project) => ({ value: project.id, label: project.name }))]} /></div></div>{consoleOutput.isLoading ? <LoadingState label="Reading runtime output" /> : consoleOutput.error ? <ErrorState error={consoleOutput.error} /> : <LiveTerminal key={projectId} title={projectId === 'all' ? 'deplj.all-runtimes' : 'deplj.project-runtime'} initialEntries={consoleOutput.data.items} streamUrl={`/api/console/events?tail=500${projectId === 'all' ? '' : `&project_id=${encodeURIComponent(projectId)}`}`} />}</section>
 
     <section><div className="mb-4"><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Runtime resources</p><h2 className="mt-2 text-2xl font-semibold tracking-tight">Container samples</h2></div>{data.containers.available ? <div className="grid gap-3 lg:grid-cols-2">{data.containers.items.map((container) => <Card key={container.name} className="grid gap-4 sm:grid-cols-[1fr_auto]"><div><p className="font-mono text-sm font-semibold">{container.name}</p><p className="mt-2 text-xs text-muted">Memory {container.memory} · Network {container.network_io} · Block {container.block_io}</p></div><Status value="running" className="self-start" /></Card>)}</div> : <Card tone="inset"><p className="text-sm font-semibold">Docker resource samples unavailable</p><p className="mt-2 text-xs text-muted">{data.containers.detail}</p></Card>}</section>
   </div>
@@ -49,8 +50,6 @@ function RouteMap({ routes, deployments }) {
 }
 
 function FlowNode({ icon: Icon, label, detail }) { return <div className="flex min-w-0 flex-1 items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-surface-muted text-muted"><Icon className="size-4" /></span><div className="min-w-0"><p className="truncate text-sm font-semibold">{label}</p><p className="mt-1 truncate font-mono text-[0.6875rem] text-muted">{detail}</p></div></div> }
-
-function Console({ entries }) { const combined = useMemo(() => entries.flatMap((entry) => [`== ${entry.project_name} / ${entry.environment_name} / ${entry.source} ==`, entry.available ? entry.logs : `[unavailable] ${entry.detail || 'No output source.'}`, '']).join('\n'), [entries]); return <Card className="overflow-hidden bg-surface-inset p-0"><div className="flex items-center justify-between border-b px-4 py-3"><div className="flex items-center gap-2"><TerminalSquare className="size-4 text-accent" /><span className="font-mono text-xs font-semibold">runtime.console</span></div><span className="font-mono text-[0.625rem] text-muted">{entries.length} sources</span></div><pre className="scroll-cue max-h-[32rem] min-h-64 overflow-auto p-4 font-mono text-xs leading-6 text-muted">{combined || 'No runtime output is available for this filter.'}</pre></Card> }
 
 function DataRow({ label, value }) { return <div className="flex items-center justify-between gap-4 border-t pt-3 text-xs"><span className="text-muted">{label}</span><span className="font-mono font-semibold">{value}</span></div> }
 function percent(value, total) { return total ? (value / total) * 100 : 0 }
