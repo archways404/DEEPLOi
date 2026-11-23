@@ -1,115 +1,1516 @@
-import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useOutletContext, useParams, Link } from 'react-router'
-import { AlertTriangle, ArrowLeft, ArrowRight, Box, Boxes, Check, Code2, Container, FileCode2, GitBranch, GitCommit, KeyRound, Plus, Rocket, RotateCcw, Settings2, ShieldCheck, Trash2 } from 'lucide-react'
-import { api, queries } from '../lib/api'
-import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, Status, Textarea } from '../components/ui'
-import { formatTime, shortSha, titleCase } from '../lib/utils'
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useOutletContext, useParams, Link } from "react-router";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Box,
+  Boxes,
+  Check,
+  Code2,
+  Container,
+  FileCode2,
+  GitBranch,
+  GitCommit,
+  KeyRound,
+  Plus,
+  Rocket,
+  RotateCcw,
+  Settings2,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import { api, queries } from "../lib/api";
+import {
+  Button,
+  Card,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  LoadingState,
+  SelectField,
+  Status,
+  Textarea,
+} from "../components/ui";
+import { formatTime, shortSha, titleCase } from "../lib/utils";
+import { useAuth } from "../app/providers";
 
 export function ProjectsPage() {
-  const query = useQuery({ queryKey: ['projects'], queryFn: queries.projects })
-  if (query.isLoading) return <LoadingState label="Loading projects" />
-  if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
-  return <div className="space-y-6"><header className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold text-accent">Source inventory</p><h1 className="mt-2 text-4xl font-semibold tracking-tight">Projects</h1><p className="mt-2 text-sm text-muted">One repository, one selected source strategy, multiple environment tracks.</p></div><Link to="/projects/import" className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-canvas hover:bg-accent-strong"><Plus className="size-4" />Import project</Link></header>{query.data.items.length ? <div className="grid gap-3">{query.data.items.map((project) => <Link key={project.id} to={`/projects/${project.id}`} className="group grid gap-4 rounded-[var(--radius-lg)] border bg-surface p-5 transition hover:border-border-strong hover:bg-surface-raised sm:grid-cols-[1fr_auto] sm:items-center"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="text-lg font-semibold group-hover:text-accent-strong">{project.name}</h2><Status value={project.status} /></div><p className="mt-2 truncate text-sm text-muted">{project.repository.owner}/{project.repository.name}</p><p className="mt-3 text-xs text-subtle">{project.environment_count || 0} environments · Last release {project.last_release_status ? titleCase(project.last_release_status) : 'not started'}</p></div><ArrowRight className="size-5 text-muted transition-transform group-hover:translate-x-1 group-hover:text-foreground" /></Link>)}</div> : <EmptyState icon={Box} title="No projects imported" description="Connect a GitHub repository and select exactly one auditable build strategy." action={<Link to="/projects/import" className="text-sm font-semibold text-accent">Import the first project</Link>} />}</div>
+  const auth = useAuth();
+  const demoMode = Boolean(auth.bootstrap?.demo_mode);
+  const query = useQuery({ queryKey: ["projects"], queryFn: queries.projects });
+  if (query.isLoading) return <LoadingState label="Loading projects" />;
+  if (query.error)
+    return <ErrorState error={query.error} retry={query.refetch} />;
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold text-accent">Source inventory</p>
+          <h1 className="mt-2 text-4xl font-semibold tracking-tight">
+            Projects
+          </h1>
+          <p className="mt-2 text-sm text-muted">
+            One repository, one selected source strategy, multiple environment
+            tracks.
+          </p>
+        </div>
+        {!demoMode && <Link
+          to="/projects/import"
+          className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong"
+        >
+          <Plus className="size-4" />
+          Import project
+        </Link>}
+      </header>
+      {query.data.items.length ? (
+        <div className="grid gap-3">
+          {query.data.items.map((project) => (
+            <Link
+              key={project.id}
+              to={`/projects/${project.id}`}
+              className="group grid gap-4 rounded-[var(--radius-lg)] border bg-surface p-5 transition hover:border-border-strong hover:bg-surface-raised sm:grid-cols-[1fr_auto] sm:items-center"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-semibold group-hover:text-accent-strong">
+                    {project.name}
+                  </h2>
+                  <Status value={project.status} />
+                </div>
+                <p className="mt-2 truncate text-sm text-muted">
+                  {project.repository.owner}/{project.repository.name}
+                </p>
+                <p className="mt-3 text-xs text-subtle">
+                  {project.environment_count || 0} environments · Last release{" "}
+                  {project.last_release_status
+                    ? titleCase(project.last_release_status)
+                    : "not started"}
+                </p>
+              </div>
+              <ArrowRight className="size-5 text-muted transition-transform group-hover:translate-x-1 group-hover:text-foreground" />
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          icon={Box}
+          title="No projects imported"
+          description="Connect a GitHub repository and select exactly one auditable build strategy."
+          action={
+            <Link
+              to="/projects/import"
+              className="text-sm font-semibold text-accent"
+            >
+              Import the first project
+            </Link>
+          }
+        />
+      )}
+    </div>
+  );
 }
 
 const strategyOptions = [
-  { value: 'dockerfile', label: 'Dockerfile', detail: 'Build a repository Dockerfile and run one HTTP service.', icon: Container },
-  { value: 'compose', label: 'Compose', detail: 'Normalize a Compose model and route selected services only.', icon: Boxes },
-  { value: 'command', label: 'Command', detail: 'Generate an inspectable multi-stage container definition.', icon: Code2 },
-]
+  {
+    value: "dockerfile",
+    label: "Dockerfile",
+    detail: "Build a repository Dockerfile and run one HTTP service.",
+    icon: Container,
+  },
+  {
+    value: "compose",
+    label: "Compose",
+    detail: "Normalize a Compose model and route selected services only.",
+    icon: Boxes,
+  },
+  {
+    value: "command",
+    label: "Command",
+    detail: "Generate an inspectable multi-stage container definition.",
+    icon: Code2,
+  },
+];
 
 export function ImportProjectPage() {
-  const navigate = useNavigate()
-  const [step, setStep] = useState(1)
-  const [form, setForm] = useState({ name: '', slug: '', owner: '', repository: '', clone_url: '', default_branch: 'main', strategy: 'dockerfile', dockerfile: 'Dockerfile', context: '.', runtime_port: '3000', compose_file: 'compose.yaml', compose_service: 'app', builder_image: 'node:24-alpine', runtime_image: 'node:24-alpine', workdir: '.', build_command: 'npm ci && npm run build', start_command: 'npm start', environment_name: 'Production', environment_slug: 'production', branch_pattern: 'main' })
-  const [error, setError] = useState(null)
+  const navigate = useNavigate();
+  const [step, setStep] = useState(1);
+  const [form, setForm] = useState({
+    name: "",
+    slug: "",
+    owner: "",
+    repository: "",
+    clone_url: "",
+    default_branch: "main",
+    strategy: "dockerfile",
+    dockerfile: "Dockerfile",
+    context: ".",
+    runtime_port: "3000",
+    compose_file: "compose.yaml",
+    compose_service: "app",
+    builder_image: "node:24-alpine",
+    runtime_image: "node:24-alpine",
+    workdir: ".",
+    build_command: "npm ci && npm run build",
+    start_command: "npm start",
+    environment_name: "Production",
+    environment_slug: "production",
+    branch_pattern: "main",
+  });
+  const [error, setError] = useState(null);
   function update(name, value) {
-    const next = { ...form, [name]: value }
-    if (name === 'name' && !form.slug) next.slug = value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-    if (name === 'owner' || name === 'repository') next.clone_url = `https://github.com/${next.owner}/${next.repository}.git`
-    setForm(next)
+    const next = { ...form, [name]: value };
+    if (name === "name" && !form.slug)
+      next.slug = value
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+    if (name === "owner" || name === "repository")
+      next.clone_url = `https://github.com/${next.owner}/${next.repository}.git`;
+    setForm(next);
   }
   const mutation = useMutation({
     mutationFn: async () => {
-      const port = Number(form.runtime_port)
+      const port = Number(form.runtime_port);
       const strategies = {
-        dockerfile: { kind: 'dockerfile', context: form.context, dockerfile: form.dockerfile, target: null, build_args: [], runtime_port: port },
-        compose: { kind: 'compose', file: form.compose_file, profiles: [], build_services: [form.compose_service], routed_services: [{ service: form.compose_service, port }] },
-        command: { kind: 'command', builder_image: form.builder_image, runtime_image: form.runtime_image, workdir: form.workdir, build_command: form.build_command, start_command: form.start_command, artifact_paths: ['.'], runtime_port: port },
-      }
-      const project = await api('/projects', { method: 'POST', body: { name: form.name, slug: form.slug, repository: { owner: form.owner, name: form.repository, clone_url: form.clone_url, default_branch: form.default_branch, private: false }, source_strategy: strategies[form.strategy] } })
-      await api(`/projects/${project.id}/environments`, { method: 'POST', body: { name: form.environment_name, slug: form.environment_slug, branch_pattern: form.branch_pattern, trigger_mode: 'push', auto_deploy: form.environment_slug !== 'production', approval_required: form.environment_slug === 'production', preview_policy: 'candidate', health_path: '/health', readiness_timeout_seconds: 120, retention_count: 5, resource_limits: {} } })
-      return project
+        dockerfile: {
+          kind: "dockerfile",
+          context: form.context,
+          dockerfile: form.dockerfile,
+          target: null,
+          build_args: [],
+          runtime_port: port,
+        },
+        compose: {
+          kind: "compose",
+          file: form.compose_file,
+          profiles: [],
+          build_services: [form.compose_service],
+          routed_services: [{ service: form.compose_service, port }],
+        },
+        command: {
+          kind: "command",
+          builder_image: form.builder_image,
+          runtime_image: form.runtime_image,
+          workdir: form.workdir,
+          build_command: form.build_command,
+          start_command: form.start_command,
+          artifact_paths: ["."],
+          runtime_port: port,
+        },
+      };
+      const project = await api("/projects", {
+        method: "POST",
+        body: {
+          name: form.name,
+          slug: form.slug,
+          repository: {
+            owner: form.owner,
+            name: form.repository,
+            clone_url: form.clone_url,
+            default_branch: form.default_branch,
+            private: false,
+          },
+          source_strategy: strategies[form.strategy],
+        },
+      });
+      await api(`/projects/${project.id}/environments`, {
+        method: "POST",
+        body: {
+          name: form.environment_name,
+          slug: form.environment_slug,
+          branch_pattern: form.branch_pattern,
+          trigger_mode: "push",
+          auto_deploy: form.environment_slug !== "production",
+          approval_required: form.environment_slug === "production",
+          preview_policy: "candidate",
+          health_path: "/health",
+          readiness_timeout_seconds: 120,
+          retention_count: 5,
+          resource_limits: {},
+        },
+      });
+      return project;
     },
     onSuccess: (project) => navigate(`/projects/${project.id}`),
-  })
+  });
   function next() {
-    setError(null)
-    if (step === 1 && (!form.name || !form.owner || !form.repository || !form.clone_url)) return setError('Project name and repository details are required.')
-    if (step === 2 && (!form.runtime_port || Number(form.runtime_port) < 1)) return setError('Choose a valid container port.')
-    setStep((current) => current + 1)
+    setError(null);
+    if (
+      step === 1 &&
+      (!form.name || !form.owner || !form.repository || !form.clone_url)
+    )
+      return setError("Project name and repository details are required.");
+    if (step === 2 && (!form.runtime_port || Number(form.runtime_port) < 1))
+      return setError("Choose a valid container port.");
+    setStep((current) => current + 1);
   }
-  return <div className="mx-auto max-w-5xl"><Link to="/projects" className="mb-6 inline-flex items-center gap-2 text-sm font-medium text-muted hover:text-foreground"><ArrowLeft className="size-4" />Projects</Link><div className="grid gap-8 lg:grid-cols-[15rem_1fr]"><aside><p className="text-sm font-semibold text-accent">Import workflow</p><h1 className="mt-2 text-3xl font-semibold tracking-tight">New project</h1><ol className="mt-7 grid gap-2">{['Repository', 'Source strategy', 'Environment', 'Review'].map((label, index) => <li key={label} className={`flex items-center gap-3 rounded-[var(--radius-sm)] px-3 py-2 text-sm ${step === index + 1 ? 'bg-accent-soft font-semibold text-accent-strong' : step > index + 1 ? 'text-foreground' : 'text-muted'}`}><span className={`grid size-6 place-items-center rounded-full border text-xs ${step > index + 1 ? 'border-accent bg-accent text-canvas' : ''}`}>{step > index + 1 ? <Check className="size-3.5" /> : index + 1}</span>{label}</li>)}</ol></aside><Card className="p-6 sm:p-8"><div className="mb-7"><p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Step {step} of 4</p><h2 className="mt-2 text-2xl font-semibold">{['Connect a repository', 'Choose one strategy', 'Map the first environment', 'Confirm the release model'][step - 1]}</h2></div>{(error || mutation.error) && <div className="mb-5"><ErrorState error={mutation.error || new Error(error)} /></div>}
-      {step === 1 && <div className="grid gap-5 sm:grid-cols-2"><Input label="Project name" value={form.name} onChange={(e) => update('name', e.target.value)} required /><Input label="Project slug" value={form.slug} onChange={(e) => update('slug', e.target.value)} required pattern="[a-z0-9-]+" /><Input label="GitHub owner" value={form.owner} onChange={(e) => update('owner', e.target.value)} required /><Input label="Repository" value={form.repository} onChange={(e) => update('repository', e.target.value)} required /><Input className="sm:col-span-2" label="HTTPS clone URL" type="url" value={form.clone_url} onChange={(e) => update('clone_url', e.target.value)} required /><Input label="Default branch" value={form.default_branch} onChange={(e) => update('default_branch', e.target.value)} required /></div>}
-      {step === 2 && <div><div className="grid gap-3 sm:grid-cols-3" role="radiogroup" aria-label="Source strategy">{strategyOptions.map(({ value, label, detail, icon: Icon }) => <button key={value} role="radio" aria-checked={form.strategy === value} onClick={() => update('strategy', value)} className={`rounded-[var(--radius-md)] border p-4 text-left transition hover:border-border-strong ${form.strategy === value ? 'border-accent bg-accent-soft' : 'bg-surface'}`}><Icon className="size-5" /><span className="mt-4 block text-sm font-semibold">{label}</span><span className="mt-1 block text-xs leading-5 text-muted">{detail}</span></button>)}</div><div className="mt-6 grid gap-5 sm:grid-cols-2">{form.strategy === 'dockerfile' && <><Input label="Build context" value={form.context} onChange={(e) => update('context', e.target.value)} /><Input label="Dockerfile path" value={form.dockerfile} onChange={(e) => update('dockerfile', e.target.value)} /></>}{form.strategy === 'compose' && <><Input label="Compose file" value={form.compose_file} onChange={(e) => update('compose_file', e.target.value)} /><Input label="Routed service" value={form.compose_service} onChange={(e) => update('compose_service', e.target.value)} /></>}{form.strategy === 'command' && <><Input label="Builder image" value={form.builder_image} onChange={(e) => update('builder_image', e.target.value)} /><Input label="Runtime image" value={form.runtime_image} onChange={(e) => update('runtime_image', e.target.value)} /><Input label="Working directory" value={form.workdir} onChange={(e) => update('workdir', e.target.value)} /><Input label="Container port" type="number" value={form.runtime_port} onChange={(e) => update('runtime_port', e.target.value)} /><Textarea label="Build command" value={form.build_command} onChange={(e) => update('build_command', e.target.value)} /><Textarea label="Start command" value={form.start_command} onChange={(e) => update('start_command', e.target.value)} /></>}{form.strategy !== 'command' && <Input label="Container port" type="number" value={form.runtime_port} onChange={(e) => update('runtime_port', e.target.value)} />}</div></div>}
-      {step === 3 && <div className="grid gap-5 sm:grid-cols-2"><Input label="Environment name" value={form.environment_name} onChange={(e) => update('environment_name', e.target.value)} /><Input label="Environment slug" value={form.environment_slug} onChange={(e) => update('environment_slug', e.target.value)} /><Input label="Branch" value={form.branch_pattern} onChange={(e) => update('branch_pattern', e.target.value)} /><div className="rounded-[var(--radius-md)] border bg-surface-muted p-4 text-sm"><p className="font-semibold">Promotion policy</p><p className="mt-2 leading-6 text-muted">Production creates a verified candidate and waits for approval. Other environment names switch automatically after health checks.</p></div></div>}
-      {step === 4 && <div className="space-y-5"><div className="grid gap-4 sm:grid-cols-2"><Review label="Repository" value={`${form.owner}/${form.repository}`} icon={GitBranch} /><Review label="Source strategy" value={titleCase(form.strategy)} icon={FileCode2} /><Review label="Environment" value={`${form.environment_name} from ${form.branch_pattern}`} icon={Settings2} /><Review label="Container port" value={form.runtime_port} icon={NetworkIcon} /></div><div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-sm text-warning"><div className="flex gap-3"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><div><p className="font-semibold">External integrations remain capability-gated</p><p className="mt-1 leading-6">After import, configure GitHub credentials, Nginx UI, and optional VoidAuth. DEPLj will not report routing or protection as complete until those systems verify it.</p></div></div></div></div>}
-      <div className="mt-8 flex justify-between gap-3"><Button variant="secondary" disabled={step === 1 || mutation.isPending} onClick={() => setStep((current) => current - 1)}>Back</Button>{step < 4 ? <Button onClick={next}>Continue <ArrowRight className="size-4" /></Button> : <Button loading={mutation.isPending} onClick={() => mutation.mutate()}>Import project</Button>}</div></Card></div></div>
+  return (
+    <div className="mx-auto max-w-5xl">
+      <Link
+        to="/projects"
+        className="mb-6 inline-flex items-center gap-2 text-sm font-medium text-muted hover:text-foreground"
+      >
+        <ArrowLeft className="size-4" />
+        Projects
+      </Link>
+      <div className="grid gap-8 lg:grid-cols-[15rem_1fr]">
+        <aside>
+          <p className="text-sm font-semibold text-accent">Import workflow</p>
+          <h1 className="mt-2 text-3xl font-semibold tracking-tight">
+            New project
+          </h1>
+          <ol className="mt-7 grid gap-2">
+            {["Repository", "Source strategy", "Environment", "Review"].map(
+              (label, index) => (
+                <li
+                  key={label}
+                  className={`flex items-center gap-3 rounded-[var(--radius-sm)] px-3 py-2 text-sm ${step === index + 1 ? "bg-accent-soft font-semibold text-accent-strong" : step > index + 1 ? "text-foreground" : "text-muted"}`}
+                >
+                  <span
+                    className={`grid size-6 place-items-center rounded-full border text-xs ${step > index + 1 ? "border-accent bg-accent text-canvas" : ""}`}
+                  >
+                    {step > index + 1 ? (
+                      <Check className="size-3.5" />
+                    ) : (
+                      index + 1
+                    )}
+                  </span>
+                  {label}
+                </li>
+              ),
+            )}
+          </ol>
+        </aside>
+        <Card className="p-6 sm:p-8">
+          <div className="mb-7">
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">
+              Step {step} of 4
+            </p>
+            <h2 className="mt-2 text-2xl font-semibold">
+              {
+                [
+                  "Connect a repository",
+                  "Choose one strategy",
+                  "Map the first environment",
+                  "Confirm the release model",
+                ][step - 1]
+              }
+            </h2>
+          </div>
+          {(error || mutation.error) && (
+            <div className="mb-5">
+              <ErrorState error={mutation.error || new Error(error)} />
+            </div>
+          )}
+          {step === 1 && (
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Input
+                label="Project name"
+                value={form.name}
+                onChange={(e) => update("name", e.target.value)}
+                required
+              />
+              <Input
+                label="Project slug"
+                value={form.slug}
+                onChange={(e) => update("slug", e.target.value)}
+                required
+                pattern="[a-z0-9-]+"
+              />
+              <Input
+                label="GitHub owner"
+                value={form.owner}
+                onChange={(e) => update("owner", e.target.value)}
+                required
+              />
+              <Input
+                label="Repository"
+                value={form.repository}
+                onChange={(e) => update("repository", e.target.value)}
+                required
+              />
+              <Input
+                className="sm:col-span-2"
+                label="HTTPS clone URL"
+                type="url"
+                value={form.clone_url}
+                onChange={(e) => update("clone_url", e.target.value)}
+                required
+              />
+              <Input
+                label="Default branch"
+                value={form.default_branch}
+                onChange={(e) => update("default_branch", e.target.value)}
+                required
+              />
+            </div>
+          )}
+          {step === 2 && (
+            <div>
+              <div
+                className="grid gap-3 sm:grid-cols-3"
+                role="radiogroup"
+                aria-label="Source strategy"
+              >
+                {strategyOptions.map(({ value, label, detail, icon: Icon }) => (
+                  <button
+                    key={value}
+                    role="radio"
+                    aria-checked={form.strategy === value}
+                    onClick={() => update("strategy", value)}
+                    className={`rounded-[var(--radius-md)] border p-4 text-left transition hover:border-border-strong ${form.strategy === value ? "border-accent bg-accent-soft" : "bg-surface"}`}
+                  >
+                    <Icon className="size-5" />
+                    <span className="mt-4 block text-sm font-semibold">
+                      {label}
+                    </span>
+                    <span className="mt-1 block text-xs leading-5 text-muted">
+                      {detail}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-6 grid gap-5 sm:grid-cols-2">
+                {form.strategy === "dockerfile" && (
+                  <>
+                    <Input
+                      label="Build context"
+                      value={form.context}
+                      onChange={(e) => update("context", e.target.value)}
+                    />
+                    <Input
+                      label="Dockerfile path"
+                      value={form.dockerfile}
+                      onChange={(e) => update("dockerfile", e.target.value)}
+                    />
+                  </>
+                )}
+                {form.strategy === "compose" && (
+                  <>
+                    <Input
+                      label="Compose file"
+                      value={form.compose_file}
+                      onChange={(e) => update("compose_file", e.target.value)}
+                    />
+                    <Input
+                      label="Routed service"
+                      value={form.compose_service}
+                      onChange={(e) =>
+                        update("compose_service", e.target.value)
+                      }
+                    />
+                  </>
+                )}
+                {form.strategy === "command" && (
+                  <>
+                    <Input
+                      label="Builder image"
+                      value={form.builder_image}
+                      onChange={(e) => update("builder_image", e.target.value)}
+                    />
+                    <Input
+                      label="Runtime image"
+                      value={form.runtime_image}
+                      onChange={(e) => update("runtime_image", e.target.value)}
+                    />
+                    <Input
+                      label="Working directory"
+                      value={form.workdir}
+                      onChange={(e) => update("workdir", e.target.value)}
+                    />
+                    <Input
+                      label="Container port"
+                      type="number"
+                      value={form.runtime_port}
+                      onChange={(e) => update("runtime_port", e.target.value)}
+                    />
+                    <Textarea
+                      label="Build command"
+                      value={form.build_command}
+                      onChange={(e) => update("build_command", e.target.value)}
+                    />
+                    <Textarea
+                      label="Start command"
+                      value={form.start_command}
+                      onChange={(e) => update("start_command", e.target.value)}
+                    />
+                  </>
+                )}
+                {form.strategy !== "command" && (
+                  <Input
+                    label="Container port"
+                    type="number"
+                    value={form.runtime_port}
+                    onChange={(e) => update("runtime_port", e.target.value)}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+          {step === 3 && (
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Input
+                label="Environment name"
+                value={form.environment_name}
+                onChange={(e) => update("environment_name", e.target.value)}
+              />
+              <Input
+                label="Environment slug"
+                value={form.environment_slug}
+                onChange={(e) => update("environment_slug", e.target.value)}
+              />
+              <Input
+                label="Branch"
+                value={form.branch_pattern}
+                onChange={(e) => update("branch_pattern", e.target.value)}
+              />
+              <div className="rounded-[var(--radius-md)] border bg-surface-muted p-4 text-sm">
+                <p className="font-semibold">Promotion policy</p>
+                <p className="mt-2 leading-6 text-muted">
+                  Production creates a verified candidate and waits for
+                  approval. Other environment names switch automatically after
+                  health checks.
+                </p>
+              </div>
+            </div>
+          )}
+          {step === 4 && (
+            <div className="space-y-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Review
+                  label="Repository"
+                  value={`${form.owner}/${form.repository}`}
+                  icon={GitBranch}
+                />
+                <Review
+                  label="Source strategy"
+                  value={titleCase(form.strategy)}
+                  icon={FileCode2}
+                />
+                <Review
+                  label="Environment"
+                  value={`${form.environment_name} from ${form.branch_pattern}`}
+                  icon={Settings2}
+                />
+                <Review
+                  label="Container port"
+                  value={form.runtime_port}
+                  icon={NetworkIcon}
+                />
+              </div>
+              <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-sm text-warning">
+                <div className="flex gap-3">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                  <div>
+                    <p className="font-semibold">
+                      External integrations remain capability-gated
+                    </p>
+                    <p className="mt-1 leading-6">
+                      After import, configure GitHub credentials, Nginx UI, and
+                      optional VoidAuth. DEPLj will not report routing or
+                      protection as complete until those systems verify it.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+          <div className="mt-8 flex justify-between gap-3">
+            <Button
+              variant="secondary"
+              disabled={step === 1 || mutation.isPending}
+              onClick={() => setStep((current) => current - 1)}
+            >
+              Back
+            </Button>
+            {step < 4 ? (
+              <Button onClick={next}>
+                Continue <ArrowRight className="size-4" />
+              </Button>
+            ) : (
+              <Button
+                loading={mutation.isPending}
+                onClick={() => mutation.mutate()}
+              >
+                Import project
+              </Button>
+            )}
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
 }
 
-function NetworkIcon(props) { return <Rocket {...props} /> }
-function Review({ label, value, icon: Icon }) { return <div className="rounded-[var(--radius-md)] border bg-surface-muted p-4"><Icon className="size-4 text-muted" /><p className="mt-4 text-xs font-semibold uppercase tracking-[0.1em] text-muted">{label}</p><p className="mt-1 text-sm font-semibold">{value}</p></div> }
+function NetworkIcon(props) {
+  return <Rocket {...props} />;
+}
+function Review({ label, value, icon: Icon }) {
+  return (
+    <div className="rounded-[var(--radius-md)] border bg-surface-muted p-4">
+      <Icon className="size-4 text-muted" />
+      <p className="mt-4 text-xs font-semibold uppercase tracking-[0.1em] text-muted">
+        {label}
+      </p>
+      <p className="mt-1 text-sm font-semibold">{value}</p>
+    </div>
+  );
+}
 
 export function ProjectOverviewPage({ settings = false }) {
-  const { project } = useOutletContext()
-  const envs = useQuery({ queryKey: ['environments', project.id], queryFn: () => queries.environments(project.id) })
-  const releases = useQuery({ queryKey: ['releases', project.id], queryFn: () => queries.releases(project.id) })
-  if (envs.isLoading || releases.isLoading) return <LoadingState />
-  if (settings) return <ProjectSettings project={project} />
-  const latest = releases.data.items[0]
-  return <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]"><Card className="min-h-72 p-0"><div className="border-b p-5"><p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Latest release</p>{latest ? <div className="mt-4 flex flex-wrap items-start justify-between gap-4"><div><p className="font-mono text-2xl font-semibold">{shortSha(latest.commit_sha)}</p><p className="mt-2 text-sm text-muted">{latest.environment_name} · {formatTime(latest.created_at)}</p></div><Status value={latest.status} /></div> : <p className="mt-4 text-sm text-muted">No release has been built.</p>}</div><div className="p-5"><h2 className="font-semibold">Environment tracks</h2><div className="mt-4 grid gap-3">{envs.data.items.map((environment) => <Link key={environment.id} to="environments" className="flex items-center justify-between rounded-[var(--radius-sm)] bg-surface-muted p-3 hover:bg-accent-soft"><div><p className="text-sm font-semibold">{environment.name}</p><p className="mt-1 font-mono text-xs text-muted">{environment.branch_pattern}</p></div><span className="text-xs text-muted">{environment.approval_required ? 'Approval' : 'Automatic'}</span></Link>)}</div></div></Card><div className="grid gap-5"><Card><h2 className="text-sm font-semibold">Source strategy</h2><div className="mt-4 flex items-center gap-3"><span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent"><FileCode2 className="size-5" /></span><div><p className="font-semibold">{titleCase(project.source_strategy?.kind || 'not configured')}</p><p className="mt-1 text-xs text-muted">Version {project.source_strategy_version}</p></div></div></Card><Card><h2 className="text-sm font-semibold">Repository</h2><p className="mt-4 font-mono text-sm">{project.repository.owner}/{project.repository.name}</p><p className="mt-2 text-xs text-muted">Default branch: {project.repository.default_branch}</p></Card></div></div>
+  const { project } = useOutletContext();
+  const envs = useQuery({
+    queryKey: ["environments", project.id],
+    queryFn: () => queries.environments(project.id),
+  });
+  const releases = useQuery({
+    queryKey: ["releases", project.id],
+    queryFn: () => queries.releases(project.id),
+  });
+  if (envs.isLoading || releases.isLoading) return <LoadingState />;
+  if (settings) return <ProjectSettings project={project} />;
+  const latest = releases.data.items[0];
+  return (
+    <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
+      <Card className="min-h-72 p-0">
+        <div className="border-b p-5">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">
+            Latest release
+          </p>
+          {latest ? (
+            <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <p className="font-mono text-2xl font-semibold">
+                  {shortSha(latest.commit_sha)}
+                </p>
+                <p className="mt-2 text-sm text-muted">
+                  {latest.environment_name} · {formatTime(latest.created_at)}
+                </p>
+              </div>
+              <Status value={latest.status} />
+            </div>
+          ) : (
+            <p className="mt-4 text-sm text-muted">
+              No release has been built.
+            </p>
+          )}
+        </div>
+        <div className="p-5">
+          <h2 className="font-semibold">Environment tracks</h2>
+          <div className="mt-4 grid gap-3">
+            {envs.data.items.map((environment) => (
+              <Link
+                key={environment.id}
+                to="environments"
+                className="flex items-center justify-between rounded-[var(--radius-sm)] bg-surface-muted p-3 hover:bg-accent-soft"
+              >
+                <div>
+                  <p className="text-sm font-semibold">{environment.name}</p>
+                  <p className="mt-1 font-mono text-xs text-muted">
+                    {environment.branch_pattern}
+                  </p>
+                </div>
+                <span className="text-xs text-muted">
+                  {environment.approval_required ? "Approval" : "Automatic"}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </Card>
+      <div className="grid gap-5">
+        <Card>
+          <h2 className="text-sm font-semibold">Source strategy</h2>
+          <div className="mt-4 flex items-center gap-3">
+            <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent">
+              <FileCode2 className="size-5" />
+            </span>
+            <div>
+              <p className="font-semibold">
+                {titleCase(project.source_strategy?.kind || "not configured")}
+              </p>
+              <p className="mt-1 text-xs text-muted">
+                Version {project.source_strategy_version}
+              </p>
+            </div>
+          </div>
+        </Card>
+        <Card>
+          <h2 className="text-sm font-semibold">Repository</h2>
+          <p className="mt-4 font-mono text-sm">
+            {project.repository.owner}/{project.repository.name}
+          </p>
+          <p className="mt-2 text-xs text-muted">
+            Default branch: {project.repository.default_branch}
+          </p>
+        </Card>
+      </div>
+    </div>
+  );
 }
 
 function ProjectSettings({ project }) {
-  const client = useQueryClient()
-  const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
-  const [form, setForm] = useState({ name: project.name, slug: project.slug, description: project.description || '', owner: project.repository.owner, repository: project.repository.name, clone_url: project.repository.clone_url, default_branch: project.repository.default_branch || 'main', private: Boolean(project.repository.private) })
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({
+    name: project.name,
+    slug: project.slug,
+    description: project.description || "",
+    owner: project.repository.owner,
+    repository: project.repository.name,
+    clone_url: project.repository.clone_url,
+    default_branch: project.repository.default_branch || "main",
+    private: Boolean(project.repository.private),
+  });
   const save = useMutation({
-    mutationFn: () => api(`/projects/${project.id}`, { method: 'PUT', body: { name: form.name, slug: form.slug, description: form.description, repository: { owner: form.owner, name: form.repository, clone_url: form.clone_url, default_branch: form.default_branch, private: form.private }, source_strategy: project.source_strategy } }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ['project', project.id] }),
-  })
-  const cleanup = useMutation({ mutationFn: () => api(`/projects/${project.id}`, { method: 'DELETE' }), onSuccess: () => navigate('/projects') })
-  return <div className="space-y-5"><Card><h2 className="text-lg font-semibold">Project configuration</h2><p className="mt-2 text-sm text-muted">Metadata and repository changes do not create a source version. A changed source strategy does, and every release keeps its original snapshot.</p><form className="mt-5 grid gap-4 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); save.mutate() }}><Input label="Project name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /><Input label="Project slug" value={form.slug} onChange={(event) => setForm({ ...form, slug: event.target.value })} required /><Input label="GitHub owner" value={form.owner} onChange={(event) => setForm({ ...form, owner: event.target.value })} required /><Input label="Repository" value={form.repository} onChange={(event) => setForm({ ...form, repository: event.target.value })} required /><Input className="sm:col-span-2" label="HTTPS clone URL" type="url" value={form.clone_url} onChange={(event) => setForm({ ...form, clone_url: event.target.value })} required /><Input label="Default branch" value={form.default_branch} onChange={(event) => setForm({ ...form, default_branch: event.target.value })} required /><label className="flex min-h-11 items-center gap-3 self-end rounded-[var(--radius-sm)] border px-3 text-sm"><input type="checkbox" checked={form.private} onChange={(event) => setForm({ ...form, private: event.target.checked })} />Private repository</label><div className="sm:col-span-2"><Textarea label="Description" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></div>{save.error && <div className="sm:col-span-2"><ErrorState error={save.error} /></div>}<div className="sm:col-span-2 flex items-center justify-between gap-4"><p className="text-xs text-muted">Source configuration version {project.source_strategy_version}</p><Button type="submit" loading={save.isPending}>Save project</Button></div></form></Card><Card><h2 className="text-lg font-semibold">Immutable source strategy</h2><pre className="mt-5 overflow-auto rounded-[var(--radius-md)] bg-canvas p-4 font-mono text-xs leading-6">{JSON.stringify(project.source_strategy, null, 2)}</pre></Card><Card><h2 className="text-lg font-semibold text-danger">Cleanup project</h2><p className="mt-2 text-sm leading-6 text-muted">Deletion is a reviewed cleanup job. It first removes owned runtime resources, then the database record.</p><Button className="mt-5" variant="danger" onClick={() => setOpen(true)}><Trash2 className="size-4" />Request project cleanup</Button></Card><Dialog open={open} onClose={() => setOpen(false)} title="Request project cleanup" description="This schedules destructive cleanup of resources DEPLj owns. External edits or drift will stop the job for review." destructive actions={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button variant="danger" loading={cleanup.isPending} onClick={() => cleanup.mutate()}>Request project cleanup</Button></>}><p className="text-sm text-muted">Persistent application volumes are not deleted automatically.</p>{cleanup.error && <div className="mt-4"><ErrorState error={cleanup.error} /></div>}</Dialog></div>
+    mutationFn: () =>
+      api(`/projects/${project.id}`, {
+        method: "PUT",
+        body: {
+          name: form.name,
+          slug: form.slug,
+          description: form.description,
+          repository: {
+            owner: form.owner,
+            name: form.repository,
+            clone_url: form.clone_url,
+            default_branch: form.default_branch,
+            private: form.private,
+          },
+          source_strategy: project.source_strategy,
+        },
+      }),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: ["project", project.id] }),
+  });
+  const cleanup = useMutation({
+    mutationFn: () => api(`/projects/${project.id}`, { method: "DELETE" }),
+    onSuccess: () => navigate("/projects"),
+  });
+  return (
+    <div className="space-y-5">
+      <Card>
+        <h2 className="text-lg font-semibold">Project configuration</h2>
+        <p className="mt-2 text-sm text-muted">
+          Metadata and repository changes do not create a source version. A
+          changed source strategy does, and every release keeps its original
+          snapshot.
+        </p>
+        <form
+          className="mt-5 grid gap-4 sm:grid-cols-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            save.mutate();
+          }}
+        >
+          <Input
+            label="Project name"
+            value={form.name}
+            onChange={(event) => setForm({ ...form, name: event.target.value })}
+            required
+          />
+          <Input
+            label="Project slug"
+            value={form.slug}
+            onChange={(event) => setForm({ ...form, slug: event.target.value })}
+            required
+          />
+          <Input
+            label="GitHub owner"
+            value={form.owner}
+            onChange={(event) =>
+              setForm({ ...form, owner: event.target.value })
+            }
+            required
+          />
+          <Input
+            label="Repository"
+            value={form.repository}
+            onChange={(event) =>
+              setForm({ ...form, repository: event.target.value })
+            }
+            required
+          />
+          <Input
+            className="sm:col-span-2"
+            label="HTTPS clone URL"
+            type="url"
+            value={form.clone_url}
+            onChange={(event) =>
+              setForm({ ...form, clone_url: event.target.value })
+            }
+            required
+          />
+          <Input
+            label="Default branch"
+            value={form.default_branch}
+            onChange={(event) =>
+              setForm({ ...form, default_branch: event.target.value })
+            }
+            required
+          />
+          <label className="flex min-h-11 items-center gap-3 self-end rounded-[var(--radius-sm)] border px-3 text-sm">
+            <input
+              type="checkbox"
+              checked={form.private}
+              onChange={(event) =>
+                setForm({ ...form, private: event.target.checked })
+              }
+            />
+            Private repository
+          </label>
+          <div className="sm:col-span-2">
+            <Textarea
+              label="Description"
+              value={form.description}
+              onChange={(event) =>
+                setForm({ ...form, description: event.target.value })
+              }
+            />
+          </div>
+          {save.error && (
+            <div className="sm:col-span-2">
+              <ErrorState error={save.error} />
+            </div>
+          )}
+          <div className="sm:col-span-2 flex items-center justify-between gap-4">
+            <p className="text-xs text-muted">
+              Source configuration version {project.source_strategy_version}
+            </p>
+            <Button type="submit" loading={save.isPending}>
+              Save project
+            </Button>
+          </div>
+        </form>
+      </Card>
+      <Card>
+        <h2 className="text-lg font-semibold">Immutable source strategy</h2>
+        <pre className="mt-5 overflow-auto rounded-[var(--radius-md)] bg-canvas p-4 font-mono text-xs leading-6">
+          {JSON.stringify(project.source_strategy, null, 2)}
+        </pre>
+      </Card>
+      <Card>
+        <h2 className="text-lg font-semibold text-danger">Cleanup project</h2>
+        <p className="mt-2 text-sm leading-6 text-muted">
+          Deletion is a reviewed cleanup job. It first removes owned runtime
+          resources, then the database record.
+        </p>
+        <Button className="mt-5" variant="danger" onClick={() => setOpen(true)}>
+          <Trash2 className="size-4" />
+          Request project cleanup
+        </Button>
+      </Card>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Request project cleanup"
+        description="This schedules destructive cleanup of resources DEPLj owns. External edits or drift will stop the job for review."
+        destructive
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              loading={cleanup.isPending}
+              onClick={() => cleanup.mutate()}
+            >
+              Request project cleanup
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-muted">
+          Persistent application volumes are not deleted automatically.
+        </p>
+        {cleanup.error && (
+          <div className="mt-4">
+            <ErrorState error={cleanup.error} />
+          </div>
+        )}
+      </Dialog>
+    </div>
+  );
 }
 
 export function EnvironmentsPage() {
-  const { project } = useOutletContext(); const client=useQueryClient();const [open,setOpen]=useState(false);const [form,setForm]=useState({name:'Development',slug:'development',branch_pattern:'dev'});const query=useQuery({queryKey:['environments',project.id],queryFn:()=>queries.environments(project.id)});const mutation=useMutation({mutationFn:()=>api(`/projects/${project.id}/environments`,{method:'POST',body:{...form,trigger_mode:'push',auto_deploy:form.slug!=='production',approval_required:form.slug==='production',preview_policy:'candidate',health_path:'/health',readiness_timeout_seconds:120,retention_count:5,resource_limits:{}}}),onSuccess:()=>{client.invalidateQueries({queryKey:['environments',project.id]});setOpen(false)}});if(query.isLoading)return <LoadingState/>;return <div><div className="mb-5 flex items-center justify-between"><div><h2 className="text-xl font-semibold">Environments</h2><p className="mt-1 text-sm text-muted">Branch policies and promotion behavior for this project.</p></div><Button onClick={()=>setOpen(true)}><Plus className="size-4"/>Add environment</Button></div><div className="grid gap-4 lg:grid-cols-2">{query.data.items.map((item)=><Card key={item.id}><div className="flex items-start justify-between"><div><h3 className="font-semibold">{item.name}</h3><p className="mt-2 font-mono text-xs text-muted">{item.branch_pattern}</p></div><Status value={item.auto_deploy?'active':'pending'} /></div><dl className="mt-5 grid grid-cols-2 gap-4 text-sm"><div><dt className="text-xs text-muted">Trigger</dt><dd className="mt-1 font-medium">{titleCase(item.trigger_mode)}</dd></div><div><dt className="text-xs text-muted">Switch</dt><dd className="mt-1 font-medium">{item.approval_required?'Manual approval':'Health-gated automatic'}</dd></div><div><dt className="text-xs text-muted">Readiness</dt><dd className="mt-1 font-medium">{item.readiness_timeout_seconds}s</dd></div><div><dt className="text-xs text-muted">Retained</dt><dd className="mt-1 font-medium">{item.retention_count} releases</dd></div></dl></Card>)}</div><Dialog open={open} onClose={()=>setOpen(false)} title="Add environment" description="Create a branch-mapped release track." actions={<><Button variant="secondary" onClick={()=>setOpen(false)}>Cancel</Button><Button loading={mutation.isPending} onClick={()=>mutation.mutate()}>Add environment</Button></>}><div className="grid gap-4"><Input label="Name" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/><Input label="Slug" value={form.slug} onChange={e=>setForm({...form,slug:e.target.value})}/><Input label="Branch or tag pattern" value={form.branch_pattern} onChange={e=>setForm({...form,branch_pattern:e.target.value})}/>{mutation.error&&<ErrorState error={mutation.error}/>}</div></Dialog></div>
+  const { project } = useOutletContext();
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({
+    name: "Development",
+    slug: "development",
+    branch_pattern: "dev",
+  });
+  const query = useQuery({
+    queryKey: ["environments", project.id],
+    queryFn: () => queries.environments(project.id),
+  });
+  const mutation = useMutation({
+    mutationFn: () =>
+      api(`/projects/${project.id}/environments`, {
+        method: "POST",
+        body: {
+          ...form,
+          trigger_mode: "push",
+          auto_deploy: form.slug !== "production",
+          approval_required: form.slug === "production",
+          preview_policy: "candidate",
+          health_path: "/health",
+          readiness_timeout_seconds: 120,
+          retention_count: 5,
+          resource_limits: {},
+        },
+      }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["environments", project.id] });
+      setOpen(false);
+    },
+  });
+  if (query.isLoading) return <LoadingState />;
+  return (
+    <div>
+      <div className="mb-5 flex items-center justify-between">
+        <div>
+          <h2 className="text-xl font-semibold">Environments</h2>
+          <p className="mt-1 text-sm text-muted">
+            Branch policies and promotion behavior for this project.
+          </p>
+        </div>
+        <Button onClick={() => setOpen(true)}>
+          <Plus className="size-4" />
+          Add environment
+        </Button>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {query.data.items.map((item) => (
+          <Card key={item.id}>
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="font-semibold">{item.name}</h3>
+                <p className="mt-2 font-mono text-xs text-muted">
+                  {item.branch_pattern}
+                </p>
+              </div>
+              <Status value={item.auto_deploy ? "active" : "pending"} />
+            </div>
+            <dl className="mt-5 grid grid-cols-2 gap-4 text-sm">
+              <div>
+                <dt className="text-xs text-muted">Trigger</dt>
+                <dd className="mt-1 font-medium">
+                  {titleCase(item.trigger_mode)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Switch</dt>
+                <dd className="mt-1 font-medium">
+                  {item.approval_required
+                    ? "Manual approval"
+                    : "Health-gated automatic"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Readiness</dt>
+                <dd className="mt-1 font-medium">
+                  {item.readiness_timeout_seconds}s
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Retained</dt>
+                <dd className="mt-1 font-medium">
+                  {item.retention_count} releases
+                </dd>
+              </div>
+            </dl>
+          </Card>
+        ))}
+      </div>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Add environment"
+        description="Create a branch-mapped release track."
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              loading={mutation.isPending}
+              onClick={() => mutation.mutate()}
+            >
+              Add environment
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-4">
+          <Input
+            label="Name"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+          />
+          <Input
+            label="Slug"
+            value={form.slug}
+            onChange={(e) => setForm({ ...form, slug: e.target.value })}
+          />
+          <Input
+            label="Branch or tag pattern"
+            value={form.branch_pattern}
+            onChange={(e) =>
+              setForm({ ...form, branch_pattern: e.target.value })
+            }
+          />
+          {mutation.error && <ErrorState error={mutation.error} />}
+        </div>
+      </Dialog>
+    </div>
+  );
 }
 
 export function ReleasesPage() {
-  const {project}=useOutletContext();const client=useQueryClient();const envs=useQuery({queryKey:['environments',project.id],queryFn:()=>queries.environments(project.id)});const query=useQuery({queryKey:['releases',project.id],queryFn:()=>queries.releases(project.id),refetchInterval:3000});const [open,setOpen]=useState(false);const [form,setForm]=useState({environment_id:'',commit_sha:''});const mutation=useMutation({mutationFn:()=>api(`/projects/${project.id}/releases`,{method:'POST',body:{...form,ref_name:'manual',trigger_kind:'manual'}}),onSuccess:()=>{client.invalidateQueries({queryKey:['releases',project.id]});setOpen(false)}});if(query.isLoading||envs.isLoading)return <LoadingState/>;return <div><div className="mb-5 flex items-center justify-between"><div><h2 className="text-xl font-semibold">Immutable releases</h2><p className="mt-1 text-sm text-muted">Every build pins a full commit and source configuration version.</p></div><Button onClick={()=>{setForm({...form,environment_id:envs.data.items[0]?.id||''});setOpen(true)}}><Rocket className="size-4"/>Queue release</Button></div>{query.data.items.length?<div className="overflow-hidden rounded-[var(--radius-lg)] border"><div className="overflow-x-auto"><table className="w-full min-w-[44rem] text-left text-sm"><thead className="bg-surface-muted text-xs text-muted"><tr><th className="px-4 py-3 font-semibold">Commit</th><th className="px-4 py-3 font-semibold">Environment</th><th className="px-4 py-3 font-semibold">Trigger</th><th className="px-4 py-3 font-semibold">Created</th><th className="px-4 py-3 font-semibold">Status</th></tr></thead><tbody className="divide-y bg-surface">{query.data.items.map(r=><tr key={r.id} className="hover:bg-surface-raised"><td><Link className="block px-4 py-4 font-mono font-semibold hover:text-accent" to={`releases/${r.id}`}>{shortSha(r.commit_sha)}</Link></td><td className="px-4 py-4">{r.environment_name}</td><td className="px-4 py-4 text-muted">{titleCase(r.trigger_kind)}</td><td className="px-4 py-4 text-muted">{formatTime(r.created_at)}</td><td className="px-4 py-4"><Status value={r.status}/></td></tr>)}</tbody></table></div></div>:<EmptyState icon={GitCommit} title="No releases" description="Queue a full commit SHA or configure GitHub webhooks to create releases on branch events."/>}<Dialog open={open} onClose={()=>setOpen(false)} title="Queue an immutable release" description="The release snapshots the current source strategy and secret-name set. Secret values are read only when used." actions={<><Button variant="secondary" onClick={()=>setOpen(false)}>Cancel</Button><Button loading={mutation.isPending} onClick={()=>mutation.mutate()}>Queue release</Button></>}><div className="grid gap-4"><div><p className="mb-2 text-sm font-medium">Environment</p><div className="grid gap-2" role="radiogroup">{envs.data.items.map(e=><button key={e.id} role="radio" aria-checked={form.environment_id===e.id} className={`flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm ${form.environment_id===e.id?'border-accent bg-accent-soft':'bg-surface'}`} onClick={()=>setForm({...form,environment_id:e.id})}>{e.name}{form.environment_id===e.id&&<Check className="size-4"/>}</button>)}</div></div><Input label="Full commit SHA" className="font-mono" value={form.commit_sha} onChange={e=>setForm({...form,commit_sha:e.target.value})} minLength={40} maxLength={64}/>{mutation.error&&<ErrorState error={mutation.error}/>}</div></Dialog></div>
+  const { project } = useOutletContext();
+  const client = useQueryClient();
+  const envs = useQuery({
+    queryKey: ["environments", project.id],
+    queryFn: () => queries.environments(project.id),
+  });
+  const query = useQuery({
+    queryKey: ["releases", project.id],
+    queryFn: () => queries.releases(project.id),
+    refetchInterval: 3000,
+  });
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ environment_id: "", commit_sha: "" });
+  const mutation = useMutation({
+    mutationFn: () =>
+      api(`/projects/${project.id}/releases`, {
+        method: "POST",
+        body: { ...form, ref_name: "manual", trigger_kind: "manual" },
+      }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["releases", project.id] });
+      setOpen(false);
+    },
+  });
+  if (query.isLoading || envs.isLoading) return <LoadingState />;
+  return (
+    <div>
+      <div className="mb-5 flex items-center justify-between">
+        <div>
+          <h2 className="text-xl font-semibold">Immutable releases</h2>
+          <p className="mt-1 text-sm text-muted">
+            Every build pins a full commit and source configuration version.
+          </p>
+        </div>
+        <Button
+          onClick={() => {
+            setForm({ ...form, environment_id: envs.data.items[0]?.id || "" });
+            setOpen(true);
+          }}
+        >
+          <Rocket className="size-4" />
+          Queue release
+        </Button>
+      </div>
+      {query.data.items.length ? (
+        <div className="overflow-hidden rounded-[var(--radius-lg)] border">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[44rem] text-left text-sm">
+              <thead className="bg-surface-muted text-xs text-muted">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Commit</th>
+                  <th className="px-4 py-3 font-semibold">Environment</th>
+                  <th className="px-4 py-3 font-semibold">Trigger</th>
+                  <th className="px-4 py-3 font-semibold">Created</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y bg-surface">
+                {query.data.items.map((r) => (
+                  <tr key={r.id} className="hover:bg-surface-raised">
+                    <td>
+                      <Link
+                        className="block px-4 py-4 font-mono font-semibold hover:text-accent"
+                        to={`releases/${r.id}`}
+                      >
+                        {shortSha(r.commit_sha)}
+                      </Link>
+                    </td>
+                    <td className="px-4 py-4">{r.environment_name}</td>
+                    <td className="px-4 py-4 text-muted">
+                      {titleCase(r.trigger_kind)}
+                    </td>
+                    <td className="px-4 py-4 text-muted">
+                      {formatTime(r.created_at)}
+                    </td>
+                    <td className="px-4 py-4">
+                      <Status value={r.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <EmptyState
+          icon={GitCommit}
+          title="No releases"
+          description="Queue a full commit SHA or configure GitHub webhooks to create releases on branch events."
+        />
+      )}
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Queue an immutable release"
+        description="The release snapshots the current source strategy and secret-name set. Secret values are read only when used."
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              loading={mutation.isPending}
+              onClick={() => mutation.mutate()}
+            >
+              Queue release
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-4">
+          <div>
+            <p className="mb-2 text-sm font-medium">Environment</p>
+            <div className="grid gap-2" role="radiogroup">
+              {envs.data.items.map((e) => (
+                <button
+                  key={e.id}
+                  role="radio"
+                  aria-checked={form.environment_id === e.id}
+                  className={`flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm ${form.environment_id === e.id ? "border-accent bg-accent-soft" : "bg-surface"}`}
+                  onClick={() => setForm({ ...form, environment_id: e.id })}
+                >
+                  {e.name}
+                  {form.environment_id === e.id && <Check className="size-4" />}
+                </button>
+              ))}
+            </div>
+          </div>
+          <Input
+            label="Full commit SHA"
+            className="font-mono"
+            value={form.commit_sha}
+            onChange={(e) => setForm({ ...form, commit_sha: e.target.value })}
+            minLength={40}
+            maxLength={64}
+          />
+          {mutation.error && <ErrorState error={mutation.error} />}
+        </div>
+      </Dialog>
+    </div>
+  );
 }
 
 export function ReleaseDetailPage() {
-  const {releaseId}=useParams();const client=useQueryClient();const query=useQuery({queryKey:['release',releaseId],queryFn:()=>queries.release(releaseId),refetchInterval:2000});const promote=useMutation({mutationFn:()=>api(`/releases/${releaseId}/promote`,{method:'POST'}),onSuccess:()=>client.invalidateQueries({queryKey:['release',releaseId]})});const rollback=useMutation({mutationFn:()=>api(`/releases/${releaseId}/rollback`,{method:'POST'}),onSuccess:()=>client.invalidateQueries({queryKey:['release',releaseId]})});if(query.isLoading)return <LoadingState/>;if(query.error)return <ErrorState error={query.error}/>;const {release,events,job_events:jobEvents}=query.data;return <div><Link to=".." relative="path" className="mb-5 inline-flex items-center gap-2 text-sm text-muted hover:text-foreground"><ArrowLeft className="size-4"/>Releases</Link><div className="mb-6 flex flex-wrap items-start justify-between gap-4"><div><p className="font-mono text-3xl font-semibold">{shortSha(release.commit_sha)}</p><p className="mt-2 text-sm text-muted">{release.environment_name} · started by {release.actor}</p></div><div className="flex items-center gap-2"><Status value={release.status}/>{release.status==='ready'&&<Button loading={promote.isPending} onClick={()=>promote.mutate()}><Rocket className="size-4"/>Promote</Button>}{['retired','rolled_back'].includes(release.status)&&<Button variant="secondary" loading={rollback.isPending} onClick={()=>rollback.mutate()}><RotateCcw className="size-4"/>Roll back route</Button>}</div></div>{(promote.error||rollback.error)&&<ErrorState error={promote.error||rollback.error}/>}<div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]"><div className="grid gap-5"><Card><h2 className="font-semibold">Step timeline</h2><ol className="mt-5 space-y-0">{events.map((event,index)=><li key={event.id} className="relative grid grid-cols-[1.5rem_1fr] gap-3 pb-6 last:pb-0"><span className="relative z-10 mt-0.5 grid size-6 place-items-center rounded-full bg-accent-soft text-accent"><Check className="size-3.5"/></span>{index<events.length-1&&<span className="absolute left-[0.7rem] top-6 h-[calc(100%-1.5rem)] w-px bg-border"/>}<div><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-semibold">{titleCase(event.to_status)}</p><span className="text-xs text-muted">{formatTime(event.created_at)}</span></div><p className="mt-1 text-sm text-muted">{event.message}</p></div></li>)}</ol></Card><Card><div className="flex items-center justify-between gap-4"><div><h2 className="font-semibold">Worker output</h2><p className="mt-1 text-xs text-muted">Bounded, redacted events from every job attached to this release.</p></div><span className="text-xs text-muted">{jobEvents.length} events</span></div><div className="mt-4 max-h-[28rem] overflow-auto rounded-[var(--radius-sm)] bg-canvas p-4">{jobEvents.length?<ol className="grid gap-3">{jobEvents.map(event=><li key={event.id} className="grid gap-1 border-b border-border pb-3 last:border-0 last:pb-0"><div className="flex items-center justify-between gap-3"><span className="font-mono text-xs font-semibold">{event.event_type}</span><span className="text-xs text-muted">{formatTime(event.created_at)}</span></div><pre className={`whitespace-pre-wrap break-words font-mono text-xs leading-5 ${event.level==='error'?'text-danger':'text-muted'}`}>{event.message}</pre></li>)}</ol>:<p className="text-sm text-muted">The worker has not emitted output yet.</p>}</div></Card></div><div className="grid content-start gap-5"><Card><h2 className="font-semibold">Release identity</h2><dl className="mt-4 grid gap-4 text-sm"><div><dt className="text-xs text-muted">Full commit</dt><dd className="mt-1 break-all font-mono">{release.commit_sha}</dd></div><div><dt className="text-xs text-muted">Reference</dt><dd className="mt-1 font-mono">{release.ref_name}</dd></div><div><dt className="text-xs text-muted">Created</dt><dd className="mt-1">{formatTime(release.created_at)}</dd></div></dl></Card><Card className="bg-warning-soft"><div className="flex gap-3 text-warning"><AlertTriangle className="mt-0.5 size-5 shrink-0"/><div><h2 className="font-semibold">Rollback boundary</h2><p className="mt-2 text-sm leading-6">Traffic and runtime state can roll back. Database migrations and shared persistent data cannot.</p></div></div></Card></div></div></div>
+  const { releaseId } = useParams();
+  const client = useQueryClient();
+  const query = useQuery({
+    queryKey: ["release", releaseId],
+    queryFn: () => queries.release(releaseId),
+    refetchInterval: 2000,
+  });
+  const promote = useMutation({
+    mutationFn: () => api(`/releases/${releaseId}/promote`, { method: "POST" }),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: ["release", releaseId] }),
+  });
+  const rollback = useMutation({
+    mutationFn: () =>
+      api(`/releases/${releaseId}/rollback`, { method: "POST" }),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: ["release", releaseId] }),
+  });
+  if (query.isLoading) return <LoadingState />;
+  if (query.error) return <ErrorState error={query.error} />;
+  const { release, events, job_events: jobEvents } = query.data;
+  return (
+    <div>
+      <Link
+        to=".."
+        relative="path"
+        className="mb-5 inline-flex items-center gap-2 text-sm text-muted hover:text-foreground"
+      >
+        <ArrowLeft className="size-4" />
+        Releases
+      </Link>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="font-mono text-3xl font-semibold">
+            {shortSha(release.commit_sha)}
+          </p>
+          <p className="mt-2 text-sm text-muted">
+            {release.environment_name} · started by {release.actor}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Status value={release.status} />
+          {release.status === "ready" && (
+            <Button
+              loading={promote.isPending}
+              onClick={() => promote.mutate()}
+            >
+              <Rocket className="size-4" />
+              Promote
+            </Button>
+          )}
+          {["retired", "rolled_back"].includes(release.status) && (
+            <Button
+              variant="secondary"
+              loading={rollback.isPending}
+              onClick={() => rollback.mutate()}
+            >
+              <RotateCcw className="size-4" />
+              Roll back route
+            </Button>
+          )}
+        </div>
+      </div>
+      {(promote.error || rollback.error) && (
+        <ErrorState error={promote.error || rollback.error} />
+      )}
+      <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
+        <div className="grid gap-5">
+          <Card>
+            <h2 className="font-semibold">Step timeline</h2>
+            <ol className="mt-5 space-y-0">
+              {events.map((event, index) => (
+                <li
+                  key={event.id}
+                  className="relative grid grid-cols-[1.5rem_1fr] gap-3 pb-6 last:pb-0"
+                >
+                  <span className="relative z-10 mt-0.5 grid size-6 place-items-center rounded-full bg-accent-soft text-accent">
+                    <Check className="size-3.5" />
+                  </span>
+                  {index < events.length - 1 && (
+                    <span className="absolute left-[0.7rem] top-6 h-[calc(100%-1.5rem)] w-px bg-border" />
+                  )}
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-semibold">
+                        {titleCase(event.to_status)}
+                      </p>
+                      <span className="text-xs text-muted">
+                        {formatTime(event.created_at)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm text-muted">{event.message}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </Card>
+          <Card>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 className="font-semibold">Worker output</h2>
+                <p className="mt-1 text-xs text-muted">
+                  Bounded, redacted events from every job attached to this
+                  release.
+                </p>
+              </div>
+              <span className="text-xs text-muted">
+                {jobEvents.length} events
+              </span>
+            </div>
+            <div className="mt-4 max-h-[28rem] overflow-auto rounded-[var(--radius-sm)] bg-canvas p-4">
+              {jobEvents.length ? (
+                <ol className="grid gap-3">
+                  {jobEvents.map((event) => (
+                    <li
+                      key={event.id}
+                      className="grid gap-1 border-b border-border pb-3 last:border-0 last:pb-0"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-mono text-xs font-semibold">
+                          {event.event_type}
+                        </span>
+                        <span className="text-xs text-muted">
+                          {formatTime(event.created_at)}
+                        </span>
+                      </div>
+                      <pre
+                        className={`whitespace-pre-wrap break-words font-mono text-xs leading-5 ${event.level === "error" ? "text-danger" : "text-muted"}`}
+                      >
+                        {event.message}
+                      </pre>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="text-sm text-muted">
+                  The worker has not emitted output yet.
+                </p>
+              )}
+            </div>
+          </Card>
+        </div>
+        <div className="grid content-start gap-5">
+          <Card>
+            <h2 className="font-semibold">Release identity</h2>
+            <dl className="mt-4 grid gap-4 text-sm">
+              <div>
+                <dt className="text-xs text-muted">Full commit</dt>
+                <dd className="mt-1 break-all font-mono">
+                  {release.commit_sha}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Reference</dt>
+                <dd className="mt-1 font-mono">{release.ref_name}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Created</dt>
+                <dd className="mt-1">{formatTime(release.created_at)}</dd>
+              </div>
+            </dl>
+          </Card>
+          <Card className="bg-warning-soft">
+            <div className="flex gap-3 text-warning">
+              <AlertTriangle className="mt-0.5 size-5 shrink-0" />
+              <div>
+                <h2 className="font-semibold">Rollback boundary</h2>
+                <p className="mt-2 text-sm leading-6">
+                  Traffic and runtime state can roll back. Database migrations
+                  and shared persistent data cannot.
+                </p>
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function ProjectSecretsPage() {
-  const {project}=useOutletContext()
-  const client=useQueryClient()
-  const secrets=useQuery({queryKey:['secrets'],queryFn:queries.secrets})
-  const environments=useQuery({queryKey:['environments',project.id],queryFn:()=>queries.environments(project.id)})
-  const [environmentId,setEnvironmentId]=useState('')
-  const selectedEnvironment=environmentId||environments.data?.items?.[0]?.id||''
-  const links=useQuery({queryKey:['environment-secrets',selectedEnvironment],queryFn:()=>queries.environmentSecrets(selectedEnvironment),enabled:Boolean(selectedEnvironment)})
-  const [form,setForm]=useState({name:'',value:''})
-  const [linkForm,setLinkForm]=useState({secret_id:'',runtime_name:'',use_at_build:false})
-  const store=useMutation({mutationFn:()=>api('/secrets',{method:'POST',body:{scope_type:'project',scope_id:project.id,...form}}),onSuccess:()=>{setForm({name:'',value:''});client.invalidateQueries({queryKey:['secrets']})}})
-  const link=useMutation({mutationFn:()=>api(`/environments/${selectedEnvironment}/secrets`,{method:'POST',body:linkForm}),onSuccess:()=>{setLinkForm({secret_id:'',runtime_name:'',use_at_build:false});client.invalidateQueries({queryKey:['environment-secrets',selectedEnvironment]})}})
-  const unlink=useMutation({mutationFn:(runtimeName)=>api(`/environments/${selectedEnvironment}/secrets/${encodeURIComponent(runtimeName)}`,{method:'DELETE'}),onSuccess:()=>client.invalidateQueries({queryKey:['environment-secrets',selectedEnvironment]})})
-  if(secrets.isLoading||environments.isLoading)return <LoadingState/>
-  const items=secrets.data.items.filter(i=>i.scope_id===project.id)
-  return <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]"><div><h2 className="text-xl font-semibold">Project secrets</h2><p className="mt-2 text-sm text-muted">Encrypted values remain separate from environment bindings and are never returned after creation.</p><div className="mt-5 grid gap-3">{items.length?items.map(item=><Card key={item.id} className="flex items-center justify-between p-4"><div className="flex items-center gap-3"><KeyRound className="size-4 text-muted"/><div><p className="font-mono text-sm font-semibold">{item.name}</p><p className="mt-1 text-xs text-muted">Updated {formatTime(item.updated_at)}</p></div></div><Status value="active"/></Card>):<EmptyState icon={KeyRound} title="No project secrets" description="Add runtime or BuildKit secret values without exposing them in release records."/>}</div>{environments.data.items.length>0&&<Card className="mt-5"><h3 className="font-semibold">Environment bindings</h3><div className="mt-4 grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium">Environment<select className="mt-2 min-h-11 w-full rounded-[var(--radius-sm)] border bg-surface px-3" value={selectedEnvironment} onChange={e=>setEnvironmentId(e.target.value)}>{environments.data.items.map(environment=><option key={environment.id} value={environment.id}>{environment.name}</option>)}</select></label><label className="text-sm font-medium">Encrypted secret<select className="mt-2 min-h-11 w-full rounded-[var(--radius-sm)] border bg-surface px-3" value={linkForm.secret_id} onChange={e=>{const secret=items.find(item=>item.id===e.target.value);setLinkForm({...linkForm,secret_id:e.target.value,runtime_name:secret?.name||linkForm.runtime_name})}}><option value="">Select a secret</option>{items.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><Input label="Container variable / BuildKit ID" value={linkForm.runtime_name} onChange={e=>setLinkForm({...linkForm,runtime_name:e.target.value})}/><label className="flex min-h-11 items-center gap-3 self-end rounded-[var(--radius-sm)] border px-3 text-sm"><input type="checkbox" checked={linkForm.use_at_build} onChange={e=>setLinkForm({...linkForm,use_at_build:e.target.checked})}/>Use only during image build</label></div>{(link.error||unlink.error)&&<ErrorState error={link.error||unlink.error}/>}<Button className="mt-4" loading={link.isPending} disabled={!linkForm.secret_id||!linkForm.runtime_name} onClick={()=>link.mutate()}>Bind secret</Button><div className="mt-4 grid gap-2">{links.data?.items.map(item=><div key={item.runtime_name} className="flex items-center justify-between gap-3 rounded-[var(--radius-sm)] bg-surface-muted px-3 py-2 text-sm"><div><span className="font-mono">{item.runtime_name}</span><span className="ml-3 text-xs text-muted">{item.use_at_build?'BuildKit mount':'Runtime environment'}</span></div><Button variant="ghost" size="sm" aria-label={`Unlink ${item.runtime_name}`} loading={unlink.isPending} onClick={()=>unlink.mutate(item.runtime_name)}><Trash2 className="size-3.5"/></Button></div>)}</div></Card>}</div><Card className="h-fit"><h3 className="font-semibold">Store or replace a secret</h3><form className="mt-5 grid gap-4" onSubmit={e=>{e.preventDefault();store.mutate()}}><Input label="Secret name" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/><Input label="Secret value" type="password" autoComplete="new-password" value={form.value} onChange={e=>setForm({...form,value:e.target.value})}/>{store.error&&<ErrorState error={store.error}/>}<Button type="submit" loading={store.isPending}><ShieldCheck className="size-4"/>Store encrypted value</Button></form></Card></div>
+  const { project } = useOutletContext();
+  const client = useQueryClient();
+  const secrets = useQuery({ queryKey: ["secrets"], queryFn: queries.secrets });
+  const environments = useQuery({
+    queryKey: ["environments", project.id],
+    queryFn: () => queries.environments(project.id),
+  });
+  const [environmentId, setEnvironmentId] = useState("");
+  const selectedEnvironment =
+    environmentId || environments.data?.items?.[0]?.id || "";
+  const links = useQuery({
+    queryKey: ["environment-secrets", selectedEnvironment],
+    queryFn: () => queries.environmentSecrets(selectedEnvironment),
+    enabled: Boolean(selectedEnvironment),
+  });
+  const [form, setForm] = useState({ name: "", value: "" });
+  const [linkForm, setLinkForm] = useState({
+    secret_id: "",
+    runtime_name: "",
+    use_at_build: false,
+  });
+  const store = useMutation({
+    mutationFn: () =>
+      api("/secrets", {
+        method: "POST",
+        body: { scope_type: "project", scope_id: project.id, ...form },
+      }),
+    onSuccess: () => {
+      setForm({ name: "", value: "" });
+      client.invalidateQueries({ queryKey: ["secrets"] });
+    },
+  });
+  const link = useMutation({
+    mutationFn: () =>
+      api(`/environments/${selectedEnvironment}/secrets`, {
+        method: "POST",
+        body: linkForm,
+      }),
+    onSuccess: () => {
+      setLinkForm({ secret_id: "", runtime_name: "", use_at_build: false });
+      client.invalidateQueries({
+        queryKey: ["environment-secrets", selectedEnvironment],
+      });
+    },
+  });
+  const unlink = useMutation({
+    mutationFn: (runtimeName) =>
+      api(
+        `/environments/${selectedEnvironment}/secrets/${encodeURIComponent(runtimeName)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: () =>
+      client.invalidateQueries({
+        queryKey: ["environment-secrets", selectedEnvironment],
+      }),
+  });
+  if (secrets.isLoading || environments.isLoading) return <LoadingState />;
+  const items = secrets.data.items.filter((i) => i.scope_id === project.id);
+  return (
+    <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
+      <div>
+        <h2 className="text-xl font-semibold">Project secrets</h2>
+        <p className="mt-2 text-sm text-muted">
+          Encrypted values remain separate from environment bindings and are
+          never returned after creation.
+        </p>
+        <div className="mt-5 grid gap-3">
+          {items.length ? (
+            items.map((item) => (
+              <Card
+                key={item.id}
+                className="flex items-center justify-between p-4"
+              >
+                <div className="flex items-center gap-3">
+                  <KeyRound className="size-4 text-muted" />
+                  <div>
+                    <p className="font-mono text-sm font-semibold">
+                      {item.name}
+                    </p>
+                    <p className="mt-1 text-xs text-muted">
+                      Updated {formatTime(item.updated_at)}
+                    </p>
+                  </div>
+                </div>
+                <Status value="active" />
+              </Card>
+            ))
+          ) : (
+            <EmptyState
+              icon={KeyRound}
+              title="No project secrets"
+              description="Add runtime or BuildKit secret values without exposing them in release records."
+            />
+          )}
+        </div>
+        {environments.data.items.length > 0 && (
+          <Card className="mt-5">
+            <h3 className="font-semibold">Environment bindings</h3>
+            <div className="mt-4 grid items-start gap-3 sm:grid-cols-2">
+              <SelectField
+                label="Environment"
+                value={selectedEnvironment}
+                onChange={setEnvironmentId}
+                options={environments.data.items.map((environment) => ({
+                  value: environment.id,
+                  label: environment.name,
+                }))}
+              />
+              <SelectField
+                label="Encrypted secret"
+                value={linkForm.secret_id}
+                placeholder="Select a secret"
+                options={items.map((item) => ({
+                  value: item.id,
+                  label: item.name,
+                }))}
+                onChange={(value) => {
+                  const secret = items.find((item) => item.id === value);
+                  setLinkForm({
+                    ...linkForm,
+                    secret_id: value,
+                    runtime_name: secret?.name || linkForm.runtime_name,
+                  });
+                }}
+              />
+              <Input
+                label="Container variable / BuildKit ID"
+                value={linkForm.runtime_name}
+                onChange={(e) =>
+                  setLinkForm({ ...linkForm, runtime_name: e.target.value })
+                }
+              />
+              <label className="flex min-h-11 items-center gap-3 self-end rounded-[var(--radius-sm)] border px-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={linkForm.use_at_build}
+                  onChange={(e) =>
+                    setLinkForm({ ...linkForm, use_at_build: e.target.checked })
+                  }
+                />
+                Use only during image build
+              </label>
+            </div>
+            {(link.error || unlink.error) && (
+              <ErrorState error={link.error || unlink.error} />
+            )}
+            <Button
+              className="mt-4"
+              loading={link.isPending}
+              disabled={!linkForm.secret_id || !linkForm.runtime_name}
+              onClick={() => link.mutate()}
+            >
+              Bind secret
+            </Button>
+            <div className="mt-4 grid gap-2">
+              {links.data?.items.map((item) => (
+                <div
+                  key={item.runtime_name}
+                  className="flex items-center justify-between gap-3 rounded-[var(--radius-sm)] bg-surface-muted px-3 py-2 text-sm"
+                >
+                  <div>
+                    <span className="font-mono">{item.runtime_name}</span>
+                    <span className="ml-3 text-xs text-muted">
+                      {item.use_at_build
+                        ? "BuildKit mount"
+                        : "Runtime environment"}
+                    </span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Unlink ${item.runtime_name}`}
+                    loading={unlink.isPending}
+                    onClick={() => unlink.mutate(item.runtime_name)}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+      </div>
+      <Card className="h-fit">
+        <h3 className="font-semibold">Store or replace a secret</h3>
+        <form
+          className="mt-5 grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            store.mutate();
+          }}
+        >
+          <Input
+            label="Secret name"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+          />
+          <Input
+            label="Secret value"
+            type="password"
+            autoComplete="new-password"
+            value={form.value}
+            onChange={(e) => setForm({ ...form, value: e.target.value })}
+          />
+          {store.error && <ErrorState error={store.error} />}
+          <Button type="submit" loading={store.isPending}>
+            <ShieldCheck className="size-4" />
+            Store encrypted value
+          </Button>
+        </form>
+      </Card>
+    </div>
+  );
 }

@@ -45,4 +45,9 @@ export const queries = {
   jobs: () => api('/jobs'),
   audit: () => api('/audit'),
   diagnostics: () => api('/diagnostics'),
+  clusters: () => api('/clusters'),
+  observability: () => api('/observability'),
+  traffic: () => api('/traffic'),
+  console: (projectId) => api(`/console?tail=250${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`),
+  applicationPlan: (manifest) => api('/applications/plan', { method: 'POST', body: { manifest } }),
 }

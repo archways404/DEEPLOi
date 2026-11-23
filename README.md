@@ -1,8 +1,8 @@
 # DEPLj
 
-DEPLj is a self-hosted deployment control plane for one Linux Docker host. It turns a GitHub repository into immutable releases, keeps development and production policies distinct, stages production candidates before promotion, and models Nginx UI and VoidAuth as external authorities whose state must be verified.
+DEPLj is a self-hosted deployment control plane for Docker and emerging Kubernetes environments. It turns a GitHub repository into immutable releases, keeps development and production policies distinct, stages production candidates before promotion, and models external infrastructure as authorities whose state must be verified.
 
-Version 0.0.1 is the first release candidate. It contains the control-plane model and operator workflow plus a real Docker/Compose release pipeline. External routing and authentication mutations remain capability-gated until the target Nginx UI and VoidAuth versions pass their contract checks. The UI never treats an unsupported or manual action as successful.
+Version 0.0.2 adds an operations-focused console, an isolated populated demo, and a Kubernetes technical preview. The Docker/Compose release pipeline remains the production runtime. Cluster onboarding and health probes are functional; Kubernetes workload promotion remains capability-gated until registry and namespace policies are verified.
 
 ## What is implemented
 
@@ -20,6 +20,10 @@ Version 0.0.1 is the first release candidate. It contains the control-plane mode
 - GitHub webhook HMAC validation, delivery deduplication, repository/environment matching, and queued-release superseding.
 - GitHub, Nginx UI, and VoidAuth connection/capability probes. VoidAuth falls back to explicit manual action when no safe service credential exists.
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
+- Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
+- Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
+- Strict `deplj.yaml` parsing and Kubernetes plan generation for multi-component applications, with independently scalable stateless workloads, singleton stateful/database workloads, stable PVC identity, and one-shot migration jobs.
+- An observability workspace with live request metadata, combined per-project runtime output, route topology, host/process CPU, memory and disk I/O, Docker container samples, and SQLite pressure signals.
 - One multi-stage production image, a Portainer stack, health endpoints, CI, and backup/restore documentation.
 
 ## Security boundary
@@ -60,6 +64,37 @@ npm run dev
 ```
 
 Vite proxies `/api` and health requests to the Rust server.
+
+## Demo mode
+
+The demo runs without owner setup and does not require the Docker socket:
+
+```powershell
+docker compose -f compose.demo.yaml up --build
+```
+
+Open `http://localhost:8081`. The workspace contains two projects, three environments, active Docker and Kubernetes deployments, managed routes, integrations, release history, audit events, and a simulated three-node k3s cluster. The overview controls change sample state only. Ordinary deploy, route, secret, integration, and configuration mutations are blocked. Do not enable `DEPLJ_DEMO_MODE` on a production installation.
+
+## Kubernetes technical preview
+
+Open **Kubernetes** in the console to connect an existing cluster or follow the k3s setup guide. DEPLj encrypts the submitted kubeconfig, invokes `kubectl` with a short-lived local file for capability checks, and reports the observed API version. The wizard shows commands but never installs software on another host automatically.
+
+### Multi-component application plans
+
+Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:
+
+- `stateless` renders as a rolling `Deployment` and may scale from 1 to 50 replicas;
+- `stateful` and `database` render as singleton `StatefulSet` workloads with stable names and persistent volume claims;
+- migrations render as content-addressed `Job` resources so schema work is separate from API replica count;
+- changing a web or API image does not recreate an unchanged database workload or its volume.
+
+The generated YAML is a reviewable plan in v0.0.2. Applying it to a connected cluster remains capability-gated.
+
+## Observability
+
+Open **Observability** to inspect the installation as it runs. The live stream records method, path, response status, duration, and timestamp for the most recent 512 requests in memory; it never captures headers, cookies, bodies, query values, or credentials. Refreshing or restarting DEPLj clears the in-memory request history.
+
+The combined console can show all projects or one project. Docker-backed deployments read bounded recent container output; Kubernetes output reports unavailable until deployments are associated with a connected cluster. The resource view samples the DEPLj process and host, Docker containers when the socket is present, and SQLite pool occupancy, probe latency, page allocation, and WAL size. SQLite does not expose server-style query load, so these are pressure indicators rather than a query profiler.
 
 ## Portainer installation
 
@@ -106,7 +141,8 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 - Nginx UI APIs vary by version. DEPLj probes capabilities before enabling mutation paths and does not edit unowned sites.
 - VoidAuth's current interactive-admin routes are not treated as a service-token contract. When safe machine authentication is unavailable, the route remains `manual_action_required` until the operator completes and verifies the guided action.
 - Infrastructure rollback switches traffic and runtime state only. It cannot reverse database migrations or shared persistent data.
-- k3s is an explicit post-v1 experiment and is not included in this image.
+- Kubernetes workload promotion is not yet enabled. v0.0.2 onboards and probes k3s or Kubernetes control planes while Docker remains the default release engine.
+- Kubernetes pod metrics and logs require cluster association plus Metrics Server/log capability work planned after v0.0.2; the current observability screen reports this boundary instead of fabricating values.
 
 Before publishing a tag, complete [the release checklist](docs/release-checklist.md). The checklist deliberately blocks a production claim until the disposable Linux Docker acceptance matrix and the target integration contracts have been exercised.
 

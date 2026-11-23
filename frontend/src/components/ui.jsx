@@ -1,16 +1,16 @@
-import { forwardRef, useEffect, useId, useRef } from 'react'
-import { AlertCircle, CheckCircle2, Circle, Clock3, LoaderCircle, X, XCircle } from 'lucide-react'
+import { forwardRef, useEffect, useId, useRef, useState } from 'react'
+import { AlertCircle, Check, CheckCircle2, ChevronDown, Circle, Clock3, LoaderCircle, X, XCircle } from 'lucide-react'
 import { cn, titleCase } from '../lib/utils'
 
 export const Button = forwardRef(function Button({ className, variant = 'primary', size = 'md', loading = false, children, disabled, ...props }, ref) {
   const variants = {
-    primary: 'bg-accent text-canvas hover:bg-accent-strong active:translate-y-px disabled:bg-surface-muted disabled:text-subtle',
-    secondary: 'border border-border-strong bg-transparent text-foreground hover:bg-surface-muted active:translate-y-px disabled:border-border disabled:text-subtle',
-    ghost: 'bg-transparent text-muted hover:bg-surface-muted hover:text-foreground disabled:text-subtle',
-    danger: 'bg-danger text-canvas hover:brightness-110 active:translate-y-px disabled:bg-danger-soft disabled:text-subtle',
+    primary: 'border border-accent bg-accent text-accent-ink hover:bg-accent-strong hover:border-accent-strong active:translate-y-px disabled:border-border disabled:bg-surface-muted disabled:text-subtle',
+    secondary: 'border border-border-strong bg-surface-raised text-foreground hover:bg-surface-muted hover:border-foreground/40 active:translate-y-px disabled:border-border disabled:bg-surface disabled:text-subtle',
+    ghost: 'border border-transparent bg-transparent text-muted hover:bg-surface-muted hover:text-foreground active:bg-surface-inset disabled:text-subtle',
+    danger: 'border border-danger bg-danger text-accent-ink hover:brightness-110 active:translate-y-px disabled:border-border disabled:bg-danger-soft disabled:text-subtle',
   }
-  const sizes = { sm: 'min-h-8 px-3 text-xs', md: 'min-h-10 px-4 text-sm', lg: 'min-h-12 px-5 text-sm' }
-  return <button ref={ref} className={cn('inline-flex items-center justify-center gap-2 rounded-[var(--radius-sm)] font-semibold transition motion-reduce:transition-none focus-visible:outline-2 disabled:translate-y-0', variants[variant], sizes[size], className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
+  const sizes = { sm: 'min-h-[var(--control-sm)] px-3 text-xs', md: 'min-h-[var(--control-md)] px-4 text-sm', lg: 'min-h-[var(--control-lg)] px-5 text-sm' }
+  return <button ref={ref} className={cn('inline-flex items-center justify-center gap-2 rounded-[var(--radius-sm)] font-semibold transition-[background-color,border-color,color,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)] motion-reduce:transition-none disabled:translate-y-0 disabled:opacity-80', variants[variant], sizes[size], className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
     {loading && <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}{children}
   </button>
 })
@@ -19,22 +19,56 @@ export const Input = forwardRef(function Input({ label, error, hint, className, 
   const generated = useId()
   const inputId = id || generated
   const description = error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined
-  return <label className="grid gap-1.5 text-sm font-medium text-foreground" htmlFor={inputId}>
+  return <label className="grid min-w-0 content-start gap-2 text-sm font-medium text-foreground" htmlFor={inputId}>
     {label}
-    <input ref={ref} id={inputId} className={cn('min-h-11 w-full rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-foreground placeholder:text-subtle hover:border-border-strong focus-visible:border-accent disabled:bg-surface-muted disabled:text-subtle', error && 'border-danger', className)} aria-invalid={Boolean(error)} aria-describedby={description} {...props} />
-    {error && <span id={`${inputId}-error`} className="flex items-center gap-1 text-xs text-danger"><AlertCircle className="size-3.5" aria-hidden="true" />{error}</span>}
-    {!error && hint && <span id={`${inputId}-hint`} className="text-xs font-normal text-muted">{hint}</span>}
+    <input ref={ref} id={inputId} className={cn('h-[var(--control-lg)] min-w-0 w-full rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-foreground transition-colors duration-[var(--duration-fast)] placeholder:text-subtle hover:border-border-strong focus-visible:border-accent disabled:bg-surface-muted disabled:text-subtle', error && 'border-danger', className)} aria-invalid={Boolean(error)} aria-describedby={description} {...props} />
+    {error && <span id={`${inputId}-error`} className="flex items-center gap-1.5 text-xs font-normal text-danger"><AlertCircle className="size-3.5" aria-hidden="true" />{error}</span>}
+    {!error && hint && <span id={`${inputId}-hint`} className="text-xs font-normal leading-5 text-muted">{hint}</span>}
   </label>
 })
 
 export function Textarea({ label, error, hint, className, id, ...props }) {
   const generated = useId()
   const inputId = id || generated
-  return <label className="grid gap-1.5 text-sm font-medium text-foreground" htmlFor={inputId}>{label}<textarea id={inputId} className={cn('min-h-28 w-full resize-y rounded-[var(--radius-sm)] border bg-surface-raised p-3 font-mono text-sm text-foreground placeholder:text-subtle hover:border-border-strong focus-visible:border-accent', error && 'border-danger', className)} aria-invalid={Boolean(error)} {...props} />{error ? <span className="text-xs text-danger">{error}</span> : hint && <span className="text-xs font-normal text-muted">{hint}</span>}</label>
+  const description = error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined
+  return <label className="grid min-w-0 content-start gap-2 text-sm font-medium text-foreground" htmlFor={inputId}>{label}<textarea id={inputId} className={cn('min-h-28 min-w-0 w-full resize-y rounded-[var(--radius-sm)] border bg-surface-raised p-3 font-mono text-sm text-foreground transition-colors duration-[var(--duration-fast)] placeholder:text-subtle hover:border-border-strong focus-visible:border-accent', error && 'border-danger', className)} aria-invalid={Boolean(error)} aria-describedby={description} {...props} />{error ? <span id={`${inputId}-error`} className="text-xs font-normal text-danger">{error}</span> : hint && <span id={`${inputId}-hint`} className="text-xs font-normal leading-5 text-muted">{hint}</span>}</label>
+}
+
+export function SelectField({ label, value, onChange, options, placeholder = 'Choose an option', hint, disabled = false }) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const rootRef = useRef(null)
+  const id = useId()
+  const selected = options.find((option) => option.value === value)
+  useEffect(() => {
+    const close = (event) => { if (!rootRef.current?.contains(event.target)) setOpen(false) }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [])
+  function choose(option) { onChange(option.value); setOpen(false) }
+  function onKeyDown(event) {
+    if (event.key === 'Escape') { setOpen(false); return }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      setOpen(true)
+      setActive((current) => (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length)
+    }
+    if ((event.key === 'Enter' || event.key === ' ') && open) { event.preventDefault(); choose(options[active]) }
+  }
+  return <div ref={rootRef} className="relative grid min-w-0 content-start gap-2 text-sm font-medium">
+    <span id={`${id}-label`}>{label}</span>
+    <button type="button" disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-listbox`} onClick={() => setOpen((current) => !current)} onKeyDown={onKeyDown} className="flex h-[var(--control-lg)] w-full min-w-0 items-center justify-between gap-3 rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-left transition-colors duration-[var(--duration-fast)] hover:border-border-strong disabled:bg-surface-muted disabled:text-subtle">
+      <span id={`${id}-value`} className={cn('truncate', !selected && 'text-subtle')}>{selected?.label || placeholder}</span><ChevronDown className={cn('size-4 shrink-0 text-muted transition-transform duration-[var(--duration-fast)]', open && 'rotate-180')} aria-hidden="true" />
+    </button>
+    {hint && <span className="text-xs font-normal leading-5 text-muted">{hint}</span>}
+    {open && <ul id={`${id}-listbox`} role="listbox" aria-labelledby={`${id}-label`} className="absolute inset-x-0 top-[calc(100%+0.35rem)] z-50 max-h-64 overflow-y-auto rounded-[var(--radius-md)] border bg-surface-raised p-1.5 shadow-[var(--shadow-float)] scroll-cue">
+      {options.map((option, index) => <li key={option.value} role="option" aria-selected={option.value === value}><button type="button" onMouseEnter={() => setActive(index)} onClick={() => choose(option)} className={cn('flex min-h-10 w-full items-center justify-between gap-3 rounded-[var(--radius-sm)] px-3 text-left text-sm font-medium hover:bg-surface-muted', active === index && 'bg-surface-muted', option.value === value && 'text-accent-strong')}><span className="min-w-0"><span className="block truncate">{option.label}</span>{option.detail && <span className="mt-0.5 block truncate text-xs font-normal text-muted">{option.detail}</span>}</span>{option.value === value && <Check className="size-4 shrink-0" aria-hidden="true" />}</button></li>)}
+    </ul>}
+  </div>
 }
 
 const statusMap = {
-  active: ['success', CheckCircle2], ready: ['success', CheckCircle2], connected: ['success', CheckCircle2], succeeded: ['success', CheckCircle2],
+  active: ['success', CheckCircle2], ready: ['success', CheckCircle2], connected: ['success', CheckCircle2], succeeded: ['success', CheckCircle2], healthy: ['success', CheckCircle2],
   failed: ['danger', XCircle], error: ['danger', XCircle], canceled: ['danger', XCircle],
   queued: ['muted', Clock3], pending: ['muted', Clock3], not_configured: ['muted', Circle], not_tested: ['muted', Circle],
   running: ['info', LoaderCircle], fetching: ['info', LoaderCircle], validating: ['info', LoaderCircle], building: ['info', LoaderCircle], built: ['info', LoaderCircle], staging: ['info', LoaderCircle], verifying: ['info', LoaderCircle], promoting: ['info', LoaderCircle], retrying: ['warning', LoaderCircle],
@@ -43,16 +77,18 @@ const statusMap = {
 
 export function Status({ value, className }) {
   const [tone, Icon] = statusMap[value] || ['muted', Circle]
-  const tones = { success: 'bg-accent-soft text-success', danger: 'bg-danger-soft text-danger', warning: 'bg-warning-soft text-warning', info: 'bg-info-soft text-info', muted: 'bg-surface-muted text-muted' }
-  return <span className={cn('inline-flex min-h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold', tones[tone], className)}><Icon className={cn('size-3.5', ['running','fetching','validating','building','staging','verifying','promoting','retrying'].includes(value) && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />{titleCase(value)}</span>
+  const tones = { success: 'bg-success-soft text-success', danger: 'bg-danger-soft text-danger', warning: 'bg-warning-soft text-warning', info: 'bg-info-soft text-info', muted: 'bg-surface-muted text-muted' }
+  const spinning = ['running','fetching','validating','building','staging','verifying','promoting','retrying'].includes(value)
+  return <span className={cn('inline-flex min-h-6 items-center gap-1.5 rounded-full px-2.5 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.06em]', tones[tone], className)}><Icon className={cn('size-3.5', spinning && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />{titleCase(value)}</span>
 }
 
-export function Card({ className, children, ...props }) {
-  return <section className={cn('rounded-[var(--radius-lg)] border bg-surface p-5', className)} {...props}>{children}</section>
+export function Card({ className, children, tone = 'default', ...props }) {
+  const tones = { default: 'bg-surface', raised: 'bg-surface-raised shadow-[var(--shadow-panel)]', inset: 'bg-surface-inset', accent: 'border-accent/40 bg-accent-soft' }
+  return <section className={cn('rounded-[var(--radius-lg)] border p-5', tones[tone], className)} {...props}>{children}</section>
 }
 
 export function EmptyState({ icon: Icon = Circle, title, description, action }) {
-  return <div className="grid min-h-64 place-items-center rounded-[var(--radius-lg)] border border-dashed bg-surface p-8 text-center"><div className="max-w-md"><span className="mx-auto mb-4 grid size-11 place-items-center rounded-full bg-surface-muted text-muted"><Icon className="size-5" aria-hidden="true" /></span><h2 className="text-lg font-semibold">{title}</h2><p className="mt-2 text-sm leading-6 text-muted">{description}</p>{action && <div className="mt-5">{action}</div>}</div></div>
+  return <div className="grid min-h-64 place-items-center rounded-[var(--radius-lg)] border border-dashed bg-surface p-8 text-center"><div className="max-w-md"><span className="mx-auto mb-4 grid size-11 place-items-center rounded-[var(--radius-md)] bg-surface-muted text-muted"><Icon className="size-5" aria-hidden="true" /></span><h2 className="text-lg font-semibold">{title}</h2><p className="mt-2 text-sm leading-6 text-muted">{description}</p>{action && <div className="mt-5">{action}</div>}</div></div>
 }
 
 export function LoadingState({ label = 'Loading' }) {
@@ -60,21 +96,32 @@ export function LoadingState({ label = 'Loading' }) {
 }
 
 export function ErrorState({ error, retry }) {
-  return <div className="rounded-[var(--radius-md)] border bg-danger-soft p-4 text-sm text-danger" role="alert"><div className="flex gap-3"><AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><div><p className="font-semibold">The request could not be completed</p><p className="mt-1">{error?.message || 'An unexpected error occurred.'}</p>{retry && <Button variant="secondary" size="sm" className="mt-3" onClick={retry}>Try again</Button>}</div></div></div>
+  return <div className="rounded-[var(--radius-md)] border border-danger/40 bg-danger-soft p-4 text-sm text-danger" role="alert"><div className="flex gap-3"><AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><div><p className="font-semibold">The request could not be completed</p><p className="mt-1 leading-5">{error?.message || 'An unexpected error occurred.'}</p>{retry && <Button variant="secondary" size="sm" className="mt-3" onClick={retry}>Try again</Button>}</div></div></div>
 }
 
 export function Dialog({ open, onClose, title, description, children, actions, destructive = false }) {
   const panelRef = useRef(null)
   const titleId = useId()
+  const descriptionId = useId()
   const previousFocus = useRef(null)
   useEffect(() => {
     if (!open) return
     previousFocus.current = document.activeElement
     panelRef.current?.focus()
-    const onKey = (event) => { if (event.key === 'Escape') onClose() }
+    const onKey = (event) => {
+      if (event.key === 'Escape') onClose()
+      if (event.key === 'Tab') {
+        const focusable = [...panelRef.current.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+        if (!focusable.length) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+        if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+      }
+    }
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('keydown', onKey); previousFocus.current?.focus?.() }
   }, [open, onClose])
   if (!open) return null
-  return <div className="fixed inset-0 z-50 grid place-items-center bg-[var(--overlay)] p-4" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose() }}><div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="w-full max-w-lg rounded-[var(--radius-lg)] border bg-surface-raised p-6 shadow-[var(--shadow)]"><div className="flex items-start justify-between gap-4"><div><h2 id={titleId} className="text-xl font-semibold">{title}</h2>{description && <p className={cn('mt-2 text-sm leading-6', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}</div><Button variant="ghost" size="sm" aria-label="Close dialog" onClick={onClose}><X className="size-4" /></Button></div><div className="mt-5">{children}</div>{actions && <div className="mt-6 flex flex-wrap justify-end gap-2">{actions}</div>}</div></div>
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-[var(--overlay)] p-4" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose() }}><div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} tabIndex={-1} className="max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-[var(--radius-lg)] border bg-surface-raised p-6 shadow-[var(--shadow-float)] scroll-cue"><div className="flex items-start justify-between gap-4"><div><h2 id={titleId} className="text-xl font-semibold tracking-tight">{title}</h2>{description && <p id={descriptionId} className={cn('mt-2 max-w-[65ch] text-sm leading-6', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}</div><Button variant="ghost" size="sm" aria-label="Close dialog" onClick={onClose}><X className="size-4" /></Button></div><div className="mt-5">{children}</div>{actions && <div className="mt-6 flex flex-wrap justify-end gap-2 border-t pt-5">{actions}</div>}</div></div>
 }

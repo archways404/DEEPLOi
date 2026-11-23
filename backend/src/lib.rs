@@ -1,11 +1,14 @@
 pub mod adapters;
 pub mod api;
+pub mod application_manifest;
 pub mod config;
 pub mod db;
 pub mod domain;
 pub mod jobs;
+pub mod observability;
 pub mod runtime;
 pub mod security;
+pub mod telemetry;
 
 use std::{
     net::Ipv4Addr,
@@ -19,6 +22,7 @@ use std::{
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
+use crate::telemetry::Telemetry;
 use crate::{config::Config, security::SecretVault};
 
 #[derive(Clone)]
@@ -29,6 +33,7 @@ pub struct AppState {
     pub events: broadcast::Sender<String>,
     pub http: reqwest::Client,
     pub worker_heartbeat: Arc<AtomicI64>,
+    pub telemetry: Telemetry,
 }
 
 impl AppState {

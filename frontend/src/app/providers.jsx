@@ -12,6 +12,12 @@ export function AuthProvider({ children }) {
       try {
         const bootstrap = await api('/bootstrap')
         if (!active) return
+        if (bootstrap.demo_mode) {
+          const session = await api('/demo/session', { method: 'POST' })
+          setCsrfToken(session.csrf_token)
+          if (active) setState({ loading: false, configured: true, user: session.user, error: null, bootstrap })
+          return
+        }
         if (!bootstrap.configured) {
           setState({ loading: false, configured: false, user: null, error: null, bootstrap })
           return
@@ -38,6 +44,7 @@ export function AuthProvider({ children }) {
       setState((current) => ({ ...current, configured: true, user: result.user, error: null }))
     },
     async signOut() {
+      if (state.bootstrap?.demo_mode) return
       await api('/auth/logout', { method: 'POST' })
       setCsrfToken(null)
       setState((current) => ({ ...current, user: null }))

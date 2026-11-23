@@ -5,6 +5,8 @@ import { DashboardPage } from '../pages/dashboard'
 import { ProjectsPage, ImportProjectPage, ProjectOverviewPage, EnvironmentsPage, ReleasesPage, ReleaseDetailPage, ProjectSecretsPage } from '../pages/projects'
 import { DeploymentsPage, IntegrationsPage, RoutesPage, ActivityPage, SettingsPage } from '../pages/operations'
 import { NotFoundPage } from '../pages/states'
+import { ClustersPage } from '../pages/clusters'
+import { ObservabilityPage } from '../pages/observability'
 
 export const router = createBrowserRouter([
   {
@@ -34,6 +36,8 @@ export const router = createBrowserRouter([
             ],
           },
           { path: '/deployments', element: <DeploymentsPage /> },
+          { path: '/clusters', element: <ClustersPage /> },
+          { path: '/observability', element: <ObservabilityPage /> },
           { path: '/integrations', element: <IntegrationsPage /> },
           { path: '/routes', element: <RoutesPage /> },
           { path: '/activity', element: <ActivityPage /> },

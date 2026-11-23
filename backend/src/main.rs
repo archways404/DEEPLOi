@@ -7,9 +7,10 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     http::{HeaderValue, StatusCode, header},
+    middleware,
     routing::get,
 };
-use deplj::{AppState, api, config::Config, db, jobs, security::SecretVault};
+use deplj::{AppState, api, config::Config, db, jobs, security::SecretVault, telemetry};
 use serde_json::json;
 use tokio::signal;
 use tower_http::{
@@ -43,6 +44,7 @@ async fn main() -> Result<()> {
         events,
         http,
         worker_heartbeat: Arc::new(AtomicI64::new(0)),
+        telemetry: telemetry::Telemetry::new(),
     };
     jobs::spawn(state.clone());
 
@@ -57,6 +59,10 @@ async fn main() -> Result<()> {
             move || ready(state)
         }))
         .fallback_service(static_files)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            telemetry::record_request,
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"),

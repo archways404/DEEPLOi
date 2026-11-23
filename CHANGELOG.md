@@ -2,7 +2,36 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
-## 0.0.1 - Unreleased
+## 0.0.2 - 2026-11-23
+
+### Added
+
+- Isolated demo mode with automatic sign-in, realistic projects, releases, routes, jobs, integrations, deployments, audit events, and a simulated k3s cluster.
+- Safe demo controls for promotion, failure, recovery, and scenario reset without touching host infrastructure.
+- Kubernetes technical preview with encrypted kubeconfig storage, cluster inventory, live `kubectl` capability probes, and a guided k3s bootstrap workflow.
+- Strict `deplj.io/v1alpha1` application manifest validation and Kubernetes YAML planning for independently scalable Deployments, singleton StatefulSets with persistent volumes, Services, and migration Jobs.
+- Live request metadata over server-sent events, combined project/runtime console output, visual route topology, host/process resource metrics, Docker container samples, and SQLite pressure indicators.
+- A dedicated demo Compose definition that builds locally without mounting the Docker socket.
+
+### Changed
+
+- Rebuilt the console around a denser operations-first visual system, grouped infrastructure navigation, stronger release-state hierarchy, responsive layouts, and accessible custom selection controls.
+- Added `kubectl` to the production image and exposed connected-cluster state on the operational overview.
+
+### Security
+
+- Demo mode bypasses owner setup only when `DEPLJ_DEMO_MODE=true`; it is visibly disclosed and uses a separate seeded workspace.
+- Ordinary authenticated mutations fail closed in demo mode; only the explicit scenario controls and simulated cluster probe may change state.
+- Kubeconfigs are encrypted with the existing XChaCha20 secret vault and written to a mode-0600 temporary file only for the duration of a probe.
+- The k3s wizard never executes commands remotely. Operators can inspect and run each host command themselves.
+- Request telemetry is memory-bounded and excludes headers, cookies, bodies, query values, and credentials. Console output remains bounded and passes through the existing redaction path.
+
+### Known limitations
+
+- Kubernetes workload promotion remains capability-gated while registry, namespace, and rollout policies are completed. v0.0.2 connects and probes clusters but keeps Docker as the default deployment engine.
+- Kubernetes pod metrics and logs are shown as unavailable until cluster association and Metrics Server/log collection are implemented.
+
+## 0.0.1 - 2026-11-23
 
 ### Added
 

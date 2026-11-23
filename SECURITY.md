@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest tagged release. The current 0.0.1 line is a release candidate until the release checklist is complete.
+Security fixes are provided for the latest tagged release. The current 0.0.2 line is a release candidate until the release checklist is complete.
 
 ## Reporting a vulnerability
 
@@ -19,5 +19,7 @@ DEPLj is an administrative control plane. Access to the Docker socket is root-eq
 - verify Nginx UI and VoidAuth capabilities before enabling managed routes;
 - review project repositories as trusted build input, even though runtime and Compose authority is constrained;
 - keep the host, Docker Engine, and DEPLj image patched.
+
+The observability boundary is intentionally metadata-only. Request telemetry stores method, normalized path, response status, duration, and timestamp in a bounded in-memory ring; it does not capture headers, cookies, bodies, or query values. Runtime console output is bounded and redacted before it reaches the API. Operators should still treat the console as sensitive administrative data and restrict it behind the same TLS and network controls as the rest of DEPLj.
 
 The project rejects known authority-expanding Compose features and fails closed when an external integration contract is unsupported. See [docs/architecture.md](docs/architecture.md) and [docs/integration-contracts.md](docs/integration-contracts.md) for the detailed boundary.

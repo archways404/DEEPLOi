@@ -5,7 +5,7 @@ use chrono::Utc;
 use serde_json::json;
 use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 
-use crate::config::Config;
+use crate::{config::Config, security::hash_password};
 
 pub async fn connect(config: &Config) -> Result<SqlitePool> {
     fs::create_dir_all(&config.data_dir).context("creating data directory")?;
@@ -34,6 +34,9 @@ pub async fn connect(config: &Config) -> Result<SqlitePool> {
         .await
         .context("applying database migrations")?;
     seed_settings(&pool, config).await?;
+    if config.demo_mode {
+        seed_demo_data(&pool).await?;
+    }
     Ok(pool)
 }
 
@@ -58,6 +61,53 @@ async fn seed_settings(pool: &SqlitePool, config: &Config) -> Result<()> {
         .execute(pool)
         .await?;
     }
+    Ok(())
+}
+
+async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
+    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(pool)
+        .await?;
+    if existing > 0 {
+        return Ok(());
+    }
+
+    let now = Utc::now();
+    let recent = now.to_rfc3339();
+    let earlier = (now - chrono::Duration::minutes(38)).to_rfc3339();
+    let yesterday = (now - chrono::Duration::hours(21)).to_rfc3339();
+    let password_hash = hash_password("demo-mode-password-is-not-used")?;
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("INSERT INTO users(id,username,password_hash,role,created_at,updated_at) VALUES ('demo-owner','demo',?,'owner',?,?)")
+        .bind(password_hash).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,private,created_at,updated_at) VALUES ('demo-repo-web','github','northstar-labs','launchpad','https://github.com/northstar-labs/launchpad.git','main',0,?,?),('demo-repo-api','github','northstar-labs','orbit-api','https://github.com/northstar-labs/orbit-api.git','main',0,?,?)")
+        .bind(&yesterday).bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    let docker_strategy = json!({"kind":"dockerfile","context":".","dockerfile":"Dockerfile","target":null,"build_args":[],"runtime_port":3000}).to_string();
+    let compose_strategy = json!({"kind":"compose","file":"compose.yaml","profiles":[],"build_services":["api"],"routed_services":[{"service":"api","port":8080}]}).to_string();
+    sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at) VALUES ('demo-project-web','launchpad','Launchpad','demo-repo-web','Customer-facing web application',?,3,'active',?,?),('demo-project-api','orbit-api','Orbit API','demo-repo-api','Public API and background workers',?,2,'active',?,?)")
+        .bind(docker_strategy).bind(&yesterday).bind(&recent).bind(compose_strategy).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,trigger_mode,auto_deploy,approval_required,preview_policy,health_path,readiness_timeout_seconds,retention_count,resource_limits_json,created_at,updated_at) VALUES ('demo-env-web-prod','demo-project-web','Production','production','main','push',0,1,'candidate','/health',120,5,'{}',?,?),('demo-env-web-stage','demo-project-web','Staging','staging','develop','push',1,0,'candidate','/health',90,4,'{}',?,?),('demo-env-api-prod','demo-project-api','Production','production','main','push',0,1,'candidate','/ready',120,5,'{}',?,?)")
+        .bind(&yesterday).bind(&recent).bind(&yesterday).bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,started_at,finished_at,created_at,updated_at) VALUES ('demo-release-active','demo-project-web','demo-env-web-prod','2d9a7f1a47a6c258fd13889c817d4c8d40f8dd41','main','mia','push','active',3,'{}','[]',?,?,?,?),('demo-release-candidate','demo-project-web','demo-env-web-prod','8f4c2e93be9bf4a15e662e7d2e115b40b3fc13a8','main','alex','push','ready',3,'{}','[]',?,?,?,?),('demo-release-api','demo-project-api','demo-env-api-prod','ba34c7f9823855de67123bd97918f3ec1e554d91','main','ren','push','active',2,'{}','[]',?,?,?,?)")
+        .bind(&yesterday).bind(&yesterday).bind(&yesterday).bind(&yesterday)
+        .bind(&earlier).bind(&earlier).bind(&earlier).bind(&earlier)
+        .bind(&yesterday).bind(&yesterday).bind(&yesterday).bind(&yesterday).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO deployments(id,release_id,environment_id,engine,runtime_name,status,active,candidate,observed_state_json,started_at,created_at,updated_at) VALUES ('demo-deployment-web','demo-release-active','demo-env-web-prod','docker','deplj-launchpad-production','active',1,0,'{\"replicas\":2}',?,?,?),('demo-deployment-api','demo-release-api','demo-env-api-prod','kubernetes','orbit-api','active',1,0,'{\"replicas\":3,\"namespace\":\"orbit-prod\"}',?,?,?)")
+        .bind(&yesterday).bind(&yesterday).bind(&recent).bind(&yesterday).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO deployment_services(id,deployment_id,name,container_id,internal_port,host_address,host_port,health_status) VALUES ('demo-service-web','demo-deployment-web','web','demo-web-7f84',3000,'192.168.1.10',22010,'healthy'),('demo-service-api','demo-deployment-api','api','orbit-api-76b8d9c9f7',8080,'10.43.12.18',443,'healthy')")
+        .execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO routes(id,environment_id,deployment_service_id,domain,path,tls_mode,dns_mode,protection_mode,allowed_groups_json,desired_state_json,observed_state_json,status,content_hash,created_at,updated_at) VALUES ('demo-route-web','demo-env-web-prod','demo-service-web','launchpad.demo.internal','/','existing','manual','public','[]','{}','{}','active','demo-web',?,?),('demo-route-api','demo-env-api-prod','demo-service-api','api.demo.internal','/','existing','manual','voidauth','[\"engineering\"]','{}','{}','active','demo-api',?,?)")
+        .bind(&yesterday).bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO integrations(id,kind,name,base_url,config_json,status,last_checked_at,created_at,updated_at) VALUES ('demo-integration-github','github','GitHub Cloud','https://api.github.com','{}','connected',?,?,?),('demo-integration-nginx','nginx_ui','Edge Nginx','https://nginx.demo.internal','{}','connected',?,?,?),('demo-integration-auth','voidauth','VoidAuth','https://auth.demo.internal','{}','connected',?,?,?)")
+        .bind(&recent).bind(&yesterday).bind(&recent).bind(&recent).bind(&yesterday).bind(&recent).bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO clusters(id,name,provider,server_url,context_name,default_namespace,status,kubernetes_version,node_count,last_checked_at,created_at,updated_at) VALUES ('demo-cluster-edge','Edge k3s','k3s','https://192.168.1.30:6443','default','deplj-system','connected','v1.32.3+k3s1',3,?,?,?)")
+        .bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO jobs(id,job_type,payload_json,status,idempotency_key,attempts,max_attempts,created_at,updated_at,finished_at) VALUES ('demo-job-release','release.run','{}','succeeded','demo-release-job',1,5,?,?,?),('demo-job-route','route.reconcile','{}','succeeded','demo-route-job',1,5,?,?,?)")
+        .bind(&earlier).bind(&earlier).bind(&earlier).bind(&yesterday).bind(&yesterday).bind(&yesterday).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO audit_events(actor_type,actor_id,action,target_type,target_id,outcome,detail_json,created_at) VALUES ('user','demo-owner','release.verify','release','demo-release-candidate','success','{}',?),('system',NULL,'cluster.probe','cluster','demo-cluster-edge','success','{\"nodes\":3}',?),('user','demo-owner','route.reconcile','route','demo-route-api','success','{}',?)")
+        .bind(&earlier).bind(&recent).bind(&yesterday).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 

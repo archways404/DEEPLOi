@@ -1,4 +1,4 @@
-use std::{collections::HashMap, convert::Infallible, time::Duration};
+use std::{collections::HashMap, convert::Infallible, fs, time::Duration};
 
 use axum::{
     Router,
@@ -20,10 +20,10 @@ use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use uuid::Uuid;
 
 use crate::{
-    AppState, adapters,
+    AppState, adapters, application_manifest,
     db::audit,
     domain::{SourceStrategy, normalize_domain, validate_slug},
-    jobs,
+    jobs, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
 };
 
@@ -31,11 +31,20 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/bootstrap", get(bootstrap))
         .route("/setup", post(setup))
+        .route("/demo/session", post(demo_session))
+        .route("/demo/action", post(demo_action))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/dashboard", get(dashboard))
         .route("/diagnostics", get(diagnostics))
+        .route("/clusters", get(list_clusters).post(upsert_cluster))
+        .route("/clusters/{id}/test", post(test_cluster))
+        .route("/applications/plan", post(plan_application))
+        .route("/observability", get(observability_snapshot))
+        .route("/traffic", get(traffic_snapshot))
+        .route("/traffic/events", get(traffic_events))
+        .route("/console", get(project_console))
         .route("/events", get(events))
         .route("/projects", get(list_projects).post(create_project))
         .route("/environments", get(list_all_environments))
@@ -175,6 +184,19 @@ async fn require_auth(
     state: &AppState,
     mutation: bool,
 ) -> ApiResult<UserSession> {
+    require_auth_with_demo_policy(headers, state, mutation, false).await
+}
+
+async fn require_demo_mutation(headers: &HeaderMap, state: &AppState) -> ApiResult<UserSession> {
+    require_auth_with_demo_policy(headers, state, true, true).await
+}
+
+async fn require_auth_with_demo_policy(
+    headers: &HeaderMap,
+    state: &AppState,
+    mutation: bool,
+    allow_demo_mutation: bool,
+) -> ApiResult<UserSession> {
     let token = cookie_value(headers, "deplj_session")
         .ok_or_else(|| ApiError::unauthorized("Sign in is required"))?;
     let hash = token_hash(&token);
@@ -196,6 +218,11 @@ async fn require_auth(
         let supplied = headers.get("x-csrf-token").and_then(|v| v.to_str().ok());
         if supplied != Some(session.csrf_token.as_str()) {
             return Err(ApiError::forbidden("CSRF token missing or invalid"));
+        }
+        if state.config.demo_mode && !allow_demo_mutation {
+            return Err(ApiError::forbidden(
+                "This action is disabled in simulation mode",
+            ));
         }
     }
     sqlx::query("UPDATE sessions SET last_seen_at=? WHERE token_hash=?")
@@ -234,9 +261,104 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
         "configured": configured > 0,
         "product": "DEPLj",
         "version": env!("CARGO_PKG_VERSION"),
+        "demo_mode": state.config.demo_mode,
         "public_url": public_url,
         "defaults": {"host_address":host_address,"port_start":state.config.port_start,"port_end":state.config.port_end}
     })))
+}
+
+async fn demo_session(State(state): State<AppState>) -> ApiResult<Response> {
+    if !state.config.demo_mode {
+        return Err(ApiError::not_found("Demo mode is not enabled"));
+    }
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username='demo'")
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Demo workspace is unavailable"))?;
+    let (token, csrf) = create_session(&state, &user_id).await?;
+    let mut response = axum::Json(json!({
+        "user":{"id":user_id,"username":"demo","role":"owner"},
+        "csrf_token":csrf,
+        "demo_mode":true
+    }))
+    .into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie(&token, secure_cookies(&state).await?, 604800),
+    );
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+struct DemoActionInput {
+    action: String,
+}
+
+async fn demo_action(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<DemoActionInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_demo_mutation(&headers, &state).await?;
+    if !state.config.demo_mode {
+        return Err(ApiError::not_found("Demo mode is not enabled"));
+    }
+    let now = Utc::now().to_rfc3339();
+    let (release_status, job_status, outcome) = match input.action.as_str() {
+        "reset" => ("ready", "succeeded", "success"),
+        "promote" => ("active", "succeeded", "success"),
+        "fail" => ("failed", "failed", "failed"),
+        "recover" => ("ready", "succeeded", "success"),
+        _ => return Err(ApiError::bad_request("Unknown demo action")),
+    };
+    let mut tx = state.db.begin().await?;
+    if input.action == "promote" {
+        sqlx::query(
+            "UPDATE releases SET status='retired',updated_at=? WHERE id='demo-release-active'",
+        )
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE deployments SET active=0,status='retired',stopped_at=?,updated_at=? WHERE id='demo-deployment-web'")
+            .bind(&now).bind(&now).execute(&mut *tx).await?;
+    } else {
+        sqlx::query(
+            "UPDATE releases SET status='active',updated_at=? WHERE id='demo-release-active'",
+        )
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE deployments SET active=1,status='active',stopped_at=NULL,updated_at=? WHERE id='demo-deployment-web'")
+            .bind(&now).execute(&mut *tx).await?;
+    }
+    sqlx::query("UPDATE releases SET status=?,error_category=?,error_message=?,updated_at=? WHERE id='demo-release-candidate'")
+        .bind(release_status)
+        .bind((release_status == "failed").then_some("build"))
+        .bind((release_status == "failed").then_some("The simulated image build failed during dependency installation."))
+        .bind(&now).execute(&mut *tx).await?;
+    sqlx::query("UPDATE jobs SET status=?,error_category=?,error_message=?,updated_at=?,finished_at=? WHERE id='demo-job-release'")
+        .bind(job_status)
+        .bind((job_status == "failed").then_some("build"))
+        .bind((job_status == "failed").then_some("Simulated dependency resolution failure"))
+        .bind(&now).bind(&now).execute(&mut *tx).await?;
+    tx.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "demo.scenario",
+        "release",
+        Some("demo-release-candidate"),
+        outcome,
+        json!({"action":input.action}),
+    )
+    .await?;
+    let _ = state
+        .events
+        .send(json!({"kind":"demo.changed"}).to_string());
+    Ok(axum::Json(
+        json!({"action":input.action,"release_status":release_status,"job_status":job_status}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -481,7 +603,7 @@ async fn create_session(state: &AppState, user_id: &str) -> ApiResult<(String, S
 }
 
 async fn logout(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<Response> {
-    let user = require_auth(&headers, &state, true).await?;
+    let user = require_demo_mutation(&headers, &state).await?;
     if let Some(token) = cookie_value(&headers, "deplj_session") {
         sqlx::query("DELETE FROM sessions WHERE token_hash=?")
             .bind(token_hash(&token))
@@ -533,9 +655,13 @@ async fn dashboard(
     )
     .fetch_one(&state.db)
     .await?;
+    let clusters: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM clusters WHERE status='connected'")
+            .fetch_one(&state.db)
+            .await?;
     let releases = rows_json(sqlx::query("SELECT r.id,r.commit_sha,r.status,r.created_at,p.name project_name,e.name environment_name FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id ORDER BY r.created_at DESC LIMIT 8").fetch_all(&state.db).await?, &["id","commit_sha","status","created_at","project_name","environment_name"]);
     Ok(axum::Json(
-        json!({"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running},"recent_releases":releases}),
+        json!({"demo_mode":state.config.demo_mode,"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running,"connected_clusters":clusters},"recent_releases":releases}),
     ))
 }
 
@@ -555,7 +681,213 @@ async fn diagnostics(
     let host_address = state.effective_host_address().await;
     let public_url = state.effective_public_url().await;
     Ok(axum::Json(
-        json!({"ready":required_ready,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"public_url":public_url,"host_address":host_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
+        json!({"ready":required_ready,"demo_mode":state.config.demo_mode,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"public_url":public_url,"host_address":host_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ClusterInput {
+    id: Option<String>,
+    name: String,
+    provider: String,
+    server_url: Option<String>,
+    context_name: Option<String>,
+    default_namespace: Option<String>,
+    kubeconfig: Option<String>,
+}
+
+async fn list_clusters(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows = sqlx::query("SELECT id,name,provider,server_url,context_name,default_namespace,status,kubernetes_version,node_count,last_checked_at,last_error,created_at,updated_at,kubeconfig_secret_id IS NOT NULL configured FROM clusters ORDER BY name")
+        .fetch_all(&state.db).await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "name":row.get::<String,_>("name"),
+                "provider":row.get::<String,_>("provider"),
+                "server_url":row.get::<Option<String>,_>("server_url"),
+                "context_name":row.get::<Option<String>,_>("context_name"),
+                "default_namespace":row.get::<String,_>("default_namespace"),
+                "status":row.get::<String,_>("status"),
+                "kubernetes_version":row.get::<Option<String>,_>("kubernetes_version"),
+                "node_count":row.get::<Option<i64>,_>("node_count"),
+                "last_checked_at":row.get::<Option<String>,_>("last_checked_at"),
+                "last_error":row.get::<Option<String>,_>("last_error"),
+                "configured":row.get::<i64,_>("configured") != 0,
+                "created_at":row.get::<String,_>("created_at"),
+                "updated_at":row.get::<String,_>("updated_at")
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(axum::Json(
+        json!({"items":items,"demo_mode":state.config.demo_mode}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ApplicationPlanInput {
+    manifest: String,
+}
+
+async fn plan_application(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ApplicationPlanInput>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let plan = application_manifest::parse_and_plan(&input.manifest)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(axum::Json(
+        serde_json::to_value(plan).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn upsert_cluster(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ClusterInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    if input.name.trim().is_empty() {
+        return Err(ApiError::bad_request("Cluster name is required"));
+    }
+    if !["k3s", "kubernetes"].contains(&input.provider.as_str()) {
+        return Err(ApiError::bad_request("Provider must be k3s or kubernetes"));
+    }
+    let namespace = input
+        .default_namespace
+        .as_deref()
+        .unwrap_or("default")
+        .trim();
+    if !validate_slug(namespace) {
+        return Err(ApiError::bad_request(
+            "Namespace must use lowercase Kubernetes name characters",
+        ));
+    }
+    let id = input.id.unwrap_or_else(|| Uuid::now_v7().to_string());
+    let now = Utc::now().to_rfc3339();
+    let mut secret_id: Option<String> =
+        sqlx::query_scalar("SELECT kubeconfig_secret_id FROM clusters WHERE id=?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    if let Some(kubeconfig) = input.kubeconfig.filter(|value| !value.trim().is_empty()) {
+        if !kubeconfig.contains("apiVersion:") || !kubeconfig.contains("clusters:") {
+            return Err(ApiError::bad_request(
+                "Kubeconfig does not look like a Kubernetes configuration",
+            ));
+        }
+        let sid = secret_id
+            .clone()
+            .unwrap_or_else(|| Uuid::now_v7().to_string());
+        let (nonce, ciphertext) = state.vault.encrypt(kubeconfig.as_bytes())?;
+        sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'cluster',?,'kubeconfig',?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at")
+            .bind(&sid).bind(&id).bind(nonce).bind(ciphertext).bind(&now).bind(&now).execute(&state.db).await?;
+        secret_id = sqlx::query_scalar("SELECT id FROM secrets WHERE scope_type='cluster' AND scope_id=? AND name='kubeconfig'")
+            .bind(&id).fetch_optional(&state.db).await?;
+    }
+    sqlx::query("INSERT INTO clusters(id,name,provider,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,server_url=excluded.server_url,context_name=excluded.context_name,default_namespace=excluded.default_namespace,kubeconfig_secret_id=COALESCE(excluded.kubeconfig_secret_id,clusters.kubeconfig_secret_id),status='not_tested',last_error=NULL,updated_at=excluded.updated_at")
+        .bind(&id).bind(input.name.trim()).bind(&input.provider).bind(input.server_url.as_deref().map(str::trim).filter(|value|!value.is_empty())).bind(input.context_name.as_deref().map(str::trim).filter(|value|!value.is_empty())).bind(namespace).bind(secret_id).bind(&now).bind(&now).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.configure",
+        "cluster",
+        Some(&id),
+        "success",
+        json!({"provider":input.provider,"namespace":namespace}),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+async fn test_cluster(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_demo_mutation(&headers, &state).await?;
+    if state.config.demo_mode && id == "demo-cluster-edge" {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query("UPDATE clusters SET status='connected',last_checked_at=?,last_error=NULL,updated_at=? WHERE id=?")
+            .bind(&now).bind(&now).bind(&id).execute(&state.db).await?;
+        return Ok(axum::Json(
+            json!({"reachable":true,"version":"v1.32.3+k3s1","nodes":3,"detail":"Simulated k3s control plane is healthy"}),
+        ));
+    }
+    let row = sqlx::query("SELECT c.context_name,s.nonce,s.ciphertext FROM clusters c LEFT JOIN secrets s ON s.id=c.kubeconfig_secret_id WHERE c.id=?")
+        .bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Cluster not found"))?;
+    let nonce: Option<Vec<u8>> = row.get("nonce");
+    let ciphertext: Option<Vec<u8>> = row.get("ciphertext");
+    let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
+        return Err(ApiError::bad_request(
+            "Add a kubeconfig before testing this cluster",
+        ));
+    };
+    let plaintext = state.vault.decrypt(&nonce, &ciphertext)?;
+    let runtime_dir = state.config.data_dir.join("runtime");
+    fs::create_dir_all(&runtime_dir).map_err(anyhow::Error::from)?;
+    let path = runtime_dir.join(format!("kubeconfig-{}.yaml", Uuid::now_v7()));
+    fs::write(&path, plaintext.as_slice()).map_err(anyhow::Error::from)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(anyhow::Error::from)?;
+    }
+    let mut command = tokio::process::Command::new("kubectl");
+    command.arg("--kubeconfig").arg(&path);
+    if let Some(context) = row.get::<Option<String>, _>("context_name") {
+        command.arg("--context").arg(context);
+    }
+    let output = command
+        .args(["version", "--output=json", "--request-timeout=10s"])
+        .output()
+        .await;
+    let _ = fs::remove_file(&path);
+    let now = Utc::now().to_rfc3339();
+    let (reachable, version, detail) = match output {
+        Ok(output) if output.status.success() => {
+            let value: Value = serde_json::from_slice(&output.stdout).unwrap_or(json!({}));
+            let version = value
+                .pointer("/serverVersion/gitVersion")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            (
+                true,
+                version,
+                "Kubernetes API responded to kubectl".to_owned(),
+            )
+        }
+        Ok(output) => (
+            false,
+            None,
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ),
+        Err(error) => (false, None, format!("kubectl could not run: {error}")),
+    };
+    sqlx::query("UPDATE clusters SET status=?,kubernetes_version=COALESCE(?,kubernetes_version),last_checked_at=?,last_error=?,updated_at=? WHERE id=?")
+        .bind(if reachable{"connected"}else{"error"}).bind(&version).bind(&now).bind((!reachable).then_some(detail.as_str())).bind(&now).bind(&id).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.probe",
+        "cluster",
+        Some(&id),
+        if reachable { "success" } else { "failed" },
+        json!({"detail":detail}),
+    )
+    .await?;
+    Ok(axum::Json(
+        json!({"reachable":reachable,"version":version,"detail":detail}),
     ))
 }
 
@@ -570,6 +902,135 @@ async fn events(
     });
     Ok(Sse::new(stream)
         .keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn observability_snapshot(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    Ok(axum::Json(observability::snapshot(&state).await?))
+}
+
+async fn traffic_snapshot(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let limit = query
+        .get("limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, 500);
+    Ok(axum::Json(
+        serde_json::to_value(state.telemetry.snapshot(limit).await).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn traffic_events(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    require_auth(&headers, &state, false).await?;
+    let stream =
+        BroadcastStream::new(state.telemetry.subscribe()).filter_map(|result| match result {
+            Ok(message) => Some(Ok(Event::default().data(message))),
+            Err(_) => None,
+        });
+    Ok(Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn project_console(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let project_filter = query.get("project_id");
+    let tail = query
+        .get("tail")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000);
+    let rows = sqlx::query("SELECT d.id,d.engine,d.runtime_name,d.status,e.project_id,e.name environment_name,p.name project_name FROM deployments d JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id ORDER BY d.updated_at DESC")
+        .fetch_all(&state.db).await?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let project_id: String = row.get("project_id");
+        if project_filter.is_some_and(|filter| filter != &project_id) {
+            continue;
+        }
+        let deployment_id: String = row.get("id");
+        let engine: String = row.get("engine");
+        let runtime_name: String = row.get("runtime_name");
+        let (available, logs, detail) = if state.config.demo_mode {
+            (
+                true,
+                demo_console_lines(&runtime_name, &engine).join("\n"),
+                None,
+            )
+        } else if engine == "docker" {
+            match adapters::run_safe(
+                "docker",
+                &[
+                    "logs".into(),
+                    "--tail".into(),
+                    tail.to_string(),
+                    runtime_name.clone(),
+                ],
+                &state.config.data_dir,
+                &std::collections::BTreeMap::new(),
+                Duration::from_secs(15),
+            )
+            .await
+            {
+                Ok(output) => (true, format!("{}{}", output.stdout, output.stderr), None),
+                Err(error) => (false, String::new(), Some(error.to_string())),
+            }
+        } else {
+            (
+                false,
+                String::new(),
+                Some("Associate the deployment with a cluster before streaming pod logs.".into()),
+            )
+        };
+        entries.push(json!({
+            "deployment_id":deployment_id,
+            "project_id":project_id,
+            "project_name":row.get::<String,_>("project_name"),
+            "environment_name":row.get::<String,_>("environment_name"),
+            "engine":engine,
+            "source":runtime_name,
+            "status":row.get::<String,_>("status"),
+            "available":available,
+            "logs":logs.chars().take(131_072).collect::<String>(),
+            "detail":detail
+        }));
+    }
+    Ok(axum::Json(json!({"items":entries,"tail":tail})))
+}
+
+fn demo_console_lines(runtime_name: &str, engine: &str) -> Vec<String> {
+    let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    if engine == "kubernetes" {
+        vec![
+            format!("{now} INFO  {runtime_name} starting HTTP server on :8080"),
+            format!("{now} INFO  database pool ready connections=8"),
+            format!(
+                "{now} INFO  request completed method=GET path=/ready status=200 duration_ms=3.2"
+            ),
+            format!("{now} INFO  worker heartbeat queue_depth=0"),
+        ]
+    } else {
+        vec![
+            format!("{now} ready - started server on 0.0.0.0:3000"),
+            format!("{now} GET / 200 18ms"),
+            format!("{now} GET /assets/app.js 200 7ms"),
+            format!("{now} GET /api/session 200 12ms"),
+        ]
+    }
 }
 
 #[derive(Deserialize)]

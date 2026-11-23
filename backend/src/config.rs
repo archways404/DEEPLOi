@@ -19,10 +19,12 @@ pub struct Config {
     pub master_key_file: PathBuf,
     pub frontend_dist: PathBuf,
     pub setup_token: SecretString,
+    pub demo_mode: bool,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self> {
+        let demo_mode = bool_var("DEPLJ_DEMO_MODE", false)?;
         let data_dir = PathBuf::from(var("DEPLJ_DATA_DIR", "./data"));
         let bind = var("DEPLJ_BIND", "0.0.0.0:8080")
             .parse()
@@ -34,7 +36,11 @@ impl Config {
             .context("DEPLJ_HOST_ADDRESS must be an IPv4 address")?;
         let (port_start, port_end) = parse_port_range(&var("DEPLJ_PORT_RANGE", "22000-22999"))?;
         let frontend_dist = PathBuf::from(var("DEPLJ_FRONTEND_DIST", "frontend/dist"));
-        let setup_token = load_setup_token()?;
+        let setup_token = if demo_mode {
+            "demo-mode-session-only-token".to_owned()
+        } else {
+            load_setup_token()?
+        };
         Ok(Self {
             bind,
             database_url: env::var("DEPLJ_DATABASE_URL").unwrap_or_else(|_| {
@@ -51,7 +57,19 @@ impl Config {
             )),
             frontend_dist,
             setup_token: SecretString::from(setup_token),
+            demo_mode,
         })
+    }
+}
+
+fn bool_var(key: &str, default: bool) -> Result<bool> {
+    match env::var(key) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => bail!("{key} must be true or false"),
+        },
+        Err(_) => Ok(default),
     }
 }
 

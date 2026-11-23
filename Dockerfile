@@ -20,7 +20,7 @@ LABEL org.opencontainers.image.title="DEPLj" \
       org.opencontainers.image.description="Self-hosted single-server deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/deplj/deplj"
-RUN apk add --no-cache ca-certificates curl docker-cli-compose git tzdata
+RUN apk add --no-cache ca-certificates curl docker-cli-compose git kubectl tzdata
 WORKDIR /opt/deplj
 COPY --from=backend /build/target/release/deplj /usr/local/bin/deplj
 COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist
