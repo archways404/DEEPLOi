@@ -496,6 +496,8 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
     autoscalers: [{ name: 'studio-web', namespace: 'studio-prod', target: 'studio-web', min_replicas: 2, max_replicas: 8, current_replicas: 3, desired_replicas: 4, scaling_active: true, status: 'healthy', metrics_available: true, metrics: [{ name: 'cpu', current_utilization: 82, target_utilization: 70 }] }],
     issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
   } }))
+  await page.route('**/api/clusters/cluster-1/pods/studio-prod/studio-worker-a1/logs?tail=500', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', namespace: 'studio-prod', pod: 'studio-worker-a1', node: 'edge-1', phase: 'Running', containers: ['worker'], items: [{ source: 'studio-worker-a1', engine: 'kubernetes', available: true, logs: '2026-11-24T18:40:00.000Z INFO worker started\n2026-11-24T18:40:02.000Z WARN queue depth=18' }], truncated: false } }))
+  await page.route('**/api/clusters/cluster-1/pods/studio-prod/studio-worker-a1/logs/events**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [
     {
       id: 'app-1', application: 'app1', namespace: 'shared', manifest_hash: 'cafe1234beef5678',
@@ -540,6 +542,13 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(page.getByText('2 scheduler nodes currently carry these pods')).toBeVisible()
   await expect(page.getByText('studio-worker-a1')).toBeVisible()
   await expect(page.getByText('edge-2', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: 'Inspect logs' }).first().click()
+  const podDialog = page.getByRole('dialog', { name: 'Inspect Kubernetes pod' })
+  await expect(podDialog).toContainText('Deployment / studio-worker')
+  await expect(podDialog).toContainText('worker')
+  const podTerminal = podDialog.getByRole('region', { name: 'kubernetes.studio-prod.studio-worker-a1 live terminal' })
+  await expect(podTerminal.getByRole('log')).toContainText('worker started')
+  await expect(podTerminal).toContainText('Known DEPLj secrets redacted')
   await expect(page.getByText('What these words mean')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
   const app1Scaling = page.getByRole('list', { name: 'app1 component scaling' })

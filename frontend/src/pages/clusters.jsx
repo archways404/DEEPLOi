@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Unplug, Workflow } from 'lucide-react'
 import { api, queries } from '../lib/api'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
+import { LiveTerminal } from '../components/live-terminal'
 import { cn, formatTime } from '../lib/utils'
 
 export function ClustersPage() {
@@ -17,6 +18,7 @@ export function ClustersPage() {
   const [blueprintOpen, setBlueprintOpen] = useState(() => searchParams.get('plan') === 'true')
   const [metricsPlanOpen, setMetricsPlanOpen] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
+  const [selectedPod, setSelectedPod] = useState(null)
   const [manifest, setManifest] = useState(() => manifestForPlacement(searchParams.get('application'), searchParams.get('namespace')))
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'kubernetes', distribution: 'k3s', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
@@ -26,6 +28,7 @@ export function ClustersPage() {
   const selectedId = selectedClusterId || focusedEnvironment?.cluster_id || clusters[0]?.id
   const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
   const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
+  const podLogs = useQuery({ queryKey: ['cluster-pod-logs', selectedId, selectedPod?.namespace, selectedPod?.name], queryFn: () => queries.clusterPodLogs(selectedId, selectedPod.namespace, selectedPod.name, 500), enabled: Boolean(selectedId && selectedPod) })
   const metricsPlan = useQuery({ queryKey: ['metrics-server-plan', selectedId], queryFn: () => queries.metricsServerPlan(selectedId), enabled: Boolean(selectedId && metricsPlanOpen) })
   const applications = useQuery({ queryKey: ['cluster-applications', selectedId], queryFn: () => queries.clusterApplications(selectedId), enabled: Boolean(selectedId), refetchInterval: (query) => query.state.data?.items?.some((item) => ['queued', 'applying'].includes(item.status)) ? 2_000 : false })
   const save = useMutation({ mutationFn: () => api('/clusters', { method: 'POST', body: form }), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['clusters'] }); setConnectOpen(false) } })
@@ -50,17 +53,20 @@ export function ClustersPage() {
     </header>
 
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
-      <ClusterCommandBar clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all') }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
+      <ClusterCommandBar clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all'); setSelectedPod(null) }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
 
       <ManagedApplicationsPanel query={applications} cluster={selectedCluster} onPlan={() => setBlueprintOpen(true)} />
 
-      {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} />}
+      {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} onInspectPod={setSelectedPod} />}
     </>}
 
     <ConnectClusterDialog open={connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
     <MetricsServerPlanDialog open={metricsPlanOpen} onClose={() => setMetricsPlanOpen(false)} query={metricsPlan} />
     <Dialog open={disconnectOpen} onClose={() => setDisconnectOpen(false)} title="Disconnect external cluster" description={`Remove ${selectedCluster?.name || 'this cluster'} from DEPLj without changing the Kubernetes control plane.`} destructive actions={<><Button variant="secondary" onClick={() => setDisconnectOpen(false)}>Keep connection</Button><Button variant="danger" loading={disconnect.isPending} onClick={() => disconnect.mutate(selectedId)}><Unplug className="size-4" aria-hidden="true" />Disconnect cluster</Button></>}>
       <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><p className="text-sm font-semibold">Workloads remain running</p><p className="mt-2 text-xs leading-5 text-muted">DEPLj removes the encrypted kubeconfig and its local application inventory. It does not delete namespaces, workloads, services, volumes, nodes, or the cluster itself.</p></div>{disconnect.error && <ErrorState error={disconnect.error} />}</div>
+    </Dialog>
+    <Dialog open={Boolean(selectedPod)} onClose={() => setSelectedPod(null)} title="Inspect Kubernetes pod" description={selectedPod ? `${selectedPod.namespace}/${selectedPod.name} on ${selectedPod.node || 'an unassigned node'}` : 'Read bounded pod output.'} size="lg" actions={<Button variant="secondary" onClick={() => setSelectedPod(null)}>Close</Button>}>
+      {podLogs.isLoading ? <LoadingState label="Reading pod logs" /> : podLogs.error ? <ErrorState error={podLogs.error} retry={podLogs.refetch} /> : selectedPod && podLogs.data && <div className="grid gap-4"><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-3"><div><dt className="text-muted">Workload</dt><dd className="mt-1 font-mono font-semibold">{selectedPod.workload_kind} / {selectedPod.workload}</dd></div><div><dt className="text-muted">Node</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.node || selectedPod.node || 'Pending'}</dd></div><div><dt className="text-muted">Containers</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.containers?.join(', ') || 'Unavailable'}</dd></div></dl><LiveTerminal title={`kubernetes.${selectedPod.namespace}.${selectedPod.name}`} initialEntries={podLogs.data.items || []} streamUrl={`/api/clusters/${encodeURIComponent(selectedId)}/pods/${encodeURIComponent(selectedPod.namespace)}/${encodeURIComponent(selectedPod.name)}/logs/events?tail=500`} redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" /></div>}
     </Dialog>
     <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan and apply an application" description={`Validate the lifecycle and storage rules, inspect every resource, then apply through ${selectedCluster?.name || 'a connected cluster'}.`} size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button variant="secondary" loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button><Button loading={apply.isPending} disabled={!currentPlan || !selectedId || (!currentPlan.production_ready && !clustersQuery.data?.demo_mode)} onClick={() => apply.mutate()}>Apply to cluster</Button></>}>
       <div className="grid gap-5">{focusedEnvironment && <div className="grid gap-3 rounded-[var(--radius-md)] border bg-info-soft p-4 text-info sm:grid-cols-3"><div><p className="text-[0.6875rem] font-medium">Project / environment</p><p className="mt-1 text-sm font-semibold">{focusedEnvironment.project_name} / {focusedEnvironment.name}</p></div><div><p className="text-[0.6875rem] font-medium">Assigned cluster</p><p className="mt-1 text-sm font-semibold">{focusedEnvironment.cluster_name}</p></div><div><p className="text-[0.6875rem] font-medium">Namespace boundary</p><p className="mt-1 font-mono text-xs font-semibold">{focusedEnvironment.kubernetes_namespace}</p></div></div>}<Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => { setManifest(event.target.value); plan.reset(); scaling.reset(); apply.reset() }} hint={focusedEnvironment ? 'Application name, cluster, and namespace are locked to this environment by the server.' : 'Unknown and privileged fields are rejected. Real clusters require image digests; demo mode simulates the apply.'} />{plan.error && <ErrorState error={plan.error} />}{scaling.error && <ErrorState error={scaling.error} />}{apply.error && <ErrorState error={apply.error} />}{apply.data && <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p><p className="mt-1 font-mono text-xs">{apply.data.job_id ? `job ${apply.data.job_id}` : 'no rollout required'}</p></div>}{currentPlan && <><ScalingEditor plan={currentPlan} mutation={scaling} /><PlanResult plan={currentPlan} /></>}</div>
@@ -99,7 +105,7 @@ function ClusterCommandBar({ clusters, selectedId, onSelect, cluster, namespace,
   </Card>
 }
 
-function ClusterWorkspace({ data, cluster, onReviewMetrics }) {
+function ClusterWorkspace({ data, cluster, onReviewMetrics, onInspectPod }) {
   const pods = data.summary.pods
   const deployments = data.summary.deployments
   const nodes = data.summary.nodes
@@ -123,7 +129,7 @@ function ClusterWorkspace({ data, cluster, onReviewMetrics }) {
 
       <TopologyPanel data={data} cluster={cluster} />
       <WorkloadTable workloads={data.workloads} />
-      <ReplicaPlacementPanel nodes={data.nodes || []} pods={data.pods || []} />
+      <ReplicaPlacementPanel nodes={data.nodes || []} pods={data.pods || []} onInspect={onInspectPod} />
     </div>
 
     <aside className="grid content-start gap-4">
@@ -189,7 +195,7 @@ function WorkloadTable({ workloads }) {
   </Card>
 }
 
-function ReplicaPlacementPanel({ nodes, pods }) {
+function ReplicaPlacementPanel({ nodes, pods, onInspect }) {
   if (!nodes.length && !pods.length) return null
   const readyNodes = nodes.filter((node) => node.ready).length
   const assignedNodes = new Set(pods.map((pod) => pod.node).filter(Boolean)).size
@@ -198,7 +204,7 @@ function ReplicaPlacementPanel({ nodes, pods }) {
     <div className="flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Boxes className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Replica placement</h2></div><p className="mt-1 text-xs leading-5 text-muted">See the scheduler node for every observed pod. Replica count and host-failure coverage are different controls.</p></div><span className="font-mono text-xs text-muted">{assignedNodes} used / {readyNodes} ready nodes</span></div>
     <div className={cn('border-b px-5 py-3 text-xs', warning ? 'bg-warning-soft text-warning' : 'bg-info-soft text-info')}><p className="font-semibold">{warning ? 'Replicas share one host failure domain' : `${assignedNodes} scheduler nodes currently carry these pods`}</p><p className="mt-1 leading-5">{warning ? 'Extra replicas can improve rollout safety and throughput, but this application still stops if that node fails.' : 'DEPLj prefers replicated stateless pods on different hostnames. ScheduleAnyway keeps one-node clusters usable when no second node exists.'}</p></div>
     {nodes.length > 0 && <div className="grid gap-2 border-b bg-surface-inset p-4 sm:grid-cols-2 lg:grid-cols-3">{nodes.map((node) => <article key={node.name} className="rounded-[var(--radius-sm)] border bg-surface px-3 py-3"><div className="flex items-center justify-between gap-2"><p className="truncate font-mono text-xs font-semibold">{node.name}</p><Status value={node.ready ? 'healthy' : 'warning'} /></div><p className="mt-2 text-[0.6875rem] text-muted">{node.pods} pods · {node.architecture || 'unknown architecture'} · {node.operating_system || 'unknown OS'}</p><p className="mt-1 truncate font-mono text-[0.625rem] text-muted">{node.internal_ip || 'address unavailable'} · {node.kubelet_version || 'version unavailable'}</p></article>)}</div>}
-    {pods.length > 0 && <div className="scroll-cue overflow-x-auto"><table className="w-full min-w-[44rem] text-left"><thead className="bg-surface-inset font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted"><tr><th className="px-4 py-3">Pod</th><th className="px-4 py-3">Workload</th><th className="px-4 py-3">Node</th><th className="px-4 py-3">State</th></tr></thead><tbody className="divide-y">{pods.map((pod) => <tr key={`${pod.namespace}/${pod.name}`} className="text-xs hover:bg-surface-muted/60"><td className="px-4 py-3"><p className="font-mono font-semibold">{pod.name}</p><p className="mt-1 font-mono text-[0.625rem] text-muted">{pod.namespace}</p></td><td className="px-4 py-3"><p className="font-mono text-foreground">{pod.workload}</p><p className="mt-1 text-[0.625rem] text-muted">{pod.workload_kind}</p></td><td className="px-4 py-3 font-mono text-muted">{pod.node || 'Pending'}</td><td className="px-4 py-3"><Status value={pod.ready ? 'healthy' : 'warning'} /><p className="mt-1 text-[0.625rem] text-muted">{pod.phase}</p></td></tr>)}</tbody></table></div>}
+    {pods.length > 0 && <div className="scroll-cue overflow-x-auto"><table className="w-full min-w-[50rem] text-left"><thead className="bg-surface-inset font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted"><tr><th className="px-4 py-3">Pod</th><th className="px-4 py-3">Workload</th><th className="px-4 py-3">Node</th><th className="px-4 py-3">State</th><th className="px-4 py-3"><span className="sr-only">Inspect</span></th></tr></thead><tbody className="divide-y">{pods.map((pod) => <tr key={`${pod.namespace}/${pod.name}`} className="text-xs hover:bg-surface-muted/60"><td className="px-4 py-3"><p className="font-mono font-semibold">{pod.name}</p><p className="mt-1 font-mono text-[0.625rem] text-muted">{pod.namespace}</p></td><td className="px-4 py-3"><p className="font-mono text-foreground">{pod.workload}</p><p className="mt-1 text-[0.625rem] text-muted">{pod.workload_kind}</p></td><td className="px-4 py-3 font-mono text-muted">{pod.node || 'Pending'}</td><td className="px-4 py-3"><Status value={pod.ready ? 'healthy' : 'warning'} /><p className="mt-1 text-[0.625rem] text-muted">{pod.phase}</p></td><td className="px-4 py-3 text-right"><Button variant="ghost" size="sm" onClick={() => onInspect(pod)}><TerminalSquare className="size-3.5" aria-hidden="true" />Inspect logs</Button></td></tr>)}</tbody></table></div>}
   </Card>
 }
 

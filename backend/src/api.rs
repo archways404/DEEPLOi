@@ -65,6 +65,14 @@ pub fn router(state: AppState) -> Router {
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
         .route(
+            "/clusters/{id}/pods/{namespace}/{pod}/logs",
+            get(cluster_pod_logs),
+        )
+        .route(
+            "/clusters/{id}/pods/{namespace}/{pod}/logs/events",
+            get(cluster_pod_log_events),
+        )
+        .route(
             "/clusters/{id}/metrics-server/plan",
             get(metrics_server_plan),
         )
@@ -5545,6 +5553,204 @@ struct LogQuery {
     tail: Option<u16>,
 }
 
+async fn cluster_pod_logs(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, namespace, pod)): Path<(String, String, String)>,
+    Query(query): Query<LogQuery>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let tail = query.tail.unwrap_or(300).clamp(1, 2000) as usize;
+    Ok(axum::Json(
+        collect_cluster_pod_logs(&state, &id, &namespace, &pod, tail).await?,
+    ))
+}
+
+async fn cluster_pod_log_events(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, namespace, pod)): Path<(String, String, String)>,
+    Query(query): Query<LogQuery>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    require_auth(&headers, &state, false).await?;
+    let tail = query.tail.unwrap_or(500).clamp(1, 2000) as usize;
+    collect_cluster_pod_logs(&state, &id, &namespace, &pod, 1).await?;
+    let stream = async_stream::stream! {
+        loop {
+            let payload = match collect_cluster_pod_logs(&state, &id, &namespace, &pod, tail).await {
+                Ok(value) => value,
+                Err(error) => json!({"error":error.message}),
+            };
+            yield Ok(Event::default().data(payload.to_string()));
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    };
+    Ok(Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+fn validate_kubernetes_path_name(value: &str, label: &str, allow_dots: bool) -> ApiResult<()> {
+    let valid_character = |character: char| {
+        character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || character == '-'
+            || (allow_dots && character == '.')
+    };
+    if value.is_empty()
+        || value.len() > if allow_dots { 253 } else { 63 }
+        || !value.chars().all(valid_character)
+        || !value
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+        || !value
+            .chars()
+            .last()
+            .is_some_and(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+        || value.contains("..")
+    {
+        return Err(ApiError::bad_request(format!(
+            "{label} must be a valid Kubernetes DNS name"
+        )));
+    }
+    Ok(())
+}
+
+async fn collect_cluster_pod_logs(
+    state: &AppState,
+    cluster_id: &str,
+    namespace: &str,
+    pod: &str,
+    tail: usize,
+) -> ApiResult<Value> {
+    validate_kubernetes_path_name(namespace, "Namespace", false)?;
+    validate_kubernetes_path_name(pod, "Pod name", true)?;
+    let cluster = sqlx::query("SELECT name,status FROM clusters WHERE id=?")
+        .bind(cluster_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    if cluster.get::<String, _>("status") != "connected" {
+        return Err(ApiError::conflict(
+            "Test the cluster connection before reading pod logs",
+        ));
+    }
+
+    if state.config.demo_mode && cluster_id == "demo-cluster-edge" {
+        let overview = demo_cluster_overview("all");
+        let exists = overview
+            .get("pods")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|item| {
+                item.get("name").and_then(Value::as_str) == Some(pod)
+                    && item.get("namespace").and_then(Value::as_str) == Some(namespace)
+            });
+        if !exists {
+            return Err(ApiError::not_found("Pod not found"));
+        }
+        let level = if pod.contains("worker") {
+            "WARN"
+        } else {
+            "INFO"
+        };
+        let logs = format!(
+            "2026-11-24T18:40:00.000Z {level} pod={pod} container=app startup complete\n2026-11-24T18:40:02.000Z INFO GET /health/ready status=200 duration_ms=3\n2026-11-24T18:40:04.000Z INFO request completed status=200"
+        );
+        return Ok(json!({
+            "cluster_id":cluster_id,
+            "cluster_name":cluster.get::<String,_>("name"),
+            "namespace":namespace,
+            "pod":pod,
+            "node":overview.get("pods").and_then(Value::as_array).into_iter().flatten().find(|item| item.get("name").and_then(Value::as_str)==Some(pod)).and_then(|item|item.get("node")).cloned(),
+            "phase":"Running",
+            "containers":["app"],
+            "items":[{"source":pod,"engine":"kubernetes","available":true,"logs":logs.chars().take(131_072).collect::<String>()}],
+            "truncated":false,
+            "observed_at":Utc::now().to_rfc3339()
+        }));
+    }
+
+    let inspected = kubernetes::run_kubectl(
+        state,
+        cluster_id,
+        &[
+            "get".into(),
+            "pod".into(),
+            pod.into(),
+            "--namespace".into(),
+            namespace.into(),
+            "--output=json".into(),
+            "--request-timeout=10s".into(),
+        ],
+        Duration::from_secs(20),
+    )
+    .await?;
+    if !inspected.success {
+        return Err(ApiError::not_found(format!(
+            "Pod could not be inspected: {}",
+            inspected.stderr.trim()
+        )));
+    }
+    let pod_document: Value = serde_json::from_str(&inspected.stdout)
+        .map_err(|_| ApiError::conflict("Kubernetes returned invalid pod metadata"))?;
+    let output = kubernetes::run_kubectl(
+        state,
+        cluster_id,
+        &[
+            "logs".into(),
+            format!("pod/{pod}"),
+            "--namespace".into(),
+            namespace.into(),
+            "--all-containers=true".into(),
+            "--prefix=true".into(),
+            "--timestamps=true".into(),
+            format!("--tail={}", tail.clamp(1, 2000)),
+            "--request-timeout=15s".into(),
+        ],
+        Duration::from_secs(25),
+    )
+    .await?;
+    let secret_rows = sqlx::query("SELECT nonce,ciphertext FROM secrets")
+        .fetch_all(&state.db)
+        .await?;
+    let mut secrets = Vec::with_capacity(secret_rows.len());
+    for secret in secret_rows {
+        let plaintext = state
+            .vault
+            .decrypt(secret.get("nonce"), secret.get("ciphertext"))?;
+        secrets.push(String::from_utf8_lossy(&plaintext).into_owned());
+    }
+    let raw = if output.success {
+        format!("{}{}", output.stdout, output.stderr)
+    } else {
+        String::new()
+    };
+    let redacted = crate::security::redact(&raw, &secrets);
+    let truncated = redacted.chars().count() > 131_072;
+    let logs = redacted.chars().take(131_072).collect::<String>();
+    let containers = pod_document
+        .pointer("/spec/containers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|container| container.get("name").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "cluster_id":cluster_id,
+        "cluster_name":cluster.get::<String,_>("name"),
+        "namespace":namespace,
+        "pod":pod,
+        "node":pod_document.pointer("/spec/nodeName").and_then(Value::as_str),
+        "phase":pod_document.pointer("/status/phase").and_then(Value::as_str).unwrap_or("Unknown"),
+        "containers":containers,
+        "items":[{"source":pod,"engine":"kubernetes","available":output.success,"logs":logs,"detail":if output.success{None}else{Some(output.stderr.trim())}}],
+        "truncated":truncated,
+        "observed_at":Utc::now().to_rfc3339()
+    }))
+}
+
 async fn deployment_logs(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -6431,6 +6637,23 @@ mod tests {
         input.cluster_id = None;
         input.kubernetes_namespace = None;
         assert!(validate_environment(&input).is_ok());
+    }
+
+    #[test]
+    fn kubernetes_log_paths_accept_only_dns_resource_names() {
+        assert!(validate_kubernetes_path_name("studio-prod", "Namespace", false).is_ok());
+        assert!(validate_kubernetes_path_name("studio-web-74d9.1", "Pod name", true).is_ok());
+        for invalid in [
+            "-pod",
+            "Pod",
+            "pod/name",
+            "pod name",
+            "pod..name",
+            "--namespace",
+        ] {
+            assert!(validate_kubernetes_path_name(invalid, "Pod name", true).is_err());
+        }
+        assert!(validate_kubernetes_path_name("namespace.with-dot", "Namespace", false).is_err());
     }
 
     #[test]

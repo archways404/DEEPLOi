@@ -6,7 +6,7 @@ import { cn } from '../lib/utils'
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g')
 const STREAM_REFRESH_SECONDS = 2
 
-export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.console', compact = false, polling = false }) {
+export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.console', compact = false, polling = false, redactionNote = 'Secrets redacted before delivery' }) {
   const [snapshot, setSnapshot] = useState(null)
   const [paused, setPaused] = useState(false)
   const [follow, setFollow] = useState(true)
@@ -115,7 +115,7 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sidebar-raised bg-sidebar-raised px-3 py-2 font-mono text-[0.625rem] text-sidebar-muted">
       <span>{lines.filter((line) => !line.header).length} lines · {entries.length} sources</span>
-      <span>Secrets redacted before delivery · refresh {STREAM_REFRESH_SECONDS}s</span>
+      <span>{redactionNote} · refresh {STREAM_REFRESH_SECONDS}s</span>
     </div>
   </section>
 }
