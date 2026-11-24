@@ -77,5 +77,6 @@ export const queries = {
   traffic: () => api('/traffic'),
   console: (projectId) => api(`/console?tail=250${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`),
   applicationPlan: (manifest) => api('/applications/plan', { method: 'POST', body: { manifest } }),
+  updateApplicationScaling: (manifest, update) => api('/applications/scaling', { method: 'POST', body: { manifest, ...update } }),
   applyApplication: (clusterId, manifest) => api(`/clusters/${clusterId}/applications/apply`, { method: 'POST', body: { manifest } }),
 }

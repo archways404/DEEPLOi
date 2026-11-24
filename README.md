@@ -104,7 +104,7 @@ Demo mode also seeds one intentional release, runtime, route, cluster, and backg
 
 ### Multi-component application plans
 
-Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:
+Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. After validation, guided per-component controls can switch a stateless service between **Single instance**, **Fixed replicas**, and **Automatic scaling**, including replica bounds, utilization targets, and CPU or memory requests and limits. Those controls round-trip through the backend YAML parser and the same strict validation path; the advanced manifest editor remains the source of truth. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:
 
 - `stateless` renders as a rolling `Deployment`; omitted scaling is presented as **Single instance**, `fixed` keeps an explicit replica count from 1 to 50, and `automatic` renders an independent `autoscaling/v2` `HorizontalPodAutoscaler`;
 - `stateful` and `database` render as singleton `StatefulSet` workloads with stable names and persistent volume claims;

@@ -72,6 +72,7 @@ pub fn router(state: AppState) -> Router {
             post(apply_cluster_application),
         )
         .route("/applications/plan", post(plan_application))
+        .route("/applications/scaling", post(update_application_scaling))
         .route("/observability", get(observability_snapshot))
         .route("/traffic", get(traffic_snapshot))
         .route("/traffic/events", get(traffic_events))
@@ -1359,6 +1360,14 @@ struct ApplicationPlanInput {
     manifest: String,
 }
 
+#[derive(Deserialize)]
+struct ApplicationScalingInput {
+    manifest: String,
+    service: String,
+    scaling: application_manifest::ScalingSpec,
+    resources: Option<application_manifest::ResourceSpec>,
+}
+
 async fn plan_application(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -1370,6 +1379,22 @@ async fn plan_application(
     Ok(axum::Json(
         serde_json::to_value(plan).map_err(anyhow::Error::from)?,
     ))
+}
+
+async fn update_application_scaling(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ApplicationScalingInput>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let (manifest, plan) = application_manifest::update_service_scaling(
+        &input.manifest,
+        &input.service,
+        input.scaling,
+        input.resources,
+    )
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(axum::Json(json!({"manifest":manifest,"plan":plan})))
 }
 
 async fn list_cluster_applications(

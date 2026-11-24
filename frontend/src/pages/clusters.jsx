@@ -24,8 +24,10 @@ export function ClustersPage() {
   const applications = useQuery({ queryKey: ['cluster-applications', selectedId], queryFn: () => queries.clusterApplications(selectedId), enabled: Boolean(selectedId), refetchInterval: (query) => query.state.data?.items?.some((item) => ['queued', 'applying'].includes(item.status)) ? 2_000 : false })
   const save = useMutation({ mutationFn: () => api('/clusters', { method: 'POST', body: form }), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['clusters'] }); setConnectOpen(false) } })
   const test = useMutation({ mutationFn: (id) => api(`/clusters/${id}/test`, { method: 'POST' }), onSuccess: async (_data, id) => { await client.invalidateQueries({ queryKey: ['clusters'] }); await client.invalidateQueries({ queryKey: ['cluster-overview', id] }) } })
-  const plan = useMutation({ mutationFn: () => queries.applicationPlan(manifest) })
+  const scaling = useMutation({ mutationFn: (update) => queries.updateApplicationScaling(manifest, update), onSuccess: (data) => { setManifest(data.manifest); apply.reset() } })
+  const plan = useMutation({ mutationFn: () => queries.applicationPlan(manifest), onSuccess: () => scaling.reset() })
   const apply = useMutation({ mutationFn: () => queries.applyApplication(selectedId, manifest), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['cluster-applications', selectedId] }) } })
+  const currentPlan = scaling.data?.plan || plan.data
 
   if (clustersQuery.isLoading) return <LoadingState label="Loading Kubernetes" />
   if (clustersQuery.error) return <ErrorState error={clustersQuery.error} retry={clustersQuery.refetch} />
@@ -49,8 +51,8 @@ export function ClustersPage() {
     </>}
 
     <ConnectClusterDialog open={connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
-    <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan and apply an application" description={`Validate the lifecycle and storage rules, inspect every resource, then apply through ${selectedCluster?.name || 'a connected cluster'}.`} size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button variant="secondary" loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button><Button loading={apply.isPending} disabled={!plan.data || !selectedId || (!plan.data.production_ready && !clustersQuery.data?.demo_mode)} onClick={() => apply.mutate()}>Apply to cluster</Button></>}>
-      <div className="grid gap-5"><Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => { setManifest(event.target.value); plan.reset(); apply.reset() }} hint="Unknown and privileged fields are rejected. Real clusters require image digests; demo mode simulates the apply." />{plan.error && <ErrorState error={plan.error} />}{apply.error && <ErrorState error={apply.error} />}{apply.data && <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p><p className="mt-1 font-mono text-xs">{apply.data.job_id ? `job ${apply.data.job_id}` : 'no rollout required'}</p></div>}{plan.data && <PlanResult plan={plan.data} />}</div>
+    <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan and apply an application" description={`Validate the lifecycle and storage rules, inspect every resource, then apply through ${selectedCluster?.name || 'a connected cluster'}.`} size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button variant="secondary" loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button><Button loading={apply.isPending} disabled={!currentPlan || !selectedId || (!currentPlan.production_ready && !clustersQuery.data?.demo_mode)} onClick={() => apply.mutate()}>Apply to cluster</Button></>}>
+      <div className="grid gap-5"><Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => { setManifest(event.target.value); plan.reset(); scaling.reset(); apply.reset() }} hint="Unknown and privileged fields are rejected. Real clusters require image digests; demo mode simulates the apply." />{plan.error && <ErrorState error={plan.error} />}{scaling.error && <ErrorState error={scaling.error} />}{apply.error && <ErrorState error={apply.error} />}{apply.data && <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p><p className="mt-1 font-mono text-xs">{apply.data.job_id ? `job ${apply.data.job_id}` : 'no rollout required'}</p></div>}{currentPlan && <><ScalingEditor plan={currentPlan} mutation={scaling} /><PlanResult plan={currentPlan} /></>}</div>
     </Dialog>
   </div>
 }
@@ -206,6 +208,47 @@ function ConnectClusterDialog({ open, onClose, method, setMethod, form, setForm,
 
 function PlanResult({ plan }) {
   return <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><div className="flex items-center gap-2 font-semibold"><Check className="size-4" aria-hidden="true" />Valid application plan</div><p className="mt-2 text-xs">{plan.components.length} workloads, {plan.migrations.length} migration jobs, namespace {plan.namespace}</p></div><div className="grid gap-2">{plan.components.map((component) => <div key={component.name} className="grid gap-3 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div><div className="flex flex-wrap items-center gap-2"><p className="font-mono text-xs font-semibold">{component.name}</p><span className="rounded-full bg-surface-raised px-2 py-1 text-[0.625rem] font-semibold text-muted">{scalingLabel(component)}</span></div><p className="mt-1 text-[0.6875rem] text-muted">{component.update_behavior}</p>{component.scaling?.mode === 'automatic' && <p className="mt-2 flex flex-wrap items-center gap-2 text-[0.6875rem] text-info"><Gauge className="size-3.5" aria-hidden="true" />{metricLabel(component.scaling)}<span className="text-muted">Metrics Server required</span></p>}</div><span className="font-mono text-[0.6875rem] text-muted">{component.workload} · {component.scaling?.mode === 'automatic' ? `${component.scaling.min_replicas}–${component.scaling.max_replicas}` : component.replicas}</span></div>)}</div>{plan.warnings.length > 0 && <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-xs text-warning">{plan.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>}<details className="rounded-[var(--radius-md)] border bg-surface-inset"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Generated Kubernetes YAML</summary><pre className="scroll-cue max-h-72 overflow-auto border-t p-4 font-mono text-[0.6875rem] leading-5 text-muted">{plan.manifest_yaml}</pre></details></div>
+}
+
+function ScalingEditor({ plan, mutation }) {
+  const components = plan.components.filter((component) => component.role === 'stateless')
+  if (!components.length) return null
+  return <section aria-labelledby="scaling-editor-title" className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><Gauge className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><h2 id="scaling-editor-title" className="font-semibold">Component scaling</h2><p className="mt-1 text-xs leading-5 text-muted">Choose how each stateless component runs. DEPLj rewrites and revalidates the manifest; stateful services remain single-instance.</p></div></div><div className="mt-4 grid gap-3">{components.map((component) => <ScalingRow key={`${component.name}-${component.scaling.mode}-${component.scaling.min_replicas}-${component.scaling.max_replicas}`} component={component} mutation={mutation} />)}</div></section>
+}
+
+function ScalingRow({ component, mutation }) {
+  const [form, setForm] = useState(() => ({
+    mode: component.scaling.mode,
+    replicas: String(component.scaling.desired_replicas || 1),
+    minReplicas: String(component.scaling.min_replicas || 1),
+    maxReplicas: String(component.scaling.max_replicas || 3),
+    cpuUtilization: component.scaling.cpu_utilization == null ? '70' : String(component.scaling.cpu_utilization),
+    memoryUtilization: component.scaling.memory_utilization == null ? '' : String(component.scaling.memory_utilization),
+    cpuRequest: component.resources?.requests?.cpu || (component.scaling.mode === 'automatic' ? '200m' : ''),
+    memoryRequest: component.resources?.requests?.memory || '',
+    cpuLimit: component.resources?.limits?.cpu || '',
+    memoryLimit: component.resources?.limits?.memory || '',
+  }))
+  const automatic = form.mode === 'automatic'
+  const fixed = form.mode === 'fixed'
+  const updating = mutation.isPending && mutation.variables?.service === component.name
+  function submit() {
+    const optionalNumber = (value) => value === '' ? null : Number(value)
+    const hasResources = [form.cpuRequest, form.memoryRequest, form.cpuLimit, form.memoryLimit].some(Boolean)
+    mutation.mutate({
+      service: component.name,
+      scaling: {
+        mode: form.mode,
+        replicas: fixed ? Number(form.replicas) : null,
+        minReplicas: automatic ? Number(form.minReplicas) : null,
+        maxReplicas: automatic ? Number(form.maxReplicas) : null,
+        cpuUtilization: automatic ? optionalNumber(form.cpuUtilization) : null,
+        memoryUtilization: automatic ? optionalNumber(form.memoryUtilization) : null,
+      },
+      resources: hasResources ? { requests: { cpu: form.cpuRequest || null, memory: form.memoryRequest || null }, limits: { cpu: form.cpuLimit || null, memory: form.memoryLimit || null } } : null,
+    })
+  }
+  return <article className="rounded-[var(--radius-sm)] border bg-surface p-4"><div className="grid gap-4 lg:grid-cols-[minmax(10rem,0.7fr)_minmax(0,1.3fr)]"><div><p className="font-mono text-sm font-semibold">{component.name}</p><p className="mt-1 text-xs text-muted">{component.workload} · configure independently</p></div><SelectField label={`${component.name} scaling mode`} value={form.mode} onChange={(mode) => setForm({ ...form, mode })} options={[{ value: 'single', label: 'Single instance', detail: 'One predictable copy' }, { value: 'fixed', label: 'Fixed replicas', detail: 'Keep an exact number running' }, { value: 'automatic', label: 'Automatic scaling', detail: 'Respond to CPU or memory use' }]} /></div>{fixed && <div className="mt-4 grid gap-3 sm:grid-cols-2"><Input label="Replicas" type="number" min="1" max="50" value={form.replicas} onChange={(event) => setForm({ ...form, replicas: event.target.value })} /></div>}{automatic && <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Input label="Minimum replicas" type="number" min="1" max="50" value={form.minReplicas} onChange={(event) => setForm({ ...form, minReplicas: event.target.value })} /><Input label="Maximum replicas" type="number" min="1" max="50" value={form.maxReplicas} onChange={(event) => setForm({ ...form, maxReplicas: event.target.value })} /><Input label="CPU target (%)" type="number" min="1" max="100" value={form.cpuUtilization} onChange={(event) => setForm({ ...form, cpuUtilization: event.target.value })} /><Input label="Memory target (%)" type="number" min="1" max="100" value={form.memoryUtilization} onChange={(event) => setForm({ ...form, memoryUtilization: event.target.value })} /><Input label="CPU request" value={form.cpuRequest} placeholder="200m" onChange={(event) => setForm({ ...form, cpuRequest: event.target.value })} /><Input label="Memory request" value={form.memoryRequest} placeholder="256Mi" onChange={(event) => setForm({ ...form, memoryRequest: event.target.value })} /><Input label="CPU limit" value={form.cpuLimit} placeholder="1" onChange={(event) => setForm({ ...form, cpuLimit: event.target.value })} /><Input label="Memory limit" value={form.memoryLimit} placeholder="512Mi" onChange={(event) => setForm({ ...form, memoryLimit: event.target.value })} /></div>}<div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[0.6875rem] leading-5 text-muted">{automatic ? 'Automatic scaling requires Metrics Server and a request for every selected metric.' : fixed ? 'Only this component changes replica count.' : 'Single instance is the simplest default.'}</p><Button variant="secondary" size="sm" loading={updating} disabled={mutation.isPending && !updating} onClick={submit}>Update {component.name}</Button></div></article>
 }
 
 function scalingLabel(component) {

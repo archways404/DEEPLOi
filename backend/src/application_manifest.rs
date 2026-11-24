@@ -54,14 +54,19 @@ pub struct ServiceSpec {
     pub health: Option<HealthSpec>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScalingSpec {
     pub mode: ScalingMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_replicas: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_replicas: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_utilization: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_utilization: Option<u16>,
 }
 
@@ -73,7 +78,7 @@ pub enum ScalingMode {
     Automatic,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceSpec {
     #[serde(default)]
@@ -82,10 +87,12 @@ pub struct ResourceSpec {
     pub limits: ResourceValues,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceValues {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
 }
 
@@ -162,9 +169,44 @@ pub struct ComponentPlan {
     pub workload: &'static str,
     pub replicas: u16,
     pub scaling: ScalingPlan,
+    pub resources: Option<ResourceSpec>,
     pub persistent: bool,
     pub public_ports: Vec<String>,
     pub update_behavior: &'static str,
+}
+
+pub fn update_service_scaling(
+    manifest: &str,
+    service_name: &str,
+    scaling: ScalingSpec,
+    resources: Option<ResourceSpec>,
+) -> Result<(String, ApplicationPlan)> {
+    let mut document: Value =
+        serde_yaml::from_str(manifest).context("application manifest is not valid YAML")?;
+    let services = document
+        .pointer_mut("/spec/services")
+        .and_then(Value::as_array_mut)
+        .context("application manifest requires spec.services")?;
+    let service = services
+        .iter_mut()
+        .find(|service| service.get("name").and_then(Value::as_str) == Some(service_name))
+        .with_context(|| format!("service {service_name} was not found"))?;
+    let service = service
+        .as_object_mut()
+        .context("application services must be objects")?;
+    service.remove("replicas");
+    service.insert("scaling".into(), serde_json::to_value(scaling)?);
+    match resources {
+        Some(resources) => {
+            service.insert("resources".into(), serde_json::to_value(resources)?);
+        }
+        None => {
+            service.remove("resources");
+        }
+    }
+    let manifest = serde_yaml::to_string(&document)?;
+    let plan = parse_and_plan(&manifest)?;
+    Ok((manifest, plan))
 }
 
 #[derive(Debug, Serialize)]
@@ -592,6 +634,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
                 cpu_utilization: scaling.cpu_utilization,
                 memory_utilization: scaling.memory_utilization,
             },
+            resources: service.resources.clone(),
             persistent: service.storage.is_some(),
             public_ports: service
                 .ports
@@ -778,6 +821,43 @@ spec:
                 .to_string()
                 .contains("resource requests")
         );
+    }
+
+    #[test]
+    fn guided_scaling_update_rewrites_and_revalidates_the_manifest() {
+        let (manifest, plan) = update_service_scaling(
+            EXAMPLE,
+            "web",
+            ScalingSpec {
+                mode: ScalingMode::Automatic,
+                replicas: None,
+                min_replicas: Some(2),
+                max_replicas: Some(8),
+                cpu_utilization: Some(70),
+                memory_utilization: None,
+            },
+            Some(ResourceSpec {
+                requests: ResourceValues {
+                    cpu: Some("200m".into()),
+                    memory: None,
+                },
+                limits: ResourceValues::default(),
+            }),
+        )
+        .unwrap();
+        assert!(!manifest.contains("replicas: 2"));
+        assert!(manifest.contains("mode: automatic"));
+        assert!(manifest.contains("minReplicas: 2"));
+        assert_eq!(plan.components[0].scaling.mode, ScalingMode::Automatic);
+        assert_eq!(plan.components[0].scaling.max_replicas, 8);
+        assert_eq!(
+            plan.components[0]
+                .resources
+                .as_ref()
+                .and_then(|resources| resources.requests.cpu.as_deref()),
+            Some("200m")
+        );
+        assert!(plan.manifest_yaml.contains("kind: HorizontalPodAutoscaler"));
     }
 
     #[test]

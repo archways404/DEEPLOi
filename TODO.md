@@ -13,7 +13,7 @@ evidence are present in the same revision.
   current behavior: one running instance (`replicas: 1`). Present this as
   **Single instance** in the UI instead of requiring users to understand
   Kubernetes replica terminology.
-- [ ] Offer three per-component scaling modes for stateless services:
+- [x] Offer three per-component scaling modes for stateless services:
   **Single instance**, **Fixed replicas**, and **Automatic scaling**.
 - [x] Continue to require one replica for generic stateful/database services.
   Do not imply that increasing a StatefulSet replica count safely configures
@@ -34,7 +34,7 @@ evidence are present in the same revision.
 - [ ] Use the existing non-forcing server-side dry-run/apply path for generated
   autoscaling resources, record their desired hashes, and surface ownership or
   drift conflicts instead of forcing takeover.
-- [ ] Add UI controls and status for scaling mode, desired/ready replicas,
+- [x] Add UI controls and status for scaling mode, desired/ready replicas,
   minimum/maximum replicas, current metric values, target values, and a clear
   unavailable state when the metrics API is missing.
 - [ ] Preserve independent behavior such as `app1/web=2`, `app1/worker=1`,
