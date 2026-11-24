@@ -831,7 +831,7 @@ async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<
             "title":format!("{} job exhausted its attempts", job_type.replace('.', " ")),
             "summary":row.get::<Option<String>,_>("error_message").unwrap_or_else(||"Background work reached a terminal failure.".into()),
             "context":format!("{} of {} attempts", row.get::<i64,_>("attempts"), row.get::<i64,_>("max_attempts")),
-            "suggestion":"Open Activity, review the job events and dependency state, then queue the originating action again after the cause is resolved.",
+            "suggestion":"Open Activity, review the failed job, its attempt history, and dependency state, then queue the originating action again after the cause is resolved.",
             "status":row.get::<String,_>("status"),
             "category":row.get::<Option<String>,_>("error_category"),
             "occurred_at":row.get::<String,_>("updated_at"),

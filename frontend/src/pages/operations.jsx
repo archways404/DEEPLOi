@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router";
 import {
   AlertTriangle,
   Check,
@@ -36,6 +37,7 @@ import { formatTime, titleCase } from "../lib/utils";
 import { LiveTerminal } from "../components/live-terminal";
 
 export function DeploymentsPage({ embedded = false }) {
+  const [searchParams] = useSearchParams();
   const deployments = useQuery({
     queryKey: ["deployments"],
     queryFn: queries.deployments,
@@ -46,7 +48,7 @@ export function DeploymentsPage({ embedded = false }) {
     queryFn: queries.jobs,
     refetchInterval: 3000,
   });
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(() => searchParams.get("focus"));
   const logs = useQuery({
     queryKey: ["deployment-logs", selected],
     queryFn: () => queries.deploymentLogs(selected, 500),
@@ -368,6 +370,8 @@ export function IntegrationsPage() {
 }
 
 export function RoutesPage({ embedded = false }) {
+  const [searchParams] = useSearchParams();
+  const focusedRouteId = searchParams.get("focus");
   const routes = useQuery({ queryKey: ["routes"], queryFn: queries.routes });
   const environments = useQuery({
     queryKey: ["all-environments"],
@@ -394,6 +398,12 @@ export function RoutesPage({ embedded = false }) {
       setOpen(false);
     },
   });
+  useEffect(() => {
+    if (!focusedRouteId || !routes.data) return;
+    const target = document.getElementById(`route-${focusedRouteId}`);
+    target?.scrollIntoView({ block: "center", behavior: "smooth" });
+    target?.focus({ preventScroll: true });
+  }, [focusedRouteId, routes.data]);
   if (routes.isLoading || environments.isLoading) return <LoadingState />;
   if (routes.error || environments.error)
     return <ErrorState error={routes.error || environments.error} />;
@@ -431,7 +441,7 @@ export function RoutesPage({ embedded = false }) {
       <div className="mt-6 grid gap-4">
         {routes.data.items.length ? (
           routes.data.items.map((route) => (
-            <ManagedRouteCard key={route.id} route={route} />
+            <ManagedRouteCard key={route.id} route={route} focused={route.id === focusedRouteId} />
           ))
         ) : (
           <EmptyState
@@ -569,7 +579,7 @@ export function RoutesPage({ embedded = false }) {
   );
 }
 
-function ManagedRouteCard({ route }) {
+function ManagedRouteCard({ route, focused = false }) {
   const client = useQueryClient();
   const [preview, setPreview] = useState(null);
   const previewRoute = useMutation({
@@ -583,7 +593,7 @@ function ManagedRouteCard({ route }) {
   const observedPhase = route.observed_state?.status?.phase || route.observed_state?.phase;
   const observedMessage = route.observed_state?.message;
   return (
-    <Card className="grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)_auto] lg:items-start">
+    <Card id={`route-${route.id}`} tabIndex={focused ? -1 : undefined} aria-current={focused ? "true" : undefined} className={`grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)_auto] lg:items-start ${focused ? "ring-2 ring-accent ring-offset-2 ring-offset-background" : ""}`}>
       <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-surface-muted">
         <RouteIcon className="size-4" aria-hidden="true" />
       </span>
@@ -646,12 +656,31 @@ function ManagedRouteCard({ route }) {
 }
 
 export function ActivityPage() {
+  const [searchParams] = useSearchParams();
+  const focusedJobId = searchParams.get("focus");
   const audit = useQuery({
     queryKey: ["audit"],
     queryFn: queries.audit,
     refetchInterval: 10000,
   });
-  if (audit.isLoading) return <LoadingState />;
+  const jobs = useQuery({
+    queryKey: ["jobs"],
+    queryFn: queries.jobs,
+    refetchInterval: 5000,
+  });
+  useEffect(() => {
+    if (!focusedJobId || !jobs.data) return;
+    const target = document.getElementById(`job-${focusedJobId}`);
+    target?.scrollIntoView({ block: "center", behavior: "smooth" });
+    target?.focus({ preventScroll: true });
+  }, [focusedJobId, jobs.data]);
+  if (audit.isLoading || jobs.isLoading) return <LoadingState />;
+  if (audit.error || jobs.error) return <ErrorState error={audit.error || jobs.error} />;
+  const operationalJobs = jobs.data.items.filter((job) => job.status !== "succeeded");
+  const focusedJob = jobs.data.items.find((job) => job.id === focusedJobId);
+  const visibleJobs = [focusedJob, ...operationalJobs]
+    .filter((job, index, items) => job && items.findIndex((candidate) => candidate.id === job.id) === index)
+    .slice(0, 8);
   return (
     <div>
       <Header
@@ -659,6 +688,19 @@ export function ActivityPage() {
         title="Activity"
         description="Security-relevant control-plane changes are append-only and identify their actor, target, and outcome."
       />
+      <section className="mt-6" aria-labelledby="durable-work-heading">
+        <div className="mb-3 flex items-end justify-between gap-4">
+          <div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Recovery queue</p><h2 id="durable-work-heading" className="mt-1 text-xl font-semibold">Durable work</h2></div>
+          <span className="text-xs text-muted">{operationalJobs.length} need attention</span>
+        </div>
+        {visibleJobs.length ? <div className="grid gap-3">{visibleJobs.map((job) => {
+          const focused = job.id === focusedJobId;
+          return <Card key={job.id} id={`job-${job.id}`} tabIndex={focused ? -1 : undefined} aria-current={focused ? "true" : undefined} className={`grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start ${focused ? "ring-2 ring-accent ring-offset-2 ring-offset-background" : ""}`}>
+            <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-mono text-sm font-semibold">{job.job_type}</p><Status value={job.status} /></div><p className="mt-2 text-xs text-muted">Attempt {job.attempts} of {job.max_attempts} · updated {formatTime(job.updated_at)}</p>{job.error_message && <p className="mt-2 text-sm leading-6 text-danger">{job.error_message}</p>}</div>
+            <p className="font-mono text-[0.6875rem] text-muted">{job.id.slice(0, 12)}</p>
+          </Card>;
+        })}</div> : <EmptyState icon={Check} title="No durable work needs attention" description="Failed, retrying, and running jobs appear here with their latest failure context." />}
+      </section>
       <div className="mt-6 overflow-hidden rounded-[var(--radius-lg)] border">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[48rem] text-left text-sm">

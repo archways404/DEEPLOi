@@ -92,6 +92,8 @@ Connected clusters have a guided operations overview for nodes, pods, Deployment
 
 Existing cluster workloads are discovered automatically and appear alongside Docker and Compose projects in Applications. System namespaces stay out of the default portfolio, unhealthy owning workloads are prioritized without duplicating every child-pod symptom, and recovery links open the exact resource in Topology. The disposable lab includes a live browser gate for the seeded application graph and 320 px through desktop layouts.
 
+Demo mode also seeds one intentional release, runtime, route, cluster, and background-job failure. The Issues queue ranks those signals together and each recovery action selects the exact release timeline, runtime terminal, route, cluster, or durable job. Run `npm run test:acceptance:issue-recovery` from `frontend/` against a fresh demo instance to exercise the complete triage path.
+
 ### Multi-component application plans
 
 Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:

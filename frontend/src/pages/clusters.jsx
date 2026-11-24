@@ -10,7 +10,7 @@ export function ClustersPage() {
   const [searchParams] = useSearchParams()
   const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
   const client = useQueryClient()
-  const [selectedClusterId, setSelectedClusterId] = useState(null)
+  const [selectedClusterId, setSelectedClusterId] = useState(() => searchParams.get('focus'))
   const [namespace, setNamespace] = useState('all')
   const [connectOpen, setConnectOpen] = useState(() => searchParams.get('connect') === 'true')
   const [blueprintOpen, setBlueprintOpen] = useState(() => searchParams.get('plan') === 'true')

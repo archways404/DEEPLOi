@@ -93,18 +93,32 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
         .bind(&yesterday).bind(&yesterday).bind(&yesterday).bind(&yesterday)
         .bind(&earlier).bind(&earlier).bind(&earlier).bind(&earlier)
         .bind(&yesterday).bind(&yesterday).bind(&yesterday).bind(&yesterday).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,error_category,error_message,started_at,finished_at,created_at,updated_at) VALUES ('demo-release-failed','demo-project-web','demo-env-web-stage','f8a33d94c72dc58da60f3db8e9abf87e8c79059e','develop','demo','manual','failed',3,'{}','[]','readiness','Candidate returned HTTP 503 during the readiness window.',?,?,?,?)")
+        .bind(&earlier).bind(&recent).bind(&earlier).bind(&recent).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO deployments(id,release_id,environment_id,engine,runtime_name,status,active,candidate,observed_state_json,started_at,created_at,updated_at) VALUES ('demo-deployment-web','demo-release-active','demo-env-web-prod','docker','deplj-launchpad-production','active',1,0,'{\"replicas\":2}',?,?,?),('demo-deployment-api','demo-release-api','demo-env-api-prod','kubernetes','orbit-api','active',1,0,'{\"replicas\":3,\"namespace\":\"orbit-prod\"}',?,?,?)")
         .bind(&yesterday).bind(&yesterday).bind(&recent).bind(&yesterday).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO deployment_services(id,deployment_id,name,container_id,internal_port,host_address,host_port,health_status) VALUES ('demo-service-web','demo-deployment-web','web','demo-web-7f84',3000,'192.168.1.10',22010,'healthy'),('demo-service-api','demo-deployment-api','api','orbit-api-76b8d9c9f7',8080,'10.43.12.18',443,'healthy')")
+    sqlx::query("INSERT INTO deployments(id,release_id,environment_id,engine,runtime_name,status,active,candidate,observed_state_json,started_at,stopped_at,created_at,updated_at) VALUES ('demo-deployment-failed','demo-release-failed','demo-env-web-stage','docker','deplj-launchpad-staging-failed','failed',0,0,'{\"reason\":\"readiness\"}',?,?,?,?)")
+        .bind(&earlier).bind(&recent).bind(&earlier).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO deployment_services(id,deployment_id,name,container_id,internal_port,host_address,host_port,health_status) VALUES ('demo-service-web','demo-deployment-web','web','demo-web-7f84',3000,'192.168.1.10',22010,'healthy'),('demo-service-api','demo-deployment-api','api','orbit-api-76b8d9c9f7',8080,'10.43.12.18',443,'healthy'),('demo-service-failed','demo-deployment-failed','web','demo-web-failed',3000,'192.168.1.10',22011,'unhealthy')")
         .execute(&mut *tx).await?;
     sqlx::query("INSERT INTO routes(id,environment_id,deployment_service_id,domain,path,tls_mode,dns_mode,protection_mode,allowed_groups_json,desired_state_json,observed_state_json,status,content_hash,created_at,updated_at) VALUES ('demo-route-web','demo-env-web-prod','demo-service-web','launchpad.demo.internal','/','existing','manual','public','[]','{}','{}','active','demo-web',?,?),('demo-route-api','demo-env-api-prod','demo-service-api','api.demo.internal','/','existing','manual','voidauth','[\"engineering\"]','{}','{}','active','demo-api',?,?)")
         .bind(&yesterday).bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO routes(id,environment_id,deployment_service_id,domain,path,tls_mode,dns_mode,protection_mode,allowed_groups_json,desired_state_json,observed_state_json,status,content_hash,created_at,updated_at) VALUES ('demo-route-drifted','demo-env-web-stage','demo-service-failed','preview.demo.internal','/','existing','manual','public','[]','{\"upstream\":\"demo-service-failed\"}','{\"upstream\":\"missing\"}','drifted','demo-drift',?,?)")
+        .bind(&earlier).bind(&recent).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO integrations(id,kind,name,base_url,config_json,status,last_checked_at,created_at,updated_at) VALUES ('demo-integration-github','github','GitHub Cloud','https://api.github.com','{}','connected',?,?,?),('demo-integration-nginx','nginx_ui','Edge Nginx','https://nginx.demo.internal','{}','connected',?,?,?),('demo-integration-auth','voidauth','VoidAuth','https://auth.demo.internal','{}','connected',?,?,?)")
         .bind(&recent).bind(&yesterday).bind(&recent).bind(&recent).bind(&yesterday).bind(&recent).bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO clusters(id,name,provider,server_url,context_name,default_namespace,status,kubernetes_version,node_count,last_checked_at,created_at,updated_at) VALUES ('demo-cluster-edge','Edge k3s','k3s','https://192.168.1.30:6443','default','deplj-system','connected','v1.32.3+k3s1',3,?,?,?)")
         .bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO clusters(id,name,provider,server_url,context_name,default_namespace,status,last_checked_at,last_error,created_at,updated_at) VALUES ('demo-cluster-recovery','Recovery k3s','k3s','https://192.168.1.41:6443','recovery','deplj-system','error',?,'The API endpoint refused the latest capability probe.',?,?)")
+        .bind(&recent).bind(&yesterday).bind(&recent).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO jobs(id,job_type,payload_json,status,idempotency_key,attempts,max_attempts,created_at,updated_at,finished_at) VALUES ('demo-job-release','release.run','{}','succeeded','demo-release-job',1,5,?,?,?),('demo-job-route','route.reconcile','{}','succeeded','demo-route-job',1,5,?,?,?)")
         .bind(&earlier).bind(&earlier).bind(&earlier).bind(&yesterday).bind(&yesterday).bind(&yesterday).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO jobs(id,job_type,payload_json,status,idempotency_key,attempts,max_attempts,error_category,error_message,created_at,updated_at,finished_at) VALUES ('demo-job-backup','backup.snapshot','{}','failed','demo-backup-job',5,5,'storage','Snapshot destination is unavailable.',?,?,?)")
+        .bind(&earlier).bind(&recent).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO release_events(release_id,from_status,to_status,message,metadata_json,created_at) VALUES ('demo-release-failed','verifying','failed','Readiness verification failed','{\"status_code\":503}',?)")
+        .bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO job_events(job_id,level,event_type,message,metadata_json,created_at) VALUES ('demo-job-backup','error','snapshot_failed','Snapshot destination is unavailable','{}',?)")
+        .bind(&recent).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO audit_events(actor_type,actor_id,action,target_type,target_id,outcome,detail_json,created_at) VALUES ('user','demo-owner','release.verify','release','demo-release-candidate','success','{}',?),('system',NULL,'cluster.probe','cluster','demo-cluster-edge','success','{\"nodes\":3}',?),('user','demo-owner','route.reconcile','route','demo-route-api','success','{}',?)")
         .bind(&earlier).bind(&recent).bind(&yesterday).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -159,5 +173,46 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn demo_seed_exercises_every_operational_issue_class() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("demo.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = SqlitePoolOptions::new().connect(&url).await.unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        seed_demo_data(&pool).await.unwrap();
+
+        let release: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM releases WHERE status='failed'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let runtime: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM deployment_services WHERE health_status='unhealthy'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let route: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM routes WHERE status IN ('error','drifted','manual_action_required','pending')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let cluster: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM clusters WHERE status NOT IN ('connected','not_tested')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let job: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE status='failed' AND job_type NOT LIKE 'release.%' AND job_type NOT LIKE 'route.%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((release, runtime, route, cluster, job), (1, 1, 1, 1, 1));
     }
 }
