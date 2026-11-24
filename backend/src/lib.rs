@@ -4,6 +4,7 @@ pub mod application_manifest;
 pub mod config;
 pub mod db;
 pub mod domain;
+pub mod host_acceptance;
 pub mod host_artifact;
 pub mod host_executor;
 pub mod host_install;

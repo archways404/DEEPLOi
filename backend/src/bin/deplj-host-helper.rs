@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use deplj::host_protocol::{HOST_CONFIG, HOST_SOCKET, HostRequest};
 use deplj::{
+    host_acceptance::VerifyInstallInput,
     host_executor::ExecuteInstallInput,
     host_install::InstallPlanInput,
     host_preflight::{HostPreflightReport, K3S_VERSION},
@@ -57,13 +58,23 @@ async fn main() {
             }))
             .await
         }
+        [command, operation, operation_id, plan_id, confirmation]
+            if command == "request" && operation == "verify-install" =>
+        {
+            request(HostOperation::VerifyInstall(VerifyInstallInput {
+                operation_id: operation_id.clone(),
+                plan_id: plan_id.clone(),
+                confirmation: confirmation.clone(),
+            }))
+            .await
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: deplj-host-helper preflight [--json]\n       deplj-host-helper version\n       deplj-host-helper serve\n       deplj-host-helper request <status|preflight>\n       deplj-host-helper request plan-install <node-name> <advertise-ipv4>\n       deplj-host-helper request execute-install <node-name> <advertise-ipv4> <plan-id> install:<plan-id>"
+        "usage: deplj-host-helper preflight [--json]\n       deplj-host-helper version\n       deplj-host-helper serve\n       deplj-host-helper request <status|preflight>\n       deplj-host-helper request plan-install <node-name> <advertise-ipv4>\n       deplj-host-helper request execute-install <node-name> <advertise-ipv4> <plan-id> install:<plan-id>\n       deplj-host-helper request verify-install <operation-id> <plan-id> verify:<operation-id>:<plan-id>"
     );
     std::process::exit(64);
 }
