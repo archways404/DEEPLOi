@@ -69,6 +69,13 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
         .fetch_one(pool)
         .await?;
     if existing > 0 {
+        let demo_owner: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE id='demo-owner'")
+                .fetch_one(pool)
+                .await?;
+        if demo_owner > 0 {
+            seed_homelab_demo_data(pool).await?;
+        }
         return Ok(());
     }
 
@@ -121,6 +128,71 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
         .bind(&recent).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO audit_events(actor_type,actor_id,action,target_type,target_id,outcome,detail_json,created_at) VALUES ('user','demo-owner','release.verify','release','demo-release-candidate','success','{}',?),('system',NULL,'cluster.probe','cluster','demo-cluster-edge','success','{\"nodes\":3}',?),('user','demo-owner','route.reconcile','route','demo-route-api','success','{}',?)")
         .bind(&earlier).bind(&recent).bind(&yesterday).execute(&mut *tx).await?;
+    tx.commit().await?;
+    seed_homelab_demo_data(pool).await?;
+    Ok(())
+}
+
+async fn seed_homelab_demo_data(pool: &SqlitePool) -> Result<()> {
+    let now = Utc::now();
+    let recent = now.to_rfc3339();
+    let deployed = (now - chrono::Duration::minutes(12)).to_rfc3339();
+    let discovered = (now - chrono::Duration::minutes(18)).to_rfc3339();
+    let strategy = json!({
+        "kind":"dockerfile",
+        "context":".",
+        "dockerfile":"Dockerfile",
+        "target":null,
+        "build_args":[],
+        "runtime_port":8080
+    })
+    .to_string();
+    let config_snapshot = json!({
+        "demo":true,
+        "repository":"archways404/homelab-demo-app",
+        "source_visibility":"private",
+        "credential_mode":"ephemeral_checkout_only"
+    })
+    .to_string();
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,private,created_at,updated_at) VALUES ('demo-repo-homelab','github','archways404','homelab-demo-app','https://github.com/archways404/homelab-demo-app.git','main',1,?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(&discovered).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at) VALUES ('demo-project-homelab','homelab-demo-app','Homelab Demo App','demo-repo-homelab','Private GitHub test application deployed through the credential-isolated Docker release path.',?,1,'active',?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(&strategy).bind(&discovered).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES ('demo-config-homelab-v1','demo-project-homelab',1,?,'demo-owner',?) ON CONFLICT(id) DO NOTHING")
+        .bind(&strategy).bind(&discovered).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,trigger_mode,auto_deploy,approval_required,preview_policy,health_path,readiness_timeout_seconds,retention_count,resource_limits_json,created_at,updated_at) VALUES ('demo-env-homelab-prod','demo-project-homelab','Production','production','main','push',0,1,'candidate','/health',90,5,'{\"cpus\":\"1.0\",\"memory\":\"512m\"}',?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(&discovered).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,started_at,finished_at,created_at,updated_at) VALUES ('demo-release-homelab','demo-project-homelab','demo-env-homelab-prod','5cb58b5edf961e0f53f8ef5f4e5256eeb836682e','main','archways404','manual','active',1,?,'[]',?,?,?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(&config_snapshot).bind(&discovered).bind(&deployed).bind(&discovered).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO release_images(id,release_id,service_name,image_tag,image_digest,created_at) VALUES ('demo-image-homelab','demo-release-homelab','web','deplj-homelab-demo-app:5cb58b5edf96','sha256:6b7b60fbf26d4e8589608a49dc8323cd8bb632d91cd302f9475616916749d2a3',?) ON CONFLICT(id) DO NOTHING")
+        .bind(&deployed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO release_events(release_id,from_status,to_status,message,metadata_json,created_at) SELECT 'demo-release-homelab',NULL,'queued','Private source accepted; checkout credential reserved for the clone process only','{\"simulated\":true}',? WHERE NOT EXISTS(SELECT 1 FROM release_events WHERE release_id='demo-release-homelab' AND to_status='queued')")
+        .bind(&discovered).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO release_events(release_id,from_status,to_status,message,metadata_json,created_at) SELECT 'demo-release-homelab','verifying','active','Health checks passed and traffic switched to the immutable release','{\"health_path\":\"/health\",\"status_code\":200}',? WHERE NOT EXISTS(SELECT 1 FROM release_events WHERE release_id='demo-release-homelab' AND to_status='active')")
+        .bind(&deployed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO deployments(id,release_id,environment_id,engine,runtime_name,status,active,candidate,observed_state_json,started_at,created_at,updated_at) VALUES ('demo-deployment-homelab','demo-release-homelab','demo-env-homelab-prod','docker','deplj-homelab-demo-app-production','active',1,0,'{\"replicas\":1,\"simulated\":true,\"image_pinned\":true}',?,?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(&deployed).bind(&deployed).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO deployment_services(id,deployment_id,name,container_id,internal_port,host_address,host_port,health_status) VALUES ('demo-service-homelab','demo-deployment-homelab','web','homelab-demo-app-5cb58b5edf96',8080,'192.168.1.10',22012,'healthy') ON CONFLICT(id) DO NOTHING")
+        .execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO health_checks(deployment_id,check_type,target,status,status_code,latency_ms,detail,checked_at) SELECT 'demo-deployment-homelab','http','http://192.168.1.10:22012/health','healthy',200,9,'Application readiness confirmed',? WHERE NOT EXISTS(SELECT 1 FROM health_checks WHERE deployment_id='demo-deployment-homelab' AND check_type='http')")
+        .bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO routes(id,environment_id,deployment_service_id,domain,path,tls_mode,dns_mode,protection_mode,allowed_groups_json,desired_state_json,observed_state_json,status,content_hash,created_at,updated_at) VALUES ('demo-route-homelab','demo-env-homelab-prod','demo-service-homelab','homelab.demo.internal','/','existing','manual','public','[]','{\"upstream\":\"192.168.1.10:22012\"}','{\"upstream\":\"192.168.1.10:22012\",\"reachable\":true}','active','demo-homelab-v1',?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(&deployed).bind(&recent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO port_leases(id,deployment_id,host,protocol,port,status,leased_at) VALUES ('demo-port-homelab','demo-deployment-homelab','192.168.1.10','tcp',22012,'leased',?) ON CONFLICT(id) DO NOTHING")
+        .bind(&deployed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO jobs(id,job_type,payload_json,status,idempotency_key,attempts,max_attempts,created_at,updated_at,finished_at) VALUES ('demo-job-homelab-release','release.run','{\"release_id\":\"demo-release-homelab\"}','succeeded','demo-homelab-release-job',1,5,?,?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(&discovered).bind(&deployed).bind(&deployed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO job_events(job_id,level,event_type,message,metadata_json,created_at) SELECT 'demo-job-homelab-release','info','source_checkout','Private repository cloned with an ephemeral authorization header','{\"credential_persisted\":false,\"simulated\":true}',? WHERE NOT EXISTS(SELECT 1 FROM job_events WHERE job_id='demo-job-homelab-release' AND event_type='source_checkout')")
+        .bind(&discovered).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO job_events(job_id,level,event_type,message,metadata_json,created_at) SELECT 'demo-job-homelab-release','info','traffic_promoted','Nginx route switched after readiness verification','{\"domain\":\"homelab.demo.internal\"}',? WHERE NOT EXISTS(SELECT 1 FROM job_events WHERE job_id='demo-job-homelab-release' AND event_type='traffic_promoted')")
+        .bind(&deployed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO webhook_deliveries(id,provider,delivery_id,event_type,repository_id,ref_name,sender,result,received_at) VALUES ('demo-webhook-homelab','github','demo-homelab-push','push','demo-repo-homelab','refs/heads/main','archways404','accepted',?) ON CONFLICT(id) DO NOTHING")
+        .bind(&discovered).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO audit_events(actor_type,actor_id,action,target_type,target_id,outcome,detail_json,created_at) SELECT 'system',NULL,'release.credentials.discarded','release','demo-release-homelab','success','{\"simulated\":true,\"persisted\":false}',? WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE action='release.credentials.discarded' AND target_id='demo-release-homelab')")
+        .bind(&deployed).execute(&mut *tx).await?;
+
     tx.commit().await?;
     Ok(())
 }
@@ -214,5 +286,62 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((release, runtime, route, cluster, job), (1, 1, 1, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn demo_seed_models_the_private_homelab_release_without_credentials() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("homelab-demo.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = SqlitePoolOptions::new().connect(&url).await.unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+
+        seed_demo_data(&pool).await.unwrap();
+        seed_demo_data(&pool).await.unwrap();
+
+        let project_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id='demo-project-homelab'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let source: (String, String, i64, Option<String>) = sqlx::query_as(
+            "SELECT owner,name,private,integration_id FROM repositories WHERE id='demo-repo-homelab'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let release: (String, String) = sqlx::query_as(
+            "SELECT commit_sha,status FROM releases WHERE id='demo-release-homelab'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let runtime: (String, i64, i64, String) = sqlx::query_as(
+            "SELECT d.engine,d.active,s.internal_port,s.health_status FROM deployments d JOIN deployment_services s ON s.deployment_id=d.id WHERE d.id='demo-deployment-homelab'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let stored_credentials: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM secrets WHERE scope_id IN ('demo-project-homelab','demo-repo-homelab')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(project_count, 1);
+        assert_eq!(
+            source,
+            ("archways404".into(), "homelab-demo-app".into(), 1, None)
+        );
+        assert_eq!(
+            release,
+            (
+                "5cb58b5edf961e0f53f8ef5f4e5256eeb836682e".into(),
+                "active".into()
+            )
+        );
+        assert_eq!(runtime, ("docker".into(), 1, 8080, "healthy".into()));
+        assert_eq!(stored_credentials, 0);
     }
 }

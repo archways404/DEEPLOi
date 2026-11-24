@@ -2586,12 +2586,13 @@ async fn docker_capacity(
                     "available":true,
                     "detail":"Simulated demo capacity",
                     "observed_at":Utc::now().to_rfc3339(),
-                    "summary":{"container_count":3,"cpu_percent":18.6,"memory_used_bytes":872415232,"network_rx_bytes":18874368,"network_tx_bytes":7340032,"block_read_bytes":42991616,"block_write_bytes":121634816,"pids":47},
-                    "storage":[{"type":"Images","total":"7","active":"3","size":"4.8GB","size_bytes":4800000000_u64,"reclaimable":"1.2GB (25%)"}],
+                    "summary":{"container_count":4,"cpu_percent":21.4,"memory_used_bytes":973078528,"network_rx_bytes":20874368,"network_tx_bytes":8340032,"block_read_bytes":48991616,"block_write_bytes":135634816,"pids":58},
+                    "storage":[{"type":"Images","total":"8","active":"4","size":"5.1GB","size_bytes":5100000000_u64,"reclaimable":"1.2GB (24%)"}],
                     "items":[
                         {"name":"launchpad-web","cpu_percent":8.2,"memory":"286MiB / 1GiB","memory_used_bytes":299892736_u64,"memory_limit_bytes":1073741824_u64,"memory_percent":27.9,"network_io":"12MB / 4MB","network_rx_bytes":12000000_u64,"network_tx_bytes":4000000_u64,"block_io":"18MB / 52MB","block_read_bytes":18000000_u64,"block_write_bytes":52000000_u64,"pids":18},
                         {"name":"orbit-api","cpu_percent":6.9,"memory":"418MiB / 1GiB","memory_used_bytes":438304768_u64,"memory_limit_bytes":1073741824_u64,"memory_percent":40.8,"network_io":"5MB / 2MB","network_rx_bytes":5000000_u64,"network_tx_bytes":2000000_u64,"block_io":"21MB / 58MB","block_read_bytes":21000000_u64,"block_write_bytes":58000000_u64,"pids":21},
-                        {"name":"orbit-worker","cpu_percent":3.5,"memory":"128MiB / 512MiB","memory_used_bytes":134217728_u64,"memory_limit_bytes":536870912_u64,"memory_percent":25.0,"network_io":"1MB / 1MB","network_rx_bytes":1000000_u64,"network_tx_bytes":1000000_u64,"block_io":"3MB / 12MB","block_read_bytes":3000000_u64,"block_write_bytes":12000000_u64,"pids":8}
+                        {"name":"orbit-worker","cpu_percent":3.5,"memory":"128MiB / 512MiB","memory_used_bytes":134217728_u64,"memory_limit_bytes":536870912_u64,"memory_percent":25.0,"network_io":"1MB / 1MB","network_rx_bytes":1000000_u64,"network_tx_bytes":1000000_u64,"block_io":"3MB / 12MB","block_read_bytes":3000000_u64,"block_write_bytes":12000000_u64,"pids":8},
+                        {"name":"deplj-homelab-demo-app-production","cpu_percent":2.8,"memory":"96MiB / 512MiB","memory_used_bytes":100663296_u64,"memory_limit_bytes":536870912_u64,"memory_percent":18.8,"network_io":"2MB / 1MB","network_rx_bytes":2000000_u64,"network_tx_bytes":1000000_u64,"block_io":"6MB / 14MB","block_read_bytes":6000000_u64,"block_write_bytes":14000000_u64,"pids":11}
                     ]
                 }
             }],
@@ -2781,7 +2782,27 @@ fn demo_console_lines(runtime_name: &str, engine: &str) -> Vec<String> {
             .format("%Y-%m-%dT%H:%M:%S%.3fZ")
             .to_string()
     };
-    if engine == "kubernetes" {
+    if runtime_name.contains("homelab-demo-app") {
+        vec![
+            format!(
+                "{} INFO  release=5cb58b5edf96 source=archways404/homelab-demo-app credential_persisted=false",
+                timestamp(18)
+            ),
+            format!(
+                "{} INFO  server listening address=0.0.0.0:8080",
+                timestamp(14)
+            ),
+            format!(
+                "{} INFO  GET /health status=200 duration_ms=9",
+                timestamp(10)
+            ),
+            format!("{} INFO  GET / status=200 duration_ms=16", timestamp(6)),
+            format!(
+                "{} INFO  GET /api/status status=200 duration_ms=11",
+                timestamp(1)
+            ),
+        ]
+    } else if engine == "kubernetes" {
         vec![
             format!(
                 "{} INFO  pod/{runtime_name} container=api ready=true",
@@ -2851,7 +2872,7 @@ async fn list_projects(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.default_branch,(SELECT COUNT(*) FROM environments e WHERE e.project_id=p.id) environment_count,(SELECT status FROM releases x WHERE x.project_id=p.id ORDER BY x.created_at DESC LIMIT 1) last_release_status FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id ORDER BY p.updated_at DESC")
+    let rows = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.default_branch,r.private,(SELECT COUNT(*) FROM environments e WHERE e.project_id=p.id) environment_count,(SELECT status FROM releases x WHERE x.project_id=p.id ORDER BY x.created_at DESC LIMIT 1) last_release_status FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id ORDER BY p.updated_at DESC")
         .fetch_all(&state.db).await?;
     let items = rows.into_iter().map(project_json).collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))

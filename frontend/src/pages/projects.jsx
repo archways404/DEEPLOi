@@ -80,6 +80,12 @@ export function ProjectsPage() {
                     {project.name}
                   </h2>
                   <Status value={project.status} />
+                  {project.repository.private && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2 py-1 text-[0.6875rem] font-semibold text-muted">
+                      <ShieldCheck className="size-3" aria-hidden="true" />
+                      Private source
+                    </span>
+                  )}
                 </div>
                 <p className="mt-2 truncate text-sm text-muted">
                   {project.repository.provider === "oci"

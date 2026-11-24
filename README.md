@@ -90,7 +90,7 @@ The demo runs without owner setup and does not require the Docker socket:
 docker compose -f compose.demo.yaml up --build
 ```
 
-Open `http://localhost:8081`. The workspace contains two projects, three environments, active Docker and Kubernetes deployments, managed routes, integrations, release history, audit events, and a simulated three-node k3s cluster. The overview controls change sample state only. Ordinary deploy, route, secret, integration, and configuration mutations are blocked. Do not enable `DEPLJ_DEMO_MODE` on a production installation.
+Open `http://localhost:8081`. The workspace contains three projects, including the private `archways404/homelab-demo-app` test repository modeled without stored credentials, four environments, active Docker and Kubernetes deployments, managed routes, integrations, release history, audit events, and a simulated three-node k3s cluster. The overview controls change sample state only. Ordinary deploy, route, secret, integration, and configuration mutations are blocked. Do not enable `DEPLJ_DEMO_MODE` on a production installation.
 
 ## Kubernetes technical preview
 
