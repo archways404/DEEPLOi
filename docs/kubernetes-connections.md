@@ -2,6 +2,8 @@
 
 DEPLj treats every cluster connected through the current UI and API as an **external** ownership boundary. `kubernetes` is the workload engine; `distribution` records the observed or operator-selected distribution such as `k3s`, `rke2`, `microk8s`, `eks`, or `generic`. This avoids turning each distribution into a different deployment model and leaves a distinct lifecycle contract for a future DEPLj-managed cluster installer.
 
+The initial connection form records an operator-selected hint. **Test connection** then reads the Kubernetes server version and, when authorized, bounded node metadata. Strong k3s, RKE2, k0s, MicroK8s, Talos, EKS, AKS, and GKE signals replace the hint. If no strong signal exists, DEPLj preserves a non-generic operator selection as unverified or reports `generic` with unknown confidence. The connection capability record exposes the classification source and whether node inventory was authorized; it does not persist arbitrary node labels or operating-system metadata.
+
 ## Accepted kubeconfigs
 
 A connection must select a named context and an HTTPS API server. When the form leaves the context blank, DEPLj uses `current-context`. The selected user must contain exactly one embedded authentication method:

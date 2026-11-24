@@ -1953,13 +1953,13 @@ async fn test_cluster(
             json!({"reachable":true,"version":"v1.32.3+k3s1","nodes":3,"detail":"Simulated k3s control plane is healthy"}),
         ));
     }
-    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM clusters WHERE id=?")
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?;
-    if exists.is_none() {
-        return Err(ApiError::not_found("Cluster not found"));
-    }
+    let cluster =
+        sqlx::query("SELECT distribution,connection_capabilities_json FROM clusters WHERE id=?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
+    let cluster = cluster.ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    let configured_distribution = cluster.get::<String, _>("distribution");
     let output = kubernetes::run_kubectl(
         &state,
         &id,
@@ -1988,8 +1988,57 @@ async fn test_cluster(
         Ok(output) => (false, None, output.stderr.trim().to_owned()),
         Err(error) => (false, None, format!("kubectl could not run: {error}")),
     };
-    sqlx::query("UPDATE clusters SET status=?,kubernetes_version=COALESCE(?,kubernetes_version),last_checked_at=?,last_error=?,updated_at=? WHERE id=?")
-        .bind(if reachable{"connected"}else{"error"}).bind(&version).bind(&now).bind((!reachable).then_some(detail.as_str())).bind(&now).bind(&id).execute(&state.db).await?;
+    let node_output = if reachable {
+        kubernetes::run_kubectl(
+            &state,
+            &id,
+            &[
+                "get".into(),
+                "nodes".into(),
+                "--output=json".into(),
+                "--request-timeout=10s".into(),
+            ],
+            Duration::from_secs(15),
+        )
+        .await
+        .ok()
+        .filter(|output| output.success)
+    } else {
+        None
+    };
+    let node_document = node_output
+        .as_ref()
+        .and_then(|output| serde_json::from_str::<Value>(&output.stdout).ok());
+    let node_count = node_document
+        .as_ref()
+        .and_then(|document| document.get("items"))
+        .and_then(Value::as_array)
+        .map(|items| items.len() as i64);
+    let detection = detect_kubernetes_distribution(
+        version.as_deref(),
+        node_document.as_ref(),
+        &configured_distribution,
+    );
+    let mut capabilities =
+        serde_json::from_str::<Value>(&cluster.get::<String, _>("connection_capabilities_json"))
+            .unwrap_or_else(|_| json!({}));
+    if let Some(capabilities) = capabilities.as_object_mut() {
+        capabilities.insert("version_api".into(), json!(reachable));
+        capabilities.insert("node_inventory".into(), json!(node_document.is_some()));
+        capabilities.insert("distribution_detection".into(), detection.clone());
+    }
+    sqlx::query("UPDATE clusters SET status=?,distribution=CASE WHEN ? THEN ? ELSE distribution END,connection_capabilities_json=?,kubernetes_version=COALESCE(?,kubernetes_version),node_count=COALESCE(?,node_count),last_checked_at=?,last_error=?,updated_at=? WHERE id=?")
+        .bind(if reachable{"connected"}else{"error"})
+        .bind(reachable)
+        .bind(detection["distribution"].as_str().unwrap_or(configured_distribution.as_str()))
+        .bind(capabilities.to_string())
+        .bind(&version)
+        .bind(node_count)
+        .bind(&now)
+        .bind((!reachable).then_some(detail.as_str()))
+        .bind(&now)
+        .bind(&id)
+        .execute(&state.db).await?;
     audit(
         &state.db,
         "user",
@@ -1998,12 +2047,88 @@ async fn test_cluster(
         "cluster",
         Some(&id),
         if reachable { "success" } else { "failed" },
-        json!({"detail":detail}),
+        json!({"detail":detail,"distribution":detection,"nodes":node_count}),
     )
     .await?;
     Ok(axum::Json(
-        json!({"reachable":reachable,"version":version,"detail":detail}),
+        json!({"reachable":reachable,"version":version,"nodes":node_count,"distribution":detection["distribution"],"distribution_source":detection["source"],"detail":detail}),
     ))
+}
+
+fn detect_kubernetes_distribution(
+    version: Option<&str>,
+    nodes: Option<&Value>,
+    configured: &str,
+) -> Value {
+    let version = version.unwrap_or_default().to_ascii_lowercase();
+    let node_items = nodes
+        .and_then(|document| document.get("items"))
+        .and_then(Value::as_array);
+    let node_metadata = node_items
+        .into_iter()
+        .flatten()
+        .flat_map(|node| {
+            let labels = node
+                .pointer("/metadata/labels")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .flat_map(|(key, value)| [key.as_str(), value.as_str().unwrap_or_default()]);
+            let info = [
+                node.pointer("/status/nodeInfo/osImage")
+                    .and_then(Value::as_str),
+                node.pointer("/status/nodeInfo/kubeletVersion")
+                    .and_then(Value::as_str),
+                node.pointer("/status/nodeInfo/containerRuntimeVersion")
+                    .and_then(Value::as_str),
+            ]
+            .into_iter()
+            .flatten();
+            labels.chain(info)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let combined = format!("{version} {node_metadata}");
+    let detected = [
+        ("k3s", ["k3s", "k3s.io"]),
+        ("rke2", ["rke2", "rke2.io"]),
+        ("k0s", ["k0s", "k0sproject.io"]),
+        ("microk8s", ["microk8s", "microk8s.io"]),
+        ("talos", ["talos", "talos.dev"]),
+        ("eks", ["eks", "eks.amazonaws.com"]),
+        ("aks", ["aks", "kubernetes.azure.com"]),
+        ("gke", ["gke", "cloud.google.com/gke"]),
+    ]
+    .into_iter()
+    .find(|(_, signals)| signals.iter().any(|signal| combined.contains(signal)));
+    if let Some((distribution, signals)) = detected {
+        let signal = signals
+            .iter()
+            .find(|signal| combined.contains(*signal))
+            .copied()
+            .unwrap_or(distribution);
+        return json!({
+            "distribution":distribution,
+            "source":if version.contains(signal){"server_version"}else{"node_metadata"},
+            "confidence":"strong",
+            "signal":signal
+        });
+    }
+    if configured != "generic" {
+        return json!({
+            "distribution":configured,
+            "source":"operator_selected",
+            "confidence":"unverified",
+            "signal":null
+        });
+    }
+    json!({
+        "distribution":"generic",
+        "source":"not_detected",
+        "confidence":"unknown",
+        "signal":null
+    })
 }
 
 #[derive(Deserialize)]
@@ -6946,6 +7071,28 @@ mod tests {
         );
         assert_eq!(unknown.pointer("/compatible"), Some(&json!(false)));
         assert_eq!(unknown["steps"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn cluster_distribution_detection_prefers_observed_signals_without_guessing() {
+        let k3s = detect_kubernetes_distribution(Some("v1.32.3+k3s1"), None, "generic");
+        assert_eq!(k3s["distribution"], "k3s");
+        assert_eq!(k3s["source"], "server_version");
+        assert_eq!(k3s["confidence"], "strong");
+
+        let eks_nodes = json!({"items":[{"metadata":{"labels":{"eks.amazonaws.com/nodegroup":"workers"}},"status":{"nodeInfo":{"osImage":"Bottlerocket"}}}]});
+        let eks = detect_kubernetes_distribution(Some("v1.31.4"), Some(&eks_nodes), "generic");
+        assert_eq!(eks["distribution"], "eks");
+        assert_eq!(eks["source"], "node_metadata");
+
+        let operator_selected = detect_kubernetes_distribution(Some("v1.31.4"), None, "kubeadm");
+        assert_eq!(operator_selected["distribution"], "kubeadm");
+        assert_eq!(operator_selected["confidence"], "unverified");
+
+        let unknown = detect_kubernetes_distribution(Some("v1.31.4"), None, "generic");
+        assert_eq!(unknown["distribution"], "generic");
+        assert_eq!(unknown["source"], "not_detected");
+        assert_eq!(unknown["confidence"], "unknown");
     }
 
     #[tokio::test]

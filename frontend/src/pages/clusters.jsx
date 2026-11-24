@@ -5,7 +5,7 @@ import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Databas
 import { api, queries } from '../lib/api'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { LiveTerminal } from '../components/live-terminal'
-import { cn, formatTime } from '../lib/utils'
+import { cn, formatTime, titleCase } from '../lib/utils'
 
 export function ClustersPage() {
   const [searchParams] = useSearchParams()
@@ -94,11 +94,12 @@ function ManagedApplicationRow({ item }) {
 
 function ClusterCommandBar({ clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing, onDisconnect }) {
   const namespaceOptions = [{ value: 'all', label: 'All namespaces', detail: 'Everything in this cluster' }, ...(overview?.namespaces || []).map((item) => ({ value: item.name, label: item.name, detail: `${item.workloads} workloads · ${item.pods} pods` }))]
+  const distributionDetection = cluster?.connection_capabilities?.distribution_detection
   return <Card tone="raised" className="grid gap-4 p-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(15rem,0.65fr)_minmax(0,1fr)_auto] xl:items-end">
     <SelectField label="Cluster" value={selectedId} onChange={onSelect} options={clusters.map((item) => ({ value: item.id, label: item.name, detail: `${item.ownership_class || 'external'} · ${item.distribution || item.provider} · ${item.kubernetes_version || 'version unknown'}` }))} />
     <SelectField label="Namespace" value={namespace} onChange={onNamespace} options={namespaceOptions} />
     <div className="min-w-0 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2"><Status value={cluster?.status || 'not_tested'} /><span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-info">External · {cluster?.distribution || 'generic'}</span><span className="font-mono text-xs font-semibold">{cluster?.kubernetes_version || 'Not probed'}</span><span className="text-xs text-muted">{cluster?.node_count ?? overview?.summary.nodes.total ?? 0} nodes</span></div>
+      <div className="flex flex-wrap items-center gap-2"><Status value={cluster?.status || 'not_tested'} /><span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-info">{titleCase(cluster?.ownership_class || 'external')} · {cluster?.distribution || 'generic'}</span><span className="font-mono text-xs font-semibold">{cluster?.kubernetes_version || 'Not probed'}</span><span className="text-xs text-muted">{cluster?.node_count ?? overview?.summary.nodes.total ?? 0} nodes</span>{distributionDetection?.source && <span className="rounded-full border bg-surface px-2 py-1 font-mono text-[0.625rem] text-muted">{distributionDetection.confidence === 'strong' ? 'Observed' : titleCase(distributionDetection.confidence)} · {titleCase(distributionDetection.source)}</span>}</div>
       <p className="mt-1 truncate text-xs text-muted">{cluster?.server_url || 'API endpoint stored in kubeconfig'} · checked {cluster?.last_checked_at ? formatTime(cluster.last_checked_at) : 'never'}</p>
     </div>
     <div className="flex flex-wrap gap-2"><Button variant="secondary" size="sm" loading={testing} onClick={onTest}>Test</Button><Button variant="secondary" size="sm" loading={refreshing} onClick={onRefresh}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button><Button variant="ghost" size="sm" onClick={onDisconnect}><Unplug className="size-3.5" aria-hidden="true" />Disconnect</Button></div>

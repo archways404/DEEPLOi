@@ -515,7 +515,7 @@ test('an operator can follow traffic, routing, and combined runtime output', asy
 
 test('Kubernetes presents cluster health without requiring resource expertise', async ({ page }) => {
   await mockDashboard(page)
-  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'kubernetes', ownership_class: 'external', distribution: 'k3s', auth_mode: 'client_certificate', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'kubernetes', ownership_class: 'external', distribution: 'k3s', auth_mode: 'client_certificate', connection_capabilities: { distribution_detection: { distribution: 'k3s', source: 'server_version', confidence: 'strong', signal: 'k3s' } }, status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: {
     observed_at: new Date().toISOString(),
     summary: { nodes: { total: 3, ready: 3 }, pods: { total: 20, ready: 19, warning: 1 }, deployments: { total: 7, ready: 6 }, statefulsets: 2, daemonsets: 2, services: 7, jobs: 4, horizontalpodautoscalers: 1 },
@@ -572,6 +572,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await page.goto('/clusters')
   await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
   await expect(page.getByText('External · k3s', { exact: true })).toBeVisible()
+  await expect(page.getByText('Observed · Server Version', { exact: true })).toBeVisible()
   await expect(page.getByText('19 of 20 pods are ready')).toBeVisible()
   await expect(page.getByText('Worker is below target')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Automatic scaling' })).toBeVisible()
