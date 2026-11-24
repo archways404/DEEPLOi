@@ -5,6 +5,10 @@ use thiserror::Error;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SourceStrategy {
+    Image {
+        image: String,
+        runtime_port: u16,
+    },
     Dockerfile {
         context: String,
         dockerfile: String,
@@ -60,6 +64,13 @@ pub enum ValidationError {
 impl SourceStrategy {
     pub fn validate(&self) -> Result<(), ValidationError> {
         match self {
+            Self::Image {
+                image,
+                runtime_port,
+            } => {
+                validate_pinned_image(image)?;
+                valid_port(*runtime_port)
+            }
             Self::Dockerfile {
                 context,
                 dockerfile,
@@ -156,6 +167,30 @@ impl SourceStrategy {
             start = start_command,
         ))
     }
+}
+
+pub fn validate_pinned_image(image: &str) -> Result<(), ValidationError> {
+    let image = image.trim();
+    let Some((name, digest)) = image.rsplit_once("@sha256:") else {
+        return Err(ValidationError::InvalidImage);
+    };
+    let name_pattern = Regex::new(
+        r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*(?::[0-9]+)?/)*[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$",
+    )
+    .expect("pinned-image-name regex");
+    if !name_pattern.is_match(name)
+        || digest.len() != 64
+        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(ValidationError::InvalidImage);
+    }
+    Ok(())
+}
+
+pub fn image_digest(image: &str) -> Option<&str> {
+    validate_pinned_image(image)
+        .ok()
+        .and_then(|_| image.rsplit_once("@sha256:").map(|(_, digest)| digest))
 }
 
 fn safe_relative(value: &str, name: &'static str) -> Result<(), ValidationError> {
@@ -332,5 +367,37 @@ mod tests {
             strategy.validate(),
             Err(ValidationError::InvalidServiceName)
         ));
+    }
+
+    #[test]
+    fn image_strategy_requires_an_immutable_sha256_digest() {
+        let digest = "a".repeat(64);
+        let strategy = SourceStrategy::Image {
+            image: format!("ghcr.io/acme/api@sha256:{digest}"),
+            runtime_port: 8080,
+        };
+        strategy.validate().unwrap();
+        assert_eq!(
+            image_digest(match &strategy {
+                SourceStrategy::Image { image, .. } => image,
+                _ => unreachable!(),
+            }),
+            Some(digest.as_str())
+        );
+
+        let mutable = SourceStrategy::Image {
+            image: "ghcr.io/acme/api:latest".into(),
+            runtime_port: 8080,
+        };
+        assert!(matches!(
+            mutable.validate(),
+            Err(ValidationError::InvalidImage)
+        ));
+
+        let private_registry = SourceStrategy::Image {
+            image: format!("localhost:5001/acme/api:0.5.0@sha256:{digest}"),
+            runtime_port: 8080,
+        };
+        private_registry.validate().unwrap();
     }
 }

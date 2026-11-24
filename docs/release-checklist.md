@@ -1,4 +1,4 @@
-# 0.4.0 release checklist
+# 0.5.0 release checklist
 
 This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
 
@@ -24,6 +24,8 @@ This checklist is the release gate. A tag is a production release only when ever
 - [ ] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, and emits redacted events.
 - [ ] Private GitHub project performs the same lifecycle without credentials appearing in process arguments, Git config, events, or container logs.
 - [ ] Compose project rejects every forbidden authority expansion and accepts a digest-pinned, policy-compliant multi-service application.
+- [x] Digest-pinned OCI image pulls from a disposable registry, enters the normal release lifecycle, stages under the hardened runtime policy, passes HTTP readiness, promotes, and serves traffic on the managed port range.
+- [x] Registry host ports and optional image tags are accepted only when paired with a full SHA-256 digest.
 - [ ] Failed readiness removes partial candidate resources and releases its ports.
 - [ ] Restart during a leased job resumes safely without creating a second runtime or active deployment.
 - [ ] Canceling queued and running work reaches a terminal state and performs candidate cleanup.
@@ -40,6 +42,7 @@ This checklist is the release gate. A tag is a production release only when ever
 ## Operations and recovery
 
 - [ ] TLS, firewall, managed port range, and Docker socket access match the documented trust boundary.
+- [x] Containerized-control-plane acceptance separates the Docker bind address from the advertised probe address without widening the managed port range.
 - [ ] Backup includes a consistent SQLite copy, the exact master key, and stack configuration; a clean restore can decrypt a test secret.
 - [ ] `/health/live`, `/health/ready`, Settings diagnostics, job recovery, and log redaction are verified after restart.
 - [ ] Image is pulled by immutable version tag or digest; `latest` is not used.

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { Activity, ArrowRight, Box, Boxes, CloudCog, Container, FileCode2, GitBranch, Layers3, Network, Plus, Radio, Route, Search, Server, Workflow } from 'lucide-react'
+import { Activity, ArrowRight, Box, Boxes, CloudCog, Container, FileCode2, GitBranch, Layers3, Network, Package, Plus, Radio, Route, Search, Server, Workflow } from 'lucide-react'
 import { Link } from 'react-router'
 import { queries } from '../lib/api'
 import { buildApplicationInventory, filterApplications, summarizeApplications } from '../lib/applications-model'
@@ -102,6 +102,7 @@ export function ApplicationsPage() {
 
 function DeployApplicationDialog({ open, onClose }) {
   const paths = [
+    { title: 'Container image', detail: 'Pull and verify an immutable OCI image without rebuilding it.', icon: Package, href: '/projects/import?strategy=image', runtime: 'Docker' },
     { title: 'Git repository', detail: 'Build a Dockerfile or generate an auditable container from source.', icon: GitBranch, href: '/projects/import?strategy=dockerfile', runtime: 'Docker' },
     { title: 'Docker Compose', detail: 'Parse a multi-service Compose model and choose which services receive traffic.', icon: Boxes, href: '/projects/import?strategy=compose', runtime: 'Docker' },
     { title: 'DEPLj manifest', detail: 'Plan stateless and stateful workloads, review generated Kubernetes YAML, then apply.', icon: FileCode2, href: '/clusters?plan=true', runtime: 'Kubernetes' },

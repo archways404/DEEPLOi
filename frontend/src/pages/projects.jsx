@@ -14,6 +14,7 @@ import {
   GitBranch,
   GitCommit,
   KeyRound,
+  Package,
   Plus,
   Rocket,
   RotateCcw,
@@ -53,8 +54,8 @@ export function ProjectsPage() {
             Projects
           </h1>
           <p className="mt-2 text-sm text-muted">
-            One repository, one selected source strategy, multiple environment
-            tracks.
+            Git repositories and immutable OCI images, each with explicit
+            release tracks.
           </p>
         </div>
         {!demoMode && <Link
@@ -81,7 +82,9 @@ export function ProjectsPage() {
                   <Status value={project.status} />
                 </div>
                 <p className="mt-2 truncate text-sm text-muted">
-                  {project.repository.owner}/{project.repository.name}
+                  {project.repository.provider === "oci"
+                    ? project.source_strategy?.image
+                    : `${project.repository.owner}/${project.repository.name}`}
                 </p>
                 <p className="mt-3 text-xs text-subtle">
                   {project.environment_count || 0} environments · Last release{" "}
@@ -98,7 +101,7 @@ export function ProjectsPage() {
         <EmptyState
           icon={Box}
           title="No projects imported"
-          description="Connect a GitHub repository and select exactly one auditable build strategy."
+          description="Connect a GitHub repository or deploy a digest-pinned OCI image."
           action={
             <Link
               to="/projects/import"
@@ -114,6 +117,12 @@ export function ProjectsPage() {
 }
 
 const strategyOptions = [
+  {
+    value: "image",
+    label: "Container image",
+    detail: "Pull a digest-pinned OCI image without rebuilding it.",
+    icon: Package,
+  },
   {
     value: "dockerfile",
     label: "Dockerfile",
@@ -146,7 +155,8 @@ export function ImportProjectPage() {
     repository: "",
     clone_url: "",
     default_branch: "main",
-    strategy: ["dockerfile", "compose", "command"].includes(requestedStrategy) ? requestedStrategy : "dockerfile",
+    strategy: ["image", "dockerfile", "compose", "command"].includes(requestedStrategy) ? requestedStrategy : "dockerfile",
+    image: "",
     dockerfile: "Dockerfile",
     context: ".",
     runtime_port: "3000",
@@ -177,6 +187,11 @@ export function ImportProjectPage() {
     mutationFn: async () => {
       const port = Number(form.runtime_port);
       const strategies = {
+        image: {
+          kind: "image",
+          image: form.image.trim(),
+          runtime_port: port,
+        },
         dockerfile: {
           kind: "dockerfile",
           context: form.context,
@@ -203,16 +218,18 @@ export function ImportProjectPage() {
           runtime_port: port,
         },
       };
+      const imageSource = form.strategy === "image";
       const project = await api("/projects", {
         method: "POST",
         body: {
           name: form.name,
           slug: form.slug,
           repository: {
-            owner: form.owner,
-            name: form.repository,
-            clone_url: form.clone_url,
-            default_branch: form.default_branch,
+            provider: imageSource ? "oci" : "github",
+            owner: imageSource ? "registry" : form.owner,
+            name: imageSource ? form.image.split("@sha256:")[0] : form.repository,
+            clone_url: imageSource ? `oci://${form.image.trim()}` : form.clone_url,
+            default_branch: imageSource ? "digest" : form.default_branch,
             private: false,
           },
           source_strategy: strategies[form.strategy],
@@ -223,9 +240,9 @@ export function ImportProjectPage() {
         body: {
           name: form.environment_name,
           slug: form.environment_slug,
-          branch_pattern: form.branch_pattern,
-          trigger_mode: "push",
-          auto_deploy: form.environment_slug !== "production",
+          branch_pattern: imageSource ? "image" : form.branch_pattern,
+          trigger_mode: imageSource ? "manual" : "push",
+          auto_deploy: !imageSource && form.environment_slug !== "production",
           approval_required: form.environment_slug === "production",
           preview_policy: "candidate",
           health_path: "/health",
@@ -242,11 +259,17 @@ export function ImportProjectPage() {
     setError(null);
     if (
       step === 1 &&
-      (!form.name || !form.owner || !form.repository || !form.clone_url)
+      (!form.name || !form.slug || (form.strategy === "image"
+        ? !/^.+@sha256:[a-fA-F0-9]{64}$/.test(form.image.trim())
+        : !form.owner || !form.repository || !form.clone_url))
     )
-      return setError("Project name and repository details are required.");
+      return setError(form.strategy === "image"
+        ? "Enter a project name and an OCI image pinned by a full sha256 digest."
+        : "Project name and repository details are required.");
     if (step === 2 && (!form.runtime_port || Number(form.runtime_port) < 1))
       return setError("Choose a valid container port.");
+    if (step === 2 && form.strategy === "image" && !/^.+@sha256:[a-fA-F0-9]{64}$/.test(form.image.trim()))
+      return setError("Pin the OCI image with its full sha256 digest before continuing.");
     setStep((current) => current + 1);
   }
   return (
@@ -265,7 +288,7 @@ export function ImportProjectPage() {
             New project
           </h1>
           <ol className="mt-7 grid gap-2">
-            {["Repository", "Source strategy", "Environment", "Review"].map(
+            {["Source", "Runtime strategy", "Environment", "Review"].map(
               (label, index) => (
                 <li
                   key={label}
@@ -294,7 +317,7 @@ export function ImportProjectPage() {
             <h2 className="mt-2 text-2xl font-semibold">
               {
                 [
-                  "Connect a repository",
+                  form.strategy === "image" ? "Select an immutable image" : "Connect a repository",
                   "Choose one strategy",
                   "Map the first environment",
                   "Confirm the release model",
@@ -322,32 +345,21 @@ export function ImportProjectPage() {
                 required
                 pattern="[a-z0-9-]+"
               />
-              <Input
-                label="GitHub owner"
-                value={form.owner}
-                onChange={(e) => update("owner", e.target.value)}
-                required
-              />
-              <Input
-                label="Repository"
-                value={form.repository}
-                onChange={(e) => update("repository", e.target.value)}
-                required
-              />
-              <Input
-                className="sm:col-span-2"
-                label="HTTPS clone URL"
-                type="url"
-                value={form.clone_url}
-                onChange={(e) => update("clone_url", e.target.value)}
-                required
-              />
-              <Input
-                label="Default branch"
-                value={form.default_branch}
-                onChange={(e) => update("default_branch", e.target.value)}
-                required
-              />
+              {form.strategy === "image" ? (
+                <Input
+                  className="sm:col-span-2"
+                  label="OCI image with sha256 digest"
+                  value={form.image}
+                  onChange={(e) => update("image", e.target.value)}
+                  placeholder="ghcr.io/acme/api@sha256:…"
+                  required
+                />
+              ) : <>
+                <Input label="GitHub owner" value={form.owner} onChange={(e) => update("owner", e.target.value)} required />
+                <Input label="Repository" value={form.repository} onChange={(e) => update("repository", e.target.value)} required />
+                <Input className="sm:col-span-2" label="HTTPS clone URL" type="url" value={form.clone_url} onChange={(e) => update("clone_url", e.target.value)} required />
+                <Input label="Default branch" value={form.default_branch} onChange={(e) => update("default_branch", e.target.value)} required />
+              </>}
             </div>
           )}
           {step === 2 && (
@@ -376,6 +388,16 @@ export function ImportProjectPage() {
                 ))}
               </div>
               <div className="mt-6 grid gap-5 sm:grid-cols-2">
+                {form.strategy === "image" && (
+                  <Input
+                    className="sm:col-span-2"
+                    label="OCI image with sha256 digest"
+                    value={form.image}
+                    onChange={(e) => update("image", e.target.value)}
+                    placeholder="ghcr.io/acme/api@sha256:…"
+                    required
+                  />
+                )}
                 {form.strategy === "dockerfile" && (
                   <>
                     <Input
@@ -464,17 +486,13 @@ export function ImportProjectPage() {
                 value={form.environment_slug}
                 onChange={(e) => update("environment_slug", e.target.value)}
               />
-              <Input
-                label="Branch"
-                value={form.branch_pattern}
-                onChange={(e) => update("branch_pattern", e.target.value)}
-              />
+              {form.strategy !== "image" && <Input label="Branch" value={form.branch_pattern} onChange={(e) => update("branch_pattern", e.target.value)} />}
               <div className="rounded-[var(--radius-md)] border bg-surface-muted p-4 text-sm">
                 <p className="font-semibold">Promotion policy</p>
                 <p className="mt-2 leading-6 text-muted">
-                  Production creates a verified candidate and waits for
-                  approval. Other environment names switch automatically after
-                  health checks.
+                  {form.strategy === "image"
+                    ? "Each image digest creates a verified candidate and waits for approval before traffic switches."
+                    : "Production creates a verified candidate and waits for approval. Other environment names switch automatically after health checks."}
                 </p>
               </div>
             </div>
@@ -483,9 +501,9 @@ export function ImportProjectPage() {
             <div className="space-y-5">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Review
-                  label="Repository"
-                  value={`${form.owner}/${form.repository}`}
-                  icon={GitBranch}
+                  label={form.strategy === "image" ? "OCI source" : "Repository"}
+                  value={form.strategy === "image" ? form.image : `${form.owner}/${form.repository}`}
+                  icon={form.strategy === "image" ? Package : GitBranch}
                 />
                 <Review
                   label="Source strategy"
@@ -511,8 +529,7 @@ export function ImportProjectPage() {
                       External integrations remain capability-gated
                     </p>
                     <p className="mt-1 leading-6">
-                      After import, configure GitHub credentials, Nginx UI, and
-                      optional VoidAuth. DEPLj will not report routing or
+                      After import, configure any required registry login, Nginx UI, and optional VoidAuth. DEPLj will not report routing or
                       protection as complete until those systems verify it.
                     </p>
                   </div>
@@ -978,6 +995,9 @@ export function EnvironmentsPage() {
 
 export function ReleasesPage() {
   const { project } = useOutletContext();
+  const imageDigest = project.source_strategy?.kind === "image"
+    ? project.source_strategy.image.split("@sha256:")[1] || ""
+    : "";
   const client = useQueryClient();
   const envs = useQuery({
     queryKey: ["environments", project.id],
@@ -1008,12 +1028,14 @@ export function ReleasesPage() {
         <div>
           <h2 className="text-xl font-semibold">Immutable releases</h2>
           <p className="mt-1 text-sm text-muted">
-            Every build pins a full commit and source configuration version.
+            {imageDigest
+              ? "Every release pins the source image digest and configuration version."
+              : "Every build pins a full commit and source configuration version."}
           </p>
         </div>
         <Button
           onClick={() => {
-            setForm({ ...form, environment_id: envs.data.items[0]?.id || "" });
+            setForm({ environment_id: envs.data.items[0]?.id || "", commit_sha: imageDigest });
             setOpen(true);
           }}
         >
@@ -1065,7 +1087,9 @@ export function ReleasesPage() {
         <EmptyState
           icon={GitCommit}
           title="No releases"
-          description="Queue a full commit SHA or configure GitHub webhooks to create releases on branch events."
+          description={imageDigest
+            ? "Queue the pinned image digest to start the health-gated deployment."
+            : "Queue a full commit SHA or configure GitHub webhooks to create releases on branch events."}
         />
       )}
       <Dialog
@@ -1106,7 +1130,7 @@ export function ReleasesPage() {
             </div>
           </div>
           <Input
-            label="Full commit SHA"
+            label={imageDigest ? "Image sha256 digest" : "Full commit SHA"}
             className="font-mono"
             value={form.commit_sha}
             onChange={(e) => setForm({ ...form, commit_sha: e.target.value })}

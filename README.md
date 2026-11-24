@@ -1,17 +1,17 @@
 # DEPLj
 
-DEPLj is a self-hosted deployment control plane for Docker and emerging Kubernetes environments. It turns a GitHub repository into immutable releases, keeps development and production policies distinct, stages production candidates before promotion, and models external infrastructure as authorities whose state must be verified.
+DEPLj is a self-hosted deployment control plane for Docker and Kubernetes environments. It turns Git repositories, Compose applications, reviewed Kubernetes manifests, and immutable OCI images into observable releases while keeping development and production policies distinct and external infrastructure explicitly verified.
 
-Version 0.4.0 adds an application-first control center across Docker, Compose, k3s, and Kubernetes. Operators can compare runtime placement, health, routes, services, request latency, source strategy, and environment state without jumping between infrastructure pages. A deploy chooser routes Git, Compose, Kubernetes manifests, and cluster onboarding into their real workflows while keeping direct Docker deployment first-class and cluster use optional.
+Version 0.5.0 adds direct digest-pinned image deployment and a destination-first operations model across local Docker, k3s, and Kubernetes. Operators can see where workloads run, why they were placed there, which services and ports they own, and how traffic reaches them without making cluster adoption mandatory.
 
 ## What is implemented
 
 - Out-of-band first-run installation claim, owner setup, Argon2id password hashing, secure session cookies, CSRF checks, and an append-only mutation audit.
 - XChaCha20-Poly1305 encryption for secret values with a key stored outside SQLite.
-- Projects, immutable source configuration versions, Dockerfile/Compose/Command strategies, environments, releases, deployments, routes, ports, external resources, health checks, and webhooks in SQLite.
+- Projects, immutable source configuration versions, OCI image/Dockerfile/Compose/Command strategies, environments, releases, deployments, routes, ports, external resources, health checks, and webhooks in SQLite.
 - A leased, retrying durable job worker with attempts, cancellation requests, idempotency keys, events, and restart recovery.
 - Exact-SHA Git checkout with private-repository credentials passed through process environment rather than repository URLs or logs.
-- Dockerfile and generated Command builds using immutable release tags, plus normalized Compose validation and project-scoped builds.
+- Digest-pinned OCI pulls, Dockerfile and generated Command builds using immutable release tags, plus normalized Compose validation and project-scoped builds.
 - BuildKit-only build secrets and short-lived mode-0600 runtime env files; release records snapshot secret identities and usage without copying values.
 - Candidate Docker/Compose workloads, managed port leases, release-specific runtime names, container and HTTP readiness checks, restart reconciliation, partial-resource cleanup, retained runtime stop/start, and health-gated rollback.
 - Retention-window pruning of expired runtime resources and images after a successful promotion, while keeping the configured number of rollback candidates.
@@ -22,6 +22,7 @@ Version 0.4.0 adds an application-first control center across Docker, Compose, k
 - Idempotent Nginx UI managed-ingress writes with stable ownership, dry-run previews, multi-path hosts, observed state, and traffic switching before active-release mutation.
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
 - Unified application inventory across direct Docker/Compose deployments and managed Kubernetes applications, with runtime filtering, real request-latency visualization, traffic ownership, application flow, and working deploy-path shortcuts.
+- A destination command center that presents local Docker and connected clusters as explicit placement targets with capacity, ownership, security policy, service, port, and traffic-flow context.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
 - Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
 - A dedicated topology workspace derived from Kubernetes ownership, service selectors, ingress backends, configuration references, and persistent-volume mounts, with flow/namespace grouping, zoom, filters, health focus, keyboard navigation, and a list alternative.
@@ -112,7 +113,7 @@ The Nginx UI service token needs `api:read` for connection checks and `api:write
 
 1. Generate a 32-byte master key and base64-encode it. Store it in a Portainer environment variable named `DEPLJ_MASTER_KEY` or use the file-secret form in the root `compose.yaml`.
 2. Generate a separate random first-run token of at least 24 characters. Set `DEPLJ_SETUP_TOKEN` in Portainer, then enter the same value once when claiming the installation. It is not persisted in the browser or database.
-3. Edit `DEPLJ_PUBLIC_URL` and `DEPLJ_HOST_ADDRESS` in `deploy/portainer/compose.yaml`. The host address must be reachable from the Nginx UI machine; it normally must not be `127.0.0.1`.
+3. Edit `DEPLJ_PUBLIC_URL` and `DEPLJ_HOST_ADDRESS` in `deploy/portainer/compose.yaml`. The host address must be reachable from DEPLj and the Nginx UI machine; it normally must not be `127.0.0.1`. If Docker cannot bind that advertised address, set `DEPLJ_DOCKER_BIND_ADDRESS=0.0.0.0` and firewall the managed port range to trusted ingress only.
 4. Pin `image` to a released version. Do not use `latest` for production.
 5. Deploy the stack and put port 8080 behind the existing TLS proxy.
 6. Complete owner setup, then open Settings and resolve every required readiness item.
@@ -149,7 +150,8 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 
 ## Honest current limitations
 
-- Docker must be available on a Linux deployment host. The development machine used for the initial implementation did not have a running Docker daemon, so the implemented checkout/build/stage/readiness/cleanup lifecycle has compile-time and unit coverage but its disposable-engine acceptance matrix is not claimed as passing.
+- Docker must be available to the control plane. The digest-pinned OCI pull, hardened stage, HTTP readiness, automatic promotion, direct traffic, and cleanup path is accepted against Docker Desktop 29.8; the broader clean-Linux Git/Compose and restart-recovery matrix remains a release gate.
+- The local Docker destination represents the engine exposed through the DEPLj control plane. Remote standalone engines and a first-class private-registry credential UI are not implemented yet; registry authentication uses the daemon's credential store.
 - Compose applications must use DEPLj-managed secret bindings and routed ports. Non-built service images must be pinned by SHA-256 digest; host binds, external volumes/networks, custom driver options, replicas, and elevated runtime features are rejected instead of silently expanding Docker-socket authority.
 - Managed public routes require a current Nginx UI release exposing the documented managed-ingress API and a service token with `api:write`. A real target-version contract run remains a release gate; DEPLj does not edit unowned sites or use force takeover.
 - VoidAuth's current interactive-admin routes are not treated as a service-token contract. When safe machine authentication is unavailable, the route remains `manual_action_required` until the operator completes and verifies the guided action.
@@ -157,7 +159,7 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 - Kubernetes application apply is available for reviewed `deplj.io/v1alpha1` manifests, but it is separate from the Git-driven Docker release/route promotion pipeline. Automatic registry credential creation and Nginx traffic promotion for Kubernetes Services remain release gates.
 - Kubernetes pod metrics require Metrics Server. Cluster-wide application logs are not yet associated with DEPLj release records; the current observability screen reports this boundary instead of fabricating values.
 
-Before publishing a tag, complete [the release checklist](docs/release-checklist.md). The checklist deliberately blocks a production claim until the disposable Linux Docker acceptance matrix and the target integration contracts have been exercised.
+Before publishing a tag, complete [the release checklist](docs/release-checklist.md). The checklist deliberately blocks a production claim until the remaining disposable Linux Docker matrix and target integration contracts have been exercised.
 
 ## License
 

@@ -67,6 +67,19 @@ impl ReleaseContext {
 
 pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Result<()> {
     fs::create_dir_all(&ctx.workspace).await?;
+    if matches!(ctx.strategy, SourceStrategy::Image { .. }) {
+        fs::create_dir_all(&ctx.source_dir).await?;
+        event(
+            state,
+            job_id,
+            "info",
+            "image_source_resolved",
+            "Immutable OCI image reference accepted",
+            json!({}),
+        )
+        .await?;
+        return Ok(());
+    }
     let mut env = BTreeMap::new();
     let mut redactions = Vec::new();
     if let Some(integration_id) = &ctx.integration_id
@@ -151,6 +164,7 @@ pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) 
 pub async fn validate_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Result<()> {
     ctx.strategy.validate()?;
     match &ctx.strategy {
+        SourceStrategy::Image { .. } => {}
         SourceStrategy::Dockerfile {
             context,
             dockerfile,
@@ -392,6 +406,31 @@ fn value_is_present(value: &serde_json::Value) -> bool {
 pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Result<()> {
     let build_secrets = build_secrets(state, ctx).await?;
     match &ctx.strategy {
+        SourceStrategy::Image { image, .. } => {
+            run_checked(
+                state,
+                job_id,
+                "docker",
+                &["pull".into(), image.clone()],
+                &ctx.source_dir,
+                &BTreeMap::new(),
+                &[],
+                Duration::from_secs(1800),
+            )
+            .await?;
+            run_checked(
+                state,
+                job_id,
+                "docker",
+                &["tag".into(), image.clone(), ctx.image_tag.clone()],
+                &ctx.source_dir,
+                &BTreeMap::new(),
+                &[],
+                Duration::from_secs(60),
+            )
+            .await?;
+            record_image(state, ctx, "app", &ctx.image_tag).await?;
+        }
         SourceStrategy::Dockerfile {
             context,
             dockerfile,
@@ -610,7 +649,7 @@ async fn build_secrets(state: &AppState, ctx: &ReleaseContext) -> Result<BuildSe
 }
 
 pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Result<()> {
-    let host_address = state.effective_host_address().await;
+    let bind_address = &state.config.docker_bind_address;
     let row = sqlx::query("SELECT id,runtime_name FROM deployments WHERE release_id=?")
         .bind(&ctx.release_id)
         .fetch_one(&state.db)
@@ -620,7 +659,8 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
     let runtime_secrets = runtime_secret_file(state, ctx).await?;
     let limits = RuntimeLimits::from_value(&ctx.resource_limits)?;
     match &ctx.strategy {
-        SourceStrategy::Dockerfile { runtime_port, .. }
+        SourceStrategy::Image { runtime_port, .. }
+        | SourceStrategy::Dockerfile { runtime_port, .. }
         | SourceStrategy::Command { runtime_port, .. } => {
             let port = lease_for_service(state, &deployment_id, "app").await?;
             record_service(state, &deployment_id, "app", *runtime_port, port, None).await?;
@@ -647,7 +687,7 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                     "--pids-limit".into(),
                     limits.pids.to_string(),
                     "-p".into(),
-                    format!("{host_address}:{port}:{runtime_port}"),
+                    format!("{bind_address}:{port}:{runtime_port}"),
                 ];
                 if let Some((path, _)) = &runtime_secrets {
                     args.extend(["--env-file".into(), path.to_string_lossy().into_owned()]);
@@ -705,7 +745,7 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                         .await?;
                     override_yaml.push_str(&format!(
                         "    ports: !override\n      - \"{}:{}:{}\"\n",
-                        host_address, port, routed.port
+                        bind_address, port, routed.port
                     ));
                 }
                 if !secret_names.is_empty() {

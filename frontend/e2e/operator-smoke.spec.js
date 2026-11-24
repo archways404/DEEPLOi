@@ -3,14 +3,15 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.4.0',
+  version: '0.5.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
 
-async function mockDashboard(page, configured = true) {
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, configured } }))
+async function mockDashboard(page, configured = true, demoMode = false) {
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, configured, demo_mode: demoMode } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
+  await page.route('**/api/demo/session', (route) => route.fulfill({ json: { user: { id: 'demo-owner', username: 'demo', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/dashboard', (route) => route.fulfill({ json: { counts: { projects: 1, active_deployments: 1, failed_jobs: 0, running_jobs: 0, connected_clusters: 0 }, recent_releases: [] } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, database: { available: true }, worker: { available: true }, dependencies: [], public_url: bootstrap.public_url, host_address: bootstrap.defaults.host_address, port_range: { start: 22000, end: 22999 } } }))
   await page.route('**/api/events', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
@@ -22,7 +23,7 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Applications')
-  await expect(navigation.getByText('v0.4.0')).toBeVisible()
+  await expect(navigation.getByText('v0.5.0')).toBeVisible()
 })
 
 test('applications stay unified across Docker and Kubernetes runtimes', async ({ page }) => {
@@ -43,6 +44,68 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await page.getByRole('button', { name: 'Deploy application' }).click()
   await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toContainText('A cluster is optional.')
   await expect(page.getByRole('link', { name: /Docker Compose/ })).toHaveAttribute('href', '/projects/import?strategy=compose')
+  await expect(page.getByRole('link', { name: /Container image/ })).toHaveAttribute('href', '/projects/import?strategy=image')
+})
+
+test('destinations keep direct Docker placement first-class', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, dependencies: [{ name: 'docker', available: true, version: 'Docker 29.1.1' }], host_address: '192.0.2.10', port_range: { start: 22000, end: 22999 } } }))
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Studio', status: 'active', active: true, service_count: 2 }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', server_url: 'https://192.0.2.20:6443', status: 'connected', node_count: 3, last_checked_at: new Date().toISOString() }] } }))
+
+  await page.goto('/destinations')
+  await expect(page.getByRole('heading', { name: 'Deployment destinations' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'This DEPLj host' })).toBeVisible()
+  await expect(page.getByText('Docker 29.1.1')).toBeVisible()
+  await expect(page.getByText('Edge k3s')).toBeVisible()
+})
+
+test('demo destinations disclose simulated Docker without reporting a false outage', async ({ page }) => {
+  await mockDashboard(page, true, true)
+  await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: false, dependencies: [{ name: 'docker', available: false, detail: 'socket unavailable' }], host_address: '127.0.0.1', port_range: { start: 23000, end: 23999 } } }))
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Studio', status: 'active', active: true, service_count: 2 }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+
+  await page.goto('/destinations')
+  await expect(page.getByText('Simulated Docker Engine')).toBeVisible()
+  await expect(page.getByText('Demo inventory · host socket intentionally disconnected')).toBeVisible()
+  await expect(page.getByText('1 ready destination')).toBeVisible()
+})
+
+test('a digest-pinned OCI image can be imported without a Git repository', async ({ page }) => {
+  await mockDashboard(page)
+  const digest = 'a'.repeat(64)
+  let projectPayload
+  let environmentPayload
+  await page.route('**/api/projects', async (route) => {
+    if (route.request().method() === 'POST') {
+      projectPayload = route.request().postDataJSON()
+      return route.fulfill({ status: 201, json: { id: 'project-oci-1' } })
+    }
+    return route.fulfill({ json: { items: [] } })
+  })
+  await page.route('**/api/projects/project-oci-1/environments', async (route) => {
+    if (route.request().method() === 'POST') {
+      environmentPayload = route.request().postDataJSON()
+      return route.fulfill({ status: 201, json: { id: 'environment-1' } })
+    }
+    await route.fulfill({ json: { items: [] } })
+  })
+  await page.route('**/api/projects/project-oci-1', (route) => route.fulfill({ json: { id: 'project-oci-1', name: 'Payments', status: 'configured', repository: { provider: 'oci', owner: 'registry', name: 'ghcr.io/acme/payments' }, source_strategy: { kind: 'image', image: `ghcr.io/acme/payments@sha256:${digest}`, runtime_port: 8080 } } }))
+
+  await page.goto('/projects/import?strategy=image')
+  await page.getByLabel('Project name').fill('Payments')
+  await page.getByLabel('OCI image with sha256 digest').fill(`ghcr.io/acme/payments@sha256:${digest}`)
+  await page.getByRole('button', { name: /Continue/ }).click()
+  await page.getByLabel('Container port').fill('8080')
+  await page.getByRole('button', { name: /Continue/ }).click()
+  await page.getByRole('button', { name: /Continue/ }).click()
+  await page.getByRole('button', { name: /Import project/ }).click()
+
+  await expect.poll(() => projectPayload?.source_strategy?.kind).toBe('image')
+  await expect.poll(() => environmentPayload?.trigger_mode).toBe('manual')
+  expect(projectPayload.repository.provider).toBe('oci')
+  expect(projectPayload.repository.clone_url).toBe(`oci://ghcr.io/acme/payments@sha256:${digest}`)
 })
 
 test('first-run setup accepts a valid origin and deployment address', async ({ page }) => {

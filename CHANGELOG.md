@@ -2,6 +2,31 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.5.0 - 2026-11-24
+
+### Added
+
+- Digest-pinned OCI image imports that skip source checkout and rebuilds while retaining the normal release queue, policy validation, hardened staging, readiness, promotion, rollback, retention, and event trail.
+- A Destinations command center for local Docker and connected Kubernetes targets, including placement capacity, workload ownership, service and port counts, source-to-traffic flow, connection state, and security boundaries.
+- A non-root, high-port OCI fixture and disposable registry acceptance path for verifying direct-image releases against the real Docker daemon.
+
+### Changed
+
+- Docker's workload bind address is now independent from DEPLj's advertised health-probe address through `DEPLJ_DOCKER_BIND_ADDRESS`, supporting containerized control planes without weakening port ownership.
+- Container image parsing accepts registry ports and optional tags only when the release still pins a full SHA-256 digest.
+- Application deployment now offers container images alongside Git, Compose, Kubernetes manifests, and cluster onboarding.
+
+### Verified
+
+- A digest-pinned image was pulled from a disposable local registry, tagged into DEPLj's release namespace, staged with the hardened runtime policy, health checked, automatically promoted, and reached directly through its managed host port on Docker Desktop 29.8.
+- Responsive reflow, target size, contrast, import workflow, and destination workspace browser gates cover mobile through wide desktop layouts.
+
+### Known limitations
+
+- Remote standalone Docker engines are not yet modeled as separate destinations; the Docker destination is the engine exposed to the DEPLj control plane.
+- Private-registry authentication currently uses the Docker daemon's configured credential store; DEPLj does not yet provide a registry-credential UI.
+- OCI images must run under DEPLj's hardened defaults, including dropped capabilities and no-new-privileges. Images that require root-like startup behavior fail readiness instead of receiving implicit privilege expansion.
+
 ## 0.4.0 - 2026-11-24
 
 ### Added

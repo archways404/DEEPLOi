@@ -2,7 +2,7 @@ services:
   deplj-demo:
     build:
       context: .
-    image: deplj:0.4.0-demo
+    image: deplj:0.5.0-demo
     container_name: deplj-demo
     restart: unless-stopped
     ports:

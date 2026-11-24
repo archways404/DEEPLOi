@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::{
     AppState, adapters, application_manifest,
     db::audit,
-    domain::{SourceStrategy, normalize_domain, validate_slug},
+    domain::{SourceStrategy, image_digest, normalize_domain, validate_slug},
     jobs, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
 };
@@ -739,7 +739,7 @@ async fn diagnostics(
         json!({"id":"recovery","label":"Recovery snapshot","ready":last_snapshot.is_some(),"detail":last_snapshot.as_ref().map(|value|format!("Last database snapshot: {value}")).unwrap_or_else(||"No database snapshot has been downloaded from this installation".into()),"required":false}),
     ];
     Ok(axum::Json(
-        json!({"ready":required_ready,"release_ready":release_ready,"demo_mode":state.config.demo_mode,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"gates":gates,"last_database_snapshot":last_snapshot,"public_url":public_url,"host_address":host_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
+        json!({"ready":required_ready,"release_ready":release_ready,"demo_mode":state.config.demo_mode,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"gates":gates,"last_database_snapshot":last_snapshot,"public_url":public_url,"host_address":host_address,"docker_bind_address":state.config.docker_bind_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
     ))
 }
 
@@ -2129,6 +2129,8 @@ struct ProjectInput {
 
 #[derive(Deserialize)]
 struct RepositoryInput {
+    #[serde(default = "default_repository_provider")]
+    provider: String,
     owner: String,
     name: String,
     clone_url: String,
@@ -2137,12 +2139,16 @@ struct RepositoryInput {
     integration_id: Option<String>,
 }
 
+fn default_repository_provider() -> String {
+    "github".into()
+}
+
 async fn list_projects(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,r.owner repository_owner,r.name repository_name,r.default_branch,(SELECT COUNT(*) FROM environments e WHERE e.project_id=p.id) environment_count,(SELECT status FROM releases x WHERE x.project_id=p.id ORDER BY x.created_at DESC LIMIT 1) last_release_status FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id ORDER BY p.updated_at DESC")
+    let rows = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.default_branch,(SELECT COUNT(*) FROM environments e WHERE e.project_id=p.id) environment_count,(SELECT status FROM releases x WHERE x.project_id=p.id ORDER BY x.created_at DESC LIMIT 1) last_release_status FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id ORDER BY p.updated_at DESC")
         .fetch_all(&state.db).await?;
     let items = rows.into_iter().map(project_json).collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
@@ -2154,7 +2160,7 @@ async fn get_project(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.source_strategy_version,p.created_at,p.updated_at,r.owner repository_owner,r.name repository_name,r.clone_url,r.default_branch,r.private FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id WHERE p.id=?")
+    let row = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.source_strategy_version,p.created_at,p.updated_at,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.clone_url,r.default_branch,r.private FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id WHERE p.id=?")
         .bind(&id).fetch_optional(&state.db).await?.ok_or_else(|| ApiError::not_found("Project not found"))?;
     Ok(axum::Json(project_json(row)))
 }
@@ -2165,7 +2171,7 @@ fn project_json(row: sqlx::sqlite::SqliteRow) -> Value {
         "description":row.try_get::<String,_>("description").ok(), "status":row.try_get::<String,_>("status").ok(),
         "source_strategy":row.try_get::<Option<String>,_>("source_strategy_json").ok().flatten().and_then(|s|serde_json::from_str::<Value>(&s).ok()),
         "source_strategy_version":row.try_get::<i64,_>("source_strategy_version").ok(), "updated_at":row.try_get::<String,_>("updated_at").ok(),
-        "repository":{"owner":row.try_get::<String,_>("repository_owner").ok(),"name":row.try_get::<String,_>("repository_name").ok(),"clone_url":row.try_get::<String,_>("clone_url").ok(),"default_branch":row.try_get::<String,_>("default_branch").ok(),"private":row.try_get::<i64,_>("private").ok().map(|v|v!=0)},
+        "repository":{"provider":row.try_get::<String,_>("repository_provider").ok(),"owner":row.try_get::<String,_>("repository_owner").ok(),"name":row.try_get::<String,_>("repository_name").ok(),"clone_url":row.try_get::<String,_>("clone_url").ok(),"default_branch":row.try_get::<String,_>("default_branch").ok(),"private":row.try_get::<i64,_>("private").ok().map(|v|v!=0)},
         "environment_count":row.try_get::<i64,_>("environment_count").ok(), "last_release_status":row.try_get::<Option<String>,_>("last_release_status").ok().flatten()
     })
 }
@@ -2187,8 +2193,8 @@ async fn create_project(
         .transpose()
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("INSERT INTO repositories(id,owner,name,clone_url,default_branch,private,integration_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
-        .bind(&repo_id).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&now).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,private,integration_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        .bind(&repo_id).bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&now).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'configured',?,?)")
         .bind(&project_id).bind(&input.slug).bind(input.name.trim()).bind(&repo_id).bind(input.description.as_deref().unwrap_or("")).bind(&strategy_json).bind(if strategy_json.is_some(){1}else{0}).bind(&now).bind(&now).execute(&mut *tx).await?;
     if let Some(strategy) = strategy_json {
@@ -2219,6 +2225,27 @@ fn validate_project_input(input: &ProjectInput) -> ApiResult<()> {
     if input.repository.owner.trim().is_empty() || input.repository.name.trim().is_empty() {
         return Err(ApiError::bad_request(
             "GitHub owner and repository are required",
+        ));
+    }
+    if let Some(SourceStrategy::Image { image, .. }) = &input.source_strategy {
+        if input.repository.provider != "oci"
+            || input.repository.owner.trim() != "registry"
+            || input.repository.clone_url.trim() != format!("oci://{image}")
+        {
+            return Err(ApiError::bad_request(
+                "Container image projects require a matching OCI source record",
+            ));
+        }
+        return input
+            .source_strategy
+            .as_ref()
+            .expect("image strategy")
+            .validate()
+            .map_err(|e| ApiError::bad_request(e.to_string()));
+    }
+    if input.repository.provider != "github" {
+        return Err(ApiError::bad_request(
+            "Git projects require the GitHub provider",
         ));
     }
     let clone_url = url::Url::parse(input.repository.clone_url.trim())
@@ -2280,8 +2307,8 @@ async fn update_project(
     let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE projects SET name=?,slug=?,description=?,source_strategy_json=?,source_strategy_version=?,updated_at=? WHERE id=?")
         .bind(input.name.trim()).bind(&input.slug).bind(input.description.as_deref().unwrap_or("")).bind(&strategy).bind(version).bind(&now).bind(&id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE repositories SET owner=?,name=?,clone_url=?,default_branch=?,private=?,integration_id=?,updated_at=? WHERE id=?")
-        .bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&repository_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE repositories SET provider=?,owner=?,name=?,clone_url=?,default_branch=?,private=?,integration_id=?,updated_at=? WHERE id=?")
+        .bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&repository_id).execute(&mut *tx).await?;
     if strategy_changed && let Some(strategy) = strategy {
         sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES (?,?,?,?,?,?)").bind(Uuid::now_v7().to_string()).bind(&id).bind(version).bind(strategy).bind(&user.user_id).bind(&now).execute(&mut *tx).await?;
     }
@@ -2393,7 +2420,8 @@ fn environment_json(r: sqlx::sqlite::SqliteRow) -> Value {
                 .into_iter()
                 .map(|service| json!({"name":service.service,"port":service.port}))
                 .collect::<Vec<_>>(),
-            SourceStrategy::Dockerfile { runtime_port, .. }
+            SourceStrategy::Image { runtime_port, .. }
+            | SourceStrategy::Dockerfile { runtime_port, .. }
             | SourceStrategy::Command { runtime_port, .. } => {
                 vec![json!({"name":"app","port":runtime_port})]
             }
@@ -2530,11 +2558,21 @@ async fn create_release(
             "Select and validate a source strategy first",
         ));
     }
+    let snapshot = snapshot.expect("validated source strategy");
+    let strategy: SourceStrategy = serde_json::from_str(&snapshot)
+        .map_err(|_| ApiError::conflict("The saved source strategy is invalid"))?;
+    if let SourceStrategy::Image { image, .. } = &strategy
+        && image_digest(image) != Some(i.commit_sha.to_ascii_lowercase().as_str())
+    {
+        return Err(ApiError::bad_request(
+            "The release revision must match the OCI image sha256 digest",
+        ));
+    }
     let id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
     let secret_snapshot = secret_snapshot(&state, &i.environment_id).await?;
     let result=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot.unwrap()).bind(secret_snapshot).bind(&now).bind(&now).execute(&state.db).await;
+        .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot).bind(secret_snapshot).bind(&now).bind(&now).execute(&state.db).await;
     if let Err(error) = result {
         if error.to_string().contains("UNIQUE") {
             return Err(ApiError::conflict(
@@ -3115,9 +3153,9 @@ async fn upsert_route(
             } => routed_services
                 .iter()
                 .any(|service| service.service == service_name),
-            SourceStrategy::Dockerfile { .. } | SourceStrategy::Command { .. } => {
-                service_name == "app"
-            }
+            SourceStrategy::Image { .. }
+            | SourceStrategy::Dockerfile { .. }
+            | SourceStrategy::Command { .. } => service_name == "app",
         });
     if !target_exists {
         return Err(ApiError::bad_request(
@@ -3710,6 +3748,7 @@ mod tests {
             slug: "api".into(),
             description: None,
             repository: RepositoryInput {
+                provider: "github".into(),
                 owner: "acme".into(),
                 name: "api".into(),
                 clone_url: "https://github.com/acme/api.git".into(),

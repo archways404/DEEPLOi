@@ -14,6 +14,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub public_url: String,
     pub host_address: String,
+    pub docker_bind_address: String,
     pub port_start: u16,
     pub port_end: u16,
     pub master_key_file: PathBuf,
@@ -34,6 +35,11 @@ impl Config {
         host_address
             .parse::<Ipv4Addr>()
             .context("DEPLJ_HOST_ADDRESS must be an IPv4 address")?;
+        let docker_bind_address =
+            env::var("DEPLJ_DOCKER_BIND_ADDRESS").unwrap_or_else(|_| host_address.clone());
+        docker_bind_address
+            .parse::<Ipv4Addr>()
+            .context("DEPLJ_DOCKER_BIND_ADDRESS must be an IPv4 address")?;
         let (port_start, port_end) = parse_port_range(&var("DEPLJ_PORT_RANGE", "22000-22999"))?;
         let frontend_dist = PathBuf::from(var("DEPLJ_FRONTEND_DIST", "frontend/dist"));
         let setup_token = if demo_mode {
@@ -49,6 +55,7 @@ impl Config {
             data_dir,
             public_url,
             host_address,
+            docker_bind_address,
             port_start,
             port_end,
             master_key_file: PathBuf::from(var(
