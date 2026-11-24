@@ -6,7 +6,7 @@ RUN --mount=type=cache,id=deplj-npm,target=/root/.npm npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM rust:1.96-alpine@sha256:a41f7740f8b45d45795624eec13a8b42263cc700f19f7e4e86e04d3dda08a479 AS backend
+FROM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS backend
 RUN apk add --no-cache musl-dev sqlite-dev
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
