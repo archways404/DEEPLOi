@@ -1,0 +1,39 @@
+[Unit]
+Description=DEPLj typed host lifecycle boundary
+Documentation=https://github.com/archways404/DEPLj/blob/main/docs/deplj-full.md
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/deplj-host-helper serve
+User=root
+Group=deplj
+RuntimeDirectory=deplj
+RuntimeDirectoryMode=0750
+UMask=0007
+Restart=on-failure
+RestartSec=2s
+AmbientCapabilities=
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+ReadWritePaths=/run/deplj
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

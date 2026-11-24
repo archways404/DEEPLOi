@@ -21,9 +21,13 @@ The first target is k3s `v1.37.2+k3s1` for Linux amd64. DEPLj records the offici
 
 This version includes Metrics Server upstream, but DEPLj must still verify `metrics.k8s.io`, scheduling, DNS, storage, and workload readiness before marking a managed destination healthy. The presence of a bundled component is not acceptance evidence.
 
-## Required privileged service
+## Authenticated host service
 
-The browser and current DEPLj worker are not a host root boundary. The future service must:
+The browser and current DEPLj worker are not a host root boundary. `deplj-host-helper serve` now establishes the service seam at the fixed `/run/deplj/host-helper.sock` path. It reads a root-owned, non-writable `/etc/deplj/host-helper.json` containing one allowed unprivileged UID and authenticates each connection with kernel Unix peer credentials. The `root:deplj` socket mode controls reachability; the numeric UID is the authorization decision. There is no network listener or bearer credential.
+
+Protocol `deplj.host.v1` accepts one newline-delimited JSON request no larger than 16 KiB with exactly `protocol`, UUID `request_id`, and an enum `operation`. The only operations are currently `status` and `preflight`, and both return bounded structured JSON without mutation. Unknown fields, command strings, argument arrays, paths, environment variables, shell fragments, unsupported versions, and unauthorized peer UIDs fail closed. The checked-in systemd unit restricts this foundation to `/run/deplj` writes and hardens the remaining host surface.
+
+Every future privileged operation must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;
 2. listen on a root-controlled local Unix socket with an authenticated, versioned protocol;
@@ -33,7 +37,7 @@ The browser and current DEPLj worker are not a host root boundary. The future se
 6. require a verified backup and explicit destructive confirmation for restore, rollback, or uninstall; and
 7. leave application volumes and external clusters untouched unless a separately reviewed data-retention action says otherwise.
 
-No UI endpoint may claim to install, upgrade, repair, restore, or uninstall a managed cluster before that boundary and its failure tests exist.
+No UI endpoint may claim to install, upgrade, repair, restore, or uninstall a managed cluster before the corresponding typed operation, journal, filesystem policy, recovery behavior, and failure tests exist. See [`../deploy/full/README.md`](../deploy/full/README.md) for the exact binary, config, socket, service, and client commands.
 
 ## Durable ownership record
 
@@ -41,4 +45,4 @@ The database has a separate `managed_cluster_installations` record for helper-ow
 
 ## Remaining acceptance
 
-The preflight milestone does not complete DEPLj Full. Installation, least-privilege cluster credentials, managed ownership records, health verification, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The helper foundation does not complete DEPLj Full. Installation, least-privilege cluster credentials, control-plane registration, health verification, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

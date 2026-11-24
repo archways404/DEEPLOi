@@ -1,6 +1,6 @@
 # DEPLj Full host boundary
 
-DEPLj Full is the future host-managed distribution. The current milestone ships only the non-mutating `deplj-host-helper preflight` contract. It does not install, upgrade, repair, or remove k3s yet and must not be presented as a completed installer.
+DEPLj Full is the future host-managed distribution. The current milestone ships the non-mutating `deplj-host-helper preflight` and an authenticated local service boundary. It does not install, upgrade, repair, or remove k3s yet and must not be presented as a completed installer.
 
 Build and run the preflight on the intended Linux host:
 
@@ -13,6 +13,31 @@ sudo install -o root -g root -m 0755 target/release/deplj-host-helper /usr/local
 
 Preflight is safe to run without root. It reads operating-system, cgroup, resource, resolver, command, listener, and known Kubernetes installation state. The report declares `mutating: false`, uses a versioned JSON schema, exits `0` only when every required check passes, exits `2` when the host is not ready, and exits `64` for unsupported arguments.
 
+## Authenticated service boundary
+
+The service has no configurable socket or executable path. It listens only at `/run/deplj/host-helper.sock`, reads only `/etc/deplj/host-helper.json`, and currently accepts exactly two protocol operations: `status` and `preflight`. Both are non-mutating. Unknown fields and operations, command/argument objects, payloads over 16 KiB, and protocol versions other than `deplj.host.v1` are rejected.
+
+Authentication uses the kernel's Unix peer credentials, not a bearer secret. The root-owned config contains the one numeric UID allowed to call the service. Root is also accepted for recovery. The socket is `0660` and owned by `root:deplj`; group membership grants reachability, while the configured UID remains the authorization decision. If the control plane runs in a container, `allowed_uid` must be the numeric host-kernel UID observed for that container process. User-namespace remapping must be accounted for explicitly.
+
+Install this foundation only after replacing the example UID with the actual unprivileged DEPLj worker UID:
+
+```sh
+sudo groupadd --system deplj
+sudo install -o root -g root -m 0755 target/release/deplj-host-helper /usr/local/libexec/deplj-host-helper
+sudo install -d -o root -g root -m 0755 /etc/deplj
+sudo install -o root -g root -m 0640 deploy/full/host-helper.json.example /etc/deplj/host-helper.json
+sudoedit /etc/deplj/host-helper.json
+sudo install -o root -g root -m 0644 deploy/full/deplj-host-helper.service /etc/systemd/system/deplj-host-helper.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now deplj-host-helper.service
+sudo -u '#991' /usr/local/libexec/deplj-host-helper request status
+sudo -u '#991' /usr/local/libexec/deplj-host-helper request preflight
+```
+
+The two client examples assume the example `allowed_uid` of `991`; replace both with the value you configured.
+
+The checked-in unit intentionally gives the current service write access only to its runtime socket directory and drops privilege-expansion paths. Adding an install, upgrade, backup, restore, repair, or uninstall operation requires a separately reviewed typed request, operation journal, filesystem policy, recovery behavior, and acceptance test; it must not be smuggled in as a shell string or generic command runner.
+
 The first supported installer target is Ubuntu 24.04 LTS or Debian 12/13 on x86_64 with systemd, cgroups, at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB available below `/var/lib`. DEPLj intentionally sets a higher RAM/storage floor than the upstream k3s bare minimum because the host must also carry application workloads and recovery data.
 
 The target artifact is pinned in source:
@@ -21,4 +46,4 @@ The target artifact is pinned in source:
 - official Linux amd64 binary URL, not a moving channel or install pipe
 - SHA-256 `265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda`
 
-Future privileged operations must be added as a separate, root-owned host service with an allowlisted request model. The web container and general job worker must never receive a host root socket, arbitrary command field, shell text, bearer token in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Until that service, enrollment, backup, rollback, and recovery contracts are implemented and accepted, use **DEPLj Connect** for Docker and external Kubernetes.
+Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Until installation, enrollment, backup, rollback, and recovery contracts are implemented and accepted, use **DEPLj Connect** for Docker and external Kubernetes.

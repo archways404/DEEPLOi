@@ -1,0 +1,231 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::host_preflight::{HostPreflightReport, K3S_AMD64_SHA256, K3S_VERSION};
+
+pub const HOST_PROTOCOL: &str = "deplj.host.v1";
+pub const HOST_SOCKET: &str = "/run/deplj/host-helper.sock";
+pub const HOST_CONFIG: &str = "/etc/deplj/host-helper.json";
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostRequest {
+    pub protocol: String,
+    pub request_id: String,
+    pub operation: HostOperation,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOperation {
+    Status,
+    Preflight,
+}
+
+impl HostOperation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Preflight => "preflight",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostResponse {
+    pub protocol: &'static str,
+    pub request_id: Option<String>,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<HostProtocolError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostProtocolError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl HostResponse {
+    pub fn denied() -> Self {
+        Self::error(None, "permission_denied", "Peer UID is not authorized")
+    }
+
+    pub fn too_large() -> Self {
+        Self::error(
+            None,
+            "request_too_large",
+            format!("Request exceeds {MAX_REQUEST_BYTES} bytes"),
+        )
+    }
+
+    fn success(request_id: String, result: Value) -> Self {
+        Self {
+            protocol: HOST_PROTOCOL,
+            request_id: Some(request_id),
+            ok: true,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn error(request_id: Option<String>, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            protocol: HOST_PROTOCOL,
+            request_id,
+            ok: false,
+            result: None,
+            error: Some(HostProtocolError {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+}
+
+pub fn handle_request(bytes: &[u8]) -> HostResponse {
+    handle_request_with(bytes, HostPreflightReport::collect)
+}
+
+fn handle_request_with(
+    bytes: &[u8],
+    collect_preflight: impl FnOnce() -> HostPreflightReport,
+) -> HostResponse {
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return HostResponse::too_large();
+    }
+    let request = match serde_json::from_slice::<HostRequest>(bytes) {
+        Ok(request) => request,
+        Err(error) => {
+            return HostResponse::error(
+                None,
+                "invalid_request",
+                format!("Request does not match the allowlisted schema: {error}"),
+            );
+        }
+    };
+    if request.protocol != HOST_PROTOCOL {
+        return HostResponse::error(
+            Some(request.request_id),
+            "unsupported_protocol",
+            format!("Expected protocol {HOST_PROTOCOL}"),
+        );
+    }
+    if Uuid::parse_str(&request.request_id).is_err() {
+        return HostResponse::error(None, "invalid_request_id", "request_id must be a UUID");
+    }
+    match request.operation {
+        HostOperation::Status => HostResponse::success(
+            request.request_id,
+            json!({
+                "helper_version":env!("CARGO_PKG_VERSION"),
+                "protocol":HOST_PROTOCOL,
+                "socket":HOST_SOCKET,
+                "mutating":false,
+                "operations":["status","preflight"],
+                "target":{"distribution":"k3s","version":K3S_VERSION,"sha256":K3S_AMD64_SHA256}
+            }),
+        ),
+        HostOperation::Preflight => match serde_json::to_value(collect_preflight()) {
+            Ok(report) => HostResponse::success(request.request_id, report),
+            Err(_) => HostResponse::error(
+                Some(request.request_id),
+                "internal_error",
+                "Preflight report could not be serialized",
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_preflight::HostFacts;
+
+    fn request(operation: &str) -> Vec<u8> {
+        format!(
+            r#"{{"protocol":"{HOST_PROTOCOL}","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":"{operation}"}}"#
+        )
+        .into_bytes()
+    }
+
+    fn test_report() -> HostPreflightReport {
+        crate::host_preflight::evaluate(HostFacts {
+            platform: "linux".into(),
+            os_id: "debian".into(),
+            os_version: "13".into(),
+            architecture: "x86_64".into(),
+            systemd: true,
+            cgroups: true,
+            cpu_cores: 4,
+            memory_bytes: 8 * 1024 * 1024 * 1024,
+            disk_available_bytes: 64 * 1024 * 1024 * 1024,
+            missing_commands: vec![],
+            conflicts: vec![],
+            occupied_ports: vec![],
+            dns_configured: true,
+        })
+    }
+
+    #[test]
+    fn protocol_exposes_only_typed_non_mutating_operations() {
+        let response = handle_request_with(&request("status"), test_report);
+        assert!(response.ok);
+        assert_eq!(
+            response.result.unwrap()["operations"],
+            json!(["status", "preflight"])
+        );
+
+        let response = handle_request_with(&request("preflight"), test_report);
+        assert!(response.ok);
+        assert_eq!(response.result.unwrap()["ready"], true);
+    }
+
+    #[test]
+    fn arbitrary_commands_arguments_and_fields_are_rejected() {
+        for body in [
+            request("exec"),
+            br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":"status","command":"sh"}"#.to_vec(),
+            br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":{"name":"status","args":["--root"]}}"#.to_vec(),
+        ] {
+            let response = handle_request_with(&body, test_report);
+            assert!(!response.ok);
+            assert_eq!(response.error.unwrap().code, "invalid_request");
+        }
+    }
+
+    #[test]
+    fn protocol_version_identity_and_size_fail_closed() {
+        let invalid_version = String::from_utf8(request("status"))
+            .unwrap()
+            .replace(HOST_PROTOCOL, "deplj.host.v2");
+        assert_eq!(
+            handle_request_with(invalid_version.as_bytes(), test_report)
+                .error
+                .unwrap()
+                .code,
+            "unsupported_protocol"
+        );
+        assert_eq!(
+            handle_request_with(&vec![b'x'; MAX_REQUEST_BYTES + 1], test_report)
+                .error
+                .unwrap()
+                .code,
+            "request_too_large"
+        );
+        let invalid_id = String::from_utf8(request("status"))
+            .unwrap()
+            .replace("018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001", "not-a-uuid");
+        assert_eq!(
+            handle_request_with(invalid_id.as_bytes(), test_report)
+                .error
+                .unwrap()
+                .code,
+            "invalid_request_id"
+        );
+    }
+}
