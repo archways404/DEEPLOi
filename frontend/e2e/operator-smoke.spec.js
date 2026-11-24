@@ -702,6 +702,19 @@ test('disconnecting a cluster is explicit and never claims to destroy workloads'
   await expect(page.getByRole('heading', { name: 'Connect a Kubernetes control plane' })).toBeVisible()
 })
 
+test('managed cluster ownership cannot fall through the external disconnect path', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Managed home', provider: 'kubernetes', ownership_class: 'managed', distribution: 'k3s', status: 'connected', kubernetes_version: 'v1.37.2+k3s1', node_count: 1, managed_lifecycle: { helper_instance_id: 'helper-1', status: 'healthy', k3s_version: 'v1.37.2+k3s1', last_backup_at: null } }] } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 1, ready: 1 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0 }, capacity: { metrics_available: true, cpu_percent: 8, memory_percent: 14 }, namespaces: [], workloads: [], nodes: [{ name: 'managed-home', ready: true, pods: 0 }], pods: [], issues: [] } }))
+
+  await page.goto('/clusters')
+  await expect(page.getByText('Managed · k3s', { exact: true })).toBeVisible()
+  await expect(page.getByText('Lifecycle · Healthy', { exact: true })).toBeVisible()
+  await expect(page.getByText('Backup · Required', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Disconnect' })).toBeDisabled()
+})
+
 test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { demo_mode: true, items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))

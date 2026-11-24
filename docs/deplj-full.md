@@ -35,6 +35,10 @@ The browser and current DEPLj worker are not a host root boundary. The future se
 
 No UI endpoint may claim to install, upgrade, repair, restore, or uninstall a managed cluster before that boundary and its failure tests exist.
 
+## Durable ownership record
+
+The database has a separate `managed_cluster_installations` record for helper-owned lifecycle evidence: helper instance, lifecycle state, exact k3s version and digest, non-secret configuration, current operation summary, last backup identity/time, and available upgrade version. A cluster cannot be relabeled `managed` until that record exists. The public external-cluster endpoint refuses to update a managed record, and the ordinary disconnect path refuses managed ownership even when no workloads are assigned. The UI shows lifecycle and backup state and disables external disconnect. A future authenticated helper must be the only writer that creates and advances this record.
+
 ## Remaining acceptance
 
 The preflight milestone does not complete DEPLj Full. Installation, least-privilege cluster credentials, managed ownership records, health verification, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

@@ -587,6 +587,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn managed_cluster_ownership_requires_lifecycle_evidence() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("managed-cluster.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = SqlitePoolOptions::new().connect(&url).await.unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,status,created_at,updated_at) VALUES ('cluster-1','Managed home','kubernetes','external','k3s','connected','now','now')")
+            .execute(&pool).await.unwrap();
+
+        let forged_insert = sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,status,created_at,updated_at) VALUES ('forged','Forged','kubernetes','managed','k3s','connected','now','now')")
+            .execute(&pool)
+            .await;
+        assert!(forged_insert.is_err());
+
+        let forged =
+            sqlx::query("UPDATE clusters SET ownership_class='managed' WHERE id='cluster-1'")
+                .execute(&pool)
+                .await;
+        assert!(forged.is_err());
+
+        sqlx::query("INSERT INTO managed_cluster_installations(cluster_id,helper_instance_id,lifecycle_status,k3s_version,k3s_sha256,configuration_json,created_at,updated_at) VALUES ('cluster-1','helper-1','healthy','v1.37.2+k3s1','265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda','{}','now','now')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE clusters SET ownership_class='managed' WHERE id='cluster-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ownership: String =
+            sqlx::query_scalar("SELECT ownership_class FROM clusters WHERE id='cluster-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ownership, "managed");
+
+        let orphaned =
+            sqlx::query("DELETE FROM managed_cluster_installations WHERE cluster_id='cluster-1'")
+                .execute(&pool)
+                .await;
+        assert!(orphaned.is_err());
+
+        let disconnected = sqlx::query("DELETE FROM clusters WHERE id='cluster-1'")
+            .execute(&pool)
+            .await;
+        assert!(disconnected.is_err());
+    }
+
+    #[tokio::test]
     async fn demo_seed_exercises_every_operational_issue_class() {
         let directory = tempdir().unwrap();
         let database = directory.path().join("demo.db");

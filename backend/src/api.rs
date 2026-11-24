@@ -1341,7 +1341,7 @@ async fn list_clusters(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,status,kubernetes_version,node_count,last_checked_at,last_error,created_at,updated_at,kubeconfig_secret_id IS NOT NULL configured FROM clusters ORDER BY name")
+    let rows = sqlx::query("SELECT c.id,c.name,c.provider,c.ownership_class,c.distribution,c.auth_mode,c.connection_capabilities_json,c.server_url,c.context_name,c.default_namespace,c.status,c.kubernetes_version,c.node_count,c.last_checked_at,c.last_error,c.created_at,c.updated_at,c.kubeconfig_secret_id IS NOT NULL configured,m.helper_instance_id,m.lifecycle_status,m.k3s_version managed_k3s_version,m.k3s_sha256 managed_k3s_sha256,m.configuration_json managed_configuration_json,m.current_operation_json managed_operation_json,m.last_backup_id,m.last_backup_at,m.upgrade_version FROM clusters c LEFT JOIN managed_cluster_installations m ON m.cluster_id=c.id ORDER BY c.name")
         .fetch_all(&state.db).await?;
     let items = rows
         .into_iter()
@@ -1365,6 +1365,17 @@ async fn list_clusters(
                 "configured":row.get::<i64,_>("configured") != 0,
                 "created_at":row.get::<String,_>("created_at"),
                 "updated_at":row.get::<String,_>("updated_at")
+                ,"managed_lifecycle":row.get::<Option<String>,_>("helper_instance_id").map(|helper_instance_id|json!({
+                    "helper_instance_id":helper_instance_id,
+                    "status":row.get::<Option<String>,_>("lifecycle_status"),
+                    "k3s_version":row.get::<Option<String>,_>("managed_k3s_version"),
+                    "k3s_sha256":row.get::<Option<String>,_>("managed_k3s_sha256"),
+                    "configuration":row.get::<Option<String>,_>("managed_configuration_json").and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(||json!({})),
+                    "current_operation":row.get::<Option<String>,_>("managed_operation_json").and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(||json!({})),
+                    "last_backup_id":row.get::<Option<String>,_>("last_backup_id"),
+                    "last_backup_at":row.get::<Option<String>,_>("last_backup_at"),
+                    "upgrade_version":row.get::<Option<String>,_>("upgrade_version")
+                }))
             })
         })
         .collect::<Vec<_>>();
@@ -1783,11 +1794,20 @@ async fn upsert_cluster(
             .fetch_optional(&state.db)
             .await?
             .flatten();
-    let existing_profile =
-        sqlx::query("SELECT server_url,context_name,auth_mode FROM clusters WHERE id=?")
-            .bind(&id)
-            .fetch_optional(&state.db)
-            .await?;
+    let existing_profile = sqlx::query(
+        "SELECT server_url,context_name,auth_mode,ownership_class FROM clusters WHERE id=?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?;
+    if existing_profile
+        .as_ref()
+        .is_some_and(|row| row.get::<String, _>("ownership_class") == "managed")
+    {
+        return Err(ApiError::conflict(
+            "Managed clusters can only be changed through the authenticated host lifecycle",
+        ));
+    }
     let mut server_url = existing_profile
         .as_ref()
         .and_then(|row| row.get::<Option<String>, _>("server_url"));
@@ -1818,7 +1838,7 @@ async fn upsert_cluster(
             "A safe embedded-credential kubeconfig is required",
         ));
     }
-    sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,'kubernetes','external',?,?,?,?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider='kubernetes',ownership_class='external',distribution=excluded.distribution,auth_mode=excluded.auth_mode,connection_capabilities_json=excluded.connection_capabilities_json,server_url=excluded.server_url,context_name=excluded.context_name,default_namespace=excluded.default_namespace,kubeconfig_secret_id=COALESCE(excluded.kubeconfig_secret_id,clusters.kubeconfig_secret_id),status='not_tested',last_error=NULL,updated_at=excluded.updated_at")
+    sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,'kubernetes','external',?,?,?,?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider='kubernetes',distribution=excluded.distribution,auth_mode=excluded.auth_mode,connection_capabilities_json=excluded.connection_capabilities_json,server_url=excluded.server_url,context_name=excluded.context_name,default_namespace=excluded.default_namespace,kubeconfig_secret_id=COALESCE(excluded.kubeconfig_secret_id,clusters.kubeconfig_secret_id),status='not_tested',last_error=NULL,updated_at=excluded.updated_at")
         .bind(&id).bind(input.name.trim()).bind(distribution).bind(&auth_mode)
         .bind(json!({"safe_embedded_credentials":true,"exec_auth":false,"file_credentials":false}).to_string())
         .bind(&server_url).bind(&context_name).bind(namespace).bind(secret_id).bind(&now).bind(&now).execute(&state.db).await?;
@@ -1853,6 +1873,11 @@ async fn disconnect_cluster_records(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    if row.get::<String, _>("ownership_class") == "managed" {
+        return Err(ApiError::conflict(
+            "Managed clusters require a verified backup and the reviewed uninstall lifecycle",
+        ));
+    }
     let assigned_environments: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM environments WHERE cluster_id=?")
             .bind(id)
@@ -7268,6 +7293,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cluster_count, 1);
+    }
+
+    #[tokio::test]
+    async fn managed_cluster_cannot_use_external_disconnect() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("managed-disconnect.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,status,created_at,updated_at) VALUES ('cluster-1','Managed','kubernetes','external','k3s','connected','now','now')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO managed_cluster_installations(cluster_id,helper_instance_id,lifecycle_status,k3s_version,k3s_sha256,created_at,updated_at) VALUES ('cluster-1','helper-1','healthy','v1.37.2+k3s1','265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda','now','now')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE clusters SET ownership_class='managed' WHERE id='cluster-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let error = disconnect_cluster_records(&pool, "cluster-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert!(error.message.contains("reviewed uninstall"));
     }
 
     #[test]
