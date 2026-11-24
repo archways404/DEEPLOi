@@ -111,6 +111,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/integrations/{id}/test", post(test_integration))
         .route("/routes", get(list_routes).post(upsert_route))
+        .route("/routes/{id}", delete(delete_route))
         .route("/routes/{id}/preview", post(preview_route))
         .route("/routes/{id}/reconcile", post(reconcile_route))
         .route("/deployments", get(list_deployments))
@@ -3897,6 +3898,63 @@ async fn reconcile_route(
     )
     .await?;
     Ok(axum::Json(json!({"items":results,"release_id":release_id})))
+}
+
+async fn delete_route(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let route = sqlx::query("SELECT domain,external_resource_id FROM routes WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Route not found"))?;
+    let external_resource_id: Option<String> = route.get("external_resource_id");
+    let reconciled = if external_resource_id.is_some() {
+        crate::ingress::remove_route(&state, &id)
+            .await
+            .map_err(|error| ApiError::conflict(error.to_string()))?
+    } else {
+        None
+    };
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM routes WHERE id=?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(external_resource_id) = &external_resource_id {
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM routes WHERE external_resource_id=?")
+                .bind(external_resource_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if remaining == 0 {
+            sqlx::query(
+                "DELETE FROM external_resources WHERE external_id=? AND owner_marker='deplj'",
+            )
+            .bind(external_resource_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "route.delete",
+        "route",
+        Some(&id),
+        "success",
+        json!({"domain":route.get::<String,_>("domain"),"reconciled":reconciled}),
+    )
+    .await?;
+    Ok(axum::Json(
+        json!({"status":"deleted","reconciled":reconciled}),
+    ))
 }
 
 async fn list_deployments(

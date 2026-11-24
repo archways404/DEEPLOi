@@ -42,7 +42,7 @@ This checklist is the release gate. A tag is a production release only when ever
 
 ## Integration contracts
 
-- [ ] Target Nginx UI version passes connection, create/update, validation, reload, ownership-marker, drift, and delete checks from `docs/integration-contracts.md`.
+- [x] Target Nginx UI version passes connection, create/update, validation, reload, ownership-marker, drift, and delete checks from `docs/integration-contracts.md`. `deploy/lab/Invoke-NginxUiContractAcceptance.ps1` bootstraps an isolated Nginx UI `v3.0.3`, creates a short-lived `api:write` token, proves dry-run rendering, real HTTP routing, generation updates, Nginx validation/reload, forced-file drift repair, owner-conflict rejection, managed deletion, token non-disclosure, and project cleanup.
 - [ ] Target VoidAuth version either passes service-credential automation checks or remains visibly `manual_action_required`.
 - [x] GitHub webhook HMAC, delivery deduplication, repository binding, branch/trigger mapping, and duplicate-release behavior pass against a disposable project. `deploy/lab/Invoke-GitHubWebhookAcceptance.ps1` rejected invalid signatures, repository substitution, and malformed SHAs; ignored manual and unmatched branches; atomically collapsed concurrent release-identity duplicates, delivery retries, and active duplicates; deployed anonymous fixture commit `59de32fd44f50ba06926a43d90b567e33aa39236`; kept the webhook secret out of release, log, and audit evidence; and cleaned up.
 

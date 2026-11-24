@@ -18,6 +18,8 @@ DEPLj treats every external system as an observed capability set, not as a versi
 
 Arbitrary Nginx directives are never accepted from project forms. Administrator snippet paths require an allow-list. A failed config test, reload, or public verification leaves the old managed route in service and records recovery-required state.
 
+The disposable contract gate targets Nginx UI `v3.0.3`. It configures the documented `sites-enabled` include, uses a short-lived `api:write` service token, and verifies the full DEPLj-owned ingress lifecycle with `force=false`. Deleting the last route for a domain removes the owned ingress before DEPLj clears its external-resource record; deleting one path from a multi-path domain reconciles the remaining desired paths first.
+
 ## VoidAuth manual fallback
 
 The fallback presents the normalized domain/path, selected groups, optional MFA/session policy, and the configured Nginx include. Completion requires a challenge check. Merely saving the route does not clear `manual_action_required`.

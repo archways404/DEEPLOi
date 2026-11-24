@@ -106,6 +106,45 @@ pub async fn preview_environment_routes(
     Ok(previews)
 }
 
+pub async fn remove_route(state: &AppState, route_id: &str) -> Result<Option<ReconcileResult>> {
+    let route = sqlx::query("SELECT environment_id,domain FROM routes WHERE id=?")
+        .bind(route_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("route {route_id} was not found"))?;
+    let environment_id: String = route.get("environment_id");
+    let domain: String = route.get("domain");
+    let integration = load_integration(state).await?;
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM routes WHERE environment_id=? AND domain=? AND id<>?",
+    )
+    .bind(&environment_id)
+    .bind(&domain)
+    .bind(route_id)
+    .fetch_one(&state.db)
+    .await?;
+    if remaining == 0 {
+        delete_ingress(state, &integration, &domain).await?;
+        return Ok(None);
+    }
+
+    let release_id: String = sqlx::query_scalar(
+        "SELECT release_id FROM deployments WHERE environment_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(&environment_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("route {route_id} has no active deployment to reconcile"))?;
+    let routes = load_targets(state, &environment_id, &release_id)
+        .await?
+        .into_iter()
+        .filter(|route| route.id != route_id)
+        .collect::<Vec<_>>();
+    Ok(Some(
+        reconcile_domain(state, &integration, &domain, &routes, false).await?,
+    ))
+}
+
 async fn load_targets(
     state: &AppState,
     environment_id: &str,
@@ -312,6 +351,41 @@ async fn send_upsert(
         bail!("Nginx UI returned HTTP {status}: {message}");
     }
     Ok(value)
+}
+
+async fn delete_ingress(state: &AppState, integration: &Integration, domain: &str) -> Result<()> {
+    let name = ingress_name(domain);
+    let url = format!(
+        "{}/api/ingresses/{name}?owner={OWNER}&purge_cert=0",
+        integration.base_url
+    );
+    let response = state
+        .http
+        .delete(url)
+        .bearer_auth(&integration.token)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .context("contacting Nginx UI to delete an ingress")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    let status = response.status();
+    let bytes = response
+        .bytes()
+        .await
+        .context("reading the Nginx UI delete response")?;
+    if !status.is_success() {
+        let value = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
+            json!({"message": String::from_utf8_lossy(&bytes).chars().take(512).collect::<String>()})
+        });
+        let message = value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Nginx UI rejected the ingress deletion");
+        bail!("Nginx UI returned HTTP {status}: {message}");
+    }
+    Ok(())
 }
 
 fn build_ingress(domain: &str, routes: &[RouteTarget]) -> Result<(String, Value, String)> {

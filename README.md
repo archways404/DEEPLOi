@@ -20,6 +20,7 @@ Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separat
 - GitHub webhook HMAC validation, delivery deduplication, repository/environment matching, and queued-release superseding.
 - GitHub, Nginx UI, and VoidAuth connection/capability probes. VoidAuth falls back to explicit manual action when no safe service credential exists.
 - Idempotent Nginx UI managed-ingress writes with stable ownership, dry-run previews, multi-path hosts, observed state, and traffic switching before active-release mutation.
+- Managed route removal that updates shared multi-path ingresses or deletes the final owned ingress before releasing its external-resource record, allowing safe project cleanup without orphaned proxy configuration.
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
 - Unified application inventory across direct Docker/Compose deployments and managed Kubernetes applications, with runtime filtering, real request-latency visualization, traffic ownership, application flow, and working deploy-path shortcuts.
 - A destination command center that presents local Docker and connected clusters as explicit placement targets with capacity, ownership, security policy, service, port, and traffic-flow context.
@@ -37,6 +38,7 @@ Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separat
 - A pinned public-source acceptance path that performs an exact-SHA Dockerfile build on the separate Linux daemon, proves successful stdout and stderr remain bounded and secret-redacted, waits for HTTP readiness and promotion, then removes every owned fixture resource.
 - A deterministic exact-SHA Compose acceptance path with 16 host-authority rejection cases, a healthy two-service deployment, service-named live terminal streams, positive runtime-secret redaction evidence, and owned-resource cleanup.
 - A signed GitHub webhook acceptance path covering HMAC rejection, repository binding, push/manual branch policy, delivery retry deduplication, atomic release-identity idempotency before and after promotion, secret non-disclosure, and cleanup.
+- A pinned Nginx UI `v3.0.3` contract path covering scoped token authentication, preview, create/update, live routing, validation/reload, ownership conflicts, drift repair, managed deletion, and cleanup.
 
 ## Security boundary
 

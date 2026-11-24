@@ -135,6 +135,28 @@ services:
       retries: 18
       start_period: 15s
 
+  nginx-ui-contract:
+    profiles: ["nginx-contract"]
+    image: uozi/nginx-ui:v3.0.3
+    restart: "no"
+    environment:
+      NGINX_UI_NODE_SKIP_INSTALLATION: "true"
+      NGINX_UI_PREDEFINED_USER_NAME: "deplj-contract"
+      NGINX_UI_PREDEFINED_USER_PASSWORD: "deplj-contract-only-password"
+      NGINX_UI_INGRESS_ALLOWED_BACKENDS: "172.16.0.0/12"
+    ports:
+      - "127.0.0.1:8087:9000"
+      - "127.0.0.1:8088:80"
+    volumes:
+      - /etc/nginx
+      - /etc/nginx-ui
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/api/install || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+
 volumes:
   deplj_lab_data:
   deplj_restore_data:
