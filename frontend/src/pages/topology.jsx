@@ -47,7 +47,7 @@ export function TopologyPage() {
     </header>
 
     <Card tone="raised" className="grid gap-4 p-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(15rem,0.65fr)_minmax(0,1fr)_auto] xl:items-end">
-      <SelectField label="Cluster" value={selectedId} onChange={(id) => { setSelectedClusterId(id); setNamespace('all') }} options={clusters.map((item) => ({ value: item.id, label: item.name, detail: `${item.provider} · ${item.kubernetes_version || 'version unknown'}` }))} />
+      <SelectField label="Cluster" value={selectedId} onChange={(id) => { setSelectedClusterId(id); setNamespace('all') }} options={clusters.map((item) => ({ value: item.id, label: item.name, detail: `${item.ownership_class || 'external'} · ${item.distribution || 'generic'} · ${item.kubernetes_version || 'version unknown'}` }))} />
       <SelectField label="Namespace" value={namespace} onChange={setNamespace} options={namespaceOptions} />
       <div className="min-w-0 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2.5"><div className="flex flex-wrap items-center gap-2"><Status value={selectedCluster?.status || 'not_tested'} /><span className="font-mono text-xs font-semibold">{selectedCluster?.kubernetes_version || 'Not probed'}</span></div><p className="mt-1 truncate text-xs text-muted">{selectedCluster?.server_url || 'API endpoint stored in kubeconfig'}</p></div>
       <Button variant="secondary" size="sm" loading={overview.isFetching} onClick={() => overview.refetch()}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button>

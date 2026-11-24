@@ -139,6 +139,10 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
 
 async fn seed_demo_kubernetes_scaling_data(pool: &SqlitePool) -> Result<()> {
     let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE clusters SET provider='kubernetes',ownership_class='external',distribution='k3s',connection_capabilities_json='{}',updated_at=? WHERE id IN ('demo-cluster-edge','demo-cluster-recovery')")
+        .bind(&now)
+        .execute(pool)
+        .await?;
     let components = json!([
         {
             "name":"web","role":"stateless","workload":"Deployment","replicas":2,

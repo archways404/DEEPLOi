@@ -29,7 +29,7 @@ use crate::{
     AppState, adapters, application_manifest,
     db::audit,
     domain::{SourceStrategy, image_digest, normalize_domain, validate_slug},
-    jobs, observability,
+    jobs, kubernetes, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
 };
 
@@ -61,6 +61,7 @@ pub fn router(state: AppState) -> Router {
             delete(delete_docker_destination),
         )
         .route("/clusters", get(list_clusters).post(upsert_cluster))
+        .route("/clusters/{id}", delete(disconnect_cluster))
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
         .route(
@@ -1320,7 +1321,7 @@ struct ClusterInput {
     id: Option<String>,
     name: String,
     provider: String,
-    server_url: Option<String>,
+    distribution: Option<String>,
     context_name: Option<String>,
     default_namespace: Option<String>,
     kubeconfig: Option<String>,
@@ -1331,7 +1332,7 @@ async fn list_clusters(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT id,name,provider,server_url,context_name,default_namespace,status,kubernetes_version,node_count,last_checked_at,last_error,created_at,updated_at,kubeconfig_secret_id IS NOT NULL configured FROM clusters ORDER BY name")
+    let rows = sqlx::query("SELECT id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,status,kubernetes_version,node_count,last_checked_at,last_error,created_at,updated_at,kubeconfig_secret_id IS NOT NULL configured FROM clusters ORDER BY name")
         .fetch_all(&state.db).await?;
     let items = rows
         .into_iter()
@@ -1340,6 +1341,10 @@ async fn list_clusters(
                 "id":row.get::<String,_>("id"),
                 "name":row.get::<String,_>("name"),
                 "provider":row.get::<String,_>("provider"),
+                "ownership_class":row.get::<String,_>("ownership_class"),
+                "distribution":row.get::<String,_>("distribution"),
+                "auth_mode":row.get::<Option<String>,_>("auth_mode"),
+                "connection_capabilities":serde_json::from_str::<Value>(&row.get::<String,_>("connection_capabilities_json")).unwrap_or(json!({})),
                 "server_url":row.get::<Option<String>,_>("server_url"),
                 "context_name":row.get::<Option<String>,_>("context_name"),
                 "default_namespace":row.get::<String,_>("default_namespace"),
@@ -1365,7 +1370,7 @@ async fn metrics_server_plan(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row = sqlx::query("SELECT name,provider,kubernetes_version FROM clusters WHERE id=?")
+    let row = sqlx::query("SELECT name,provider,ownership_class,distribution,kubernetes_version FROM clusters WHERE id=?")
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -1374,6 +1379,8 @@ async fn metrics_server_plan(
         &id,
         &row.get::<String, _>("name"),
         &row.get::<String, _>("provider"),
+        &row.get::<String, _>("ownership_class"),
+        &row.get::<String, _>("distribution"),
         row.get::<Option<String>, _>("kubernetes_version")
             .as_deref(),
     )))
@@ -1383,6 +1390,8 @@ fn build_metrics_server_plan(
     cluster_id: &str,
     cluster_name: &str,
     provider: &str,
+    ownership: &str,
+    distribution: &str,
     kubernetes_version: Option<&str>,
 ) -> Value {
     let minor = kubernetes_version.and_then(kubernetes_minor_version);
@@ -1399,7 +1408,7 @@ fn build_metrics_server_plan(
     };
     let Some((version, checksum)) = release else {
         return json!({
-            "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":"external",
+            "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":ownership,"distribution":distribution,
             "kubernetes_version":kubernetes_version,"compatible":false,"requires_explicit_action":true,
             "detail":match minor { Some(value) => format!("Kubernetes 1.{value} is outside DEPLj's reviewed Metrics Server compatibility range"), None => "Test the cluster connection so DEPLj can select a compatible Metrics Server release".into() },
             "steps":[]
@@ -1418,7 +1427,7 @@ fn build_metrics_server_plan(
         "kubectl top nodes".into(),
     ];
     json!({
-        "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":"external",
+        "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":ownership,"distribution":distribution,
         "kubernetes_version":kubernetes_version,"compatible":true,"requires_explicit_action":true,
         "release":{"version":version,"manifest_url":manifest_url,"sha256":checksum,"file":file},
         "detail":"Review the upstream manifest and kubectl diff before explicitly applying it. DEPLj will not run these commands on an external cluster.",
@@ -1656,6 +1665,17 @@ async fn upsert_cluster(
     if !["k3s", "kubernetes"].contains(&input.provider.as_str()) {
         return Err(ApiError::bad_request("Provider must be k3s or kubernetes"));
     }
+    let distribution = if input.provider == "k3s" {
+        "k3s"
+    } else {
+        input.distribution.as_deref().unwrap_or("generic").trim()
+    };
+    const DISTRIBUTIONS: &[&str] = &[
+        "k3s", "rke2", "k0s", "kubeadm", "microk8s", "talos", "eks", "aks", "gke", "generic",
+    ];
+    if !DISTRIBUTIONS.contains(&distribution) {
+        return Err(ApiError::bad_request("Unsupported Kubernetes distribution"));
+    }
     let namespace = input
         .default_namespace
         .as_deref()
@@ -1674,12 +1694,27 @@ async fn upsert_cluster(
             .fetch_optional(&state.db)
             .await?
             .flatten();
+    let existing_profile =
+        sqlx::query("SELECT server_url,context_name,auth_mode FROM clusters WHERE id=?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
+    let mut server_url = existing_profile
+        .as_ref()
+        .and_then(|row| row.get::<Option<String>, _>("server_url"));
+    let mut context_name = existing_profile
+        .as_ref()
+        .and_then(|row| row.get::<Option<String>, _>("context_name"));
+    let mut auth_mode = existing_profile
+        .as_ref()
+        .and_then(|row| row.get::<Option<String>, _>("auth_mode"));
     if let Some(kubeconfig) = input.kubeconfig.filter(|value| !value.trim().is_empty()) {
-        if !kubeconfig.contains("apiVersion:") || !kubeconfig.contains("clusters:") {
-            return Err(ApiError::bad_request(
-                "Kubeconfig does not look like a Kubernetes configuration",
-            ));
-        }
+        let profile =
+            kubernetes::validate_kubeconfig(kubeconfig.as_bytes(), input.context_name.as_deref())
+                .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        server_url = Some(profile.server_url);
+        context_name = Some(profile.context_name);
+        auth_mode = Some(profile.auth_mode);
         let sid = secret_id
             .clone()
             .unwrap_or_else(|| Uuid::now_v7().to_string());
@@ -1689,8 +1724,15 @@ async fn upsert_cluster(
         secret_id = sqlx::query_scalar("SELECT id FROM secrets WHERE scope_type='cluster' AND scope_id=? AND name='kubeconfig'")
             .bind(&id).fetch_optional(&state.db).await?;
     }
-    sqlx::query("INSERT INTO clusters(id,name,provider,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,server_url=excluded.server_url,context_name=excluded.context_name,default_namespace=excluded.default_namespace,kubeconfig_secret_id=COALESCE(excluded.kubeconfig_secret_id,clusters.kubeconfig_secret_id),status='not_tested',last_error=NULL,updated_at=excluded.updated_at")
-        .bind(&id).bind(input.name.trim()).bind(&input.provider).bind(input.server_url.as_deref().map(str::trim).filter(|value|!value.is_empty())).bind(input.context_name.as_deref().map(str::trim).filter(|value|!value.is_empty())).bind(namespace).bind(secret_id).bind(&now).bind(&now).execute(&state.db).await?;
+    if secret_id.is_none() {
+        return Err(ApiError::bad_request(
+            "A safe embedded-credential kubeconfig is required",
+        ));
+    }
+    sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,'kubernetes','external',?,?,?,?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider='kubernetes',ownership_class='external',distribution=excluded.distribution,auth_mode=excluded.auth_mode,connection_capabilities_json=excluded.connection_capabilities_json,server_url=excluded.server_url,context_name=excluded.context_name,default_namespace=excluded.default_namespace,kubeconfig_secret_id=COALESCE(excluded.kubeconfig_secret_id,clusters.kubeconfig_secret_id),status='not_tested',last_error=NULL,updated_at=excluded.updated_at")
+        .bind(&id).bind(input.name.trim()).bind(distribution).bind(&auth_mode)
+        .bind(json!({"safe_embedded_credentials":true,"exec_auth":false,"file_credentials":false}).to_string())
+        .bind(&server_url).bind(&context_name).bind(namespace).bind(secret_id).bind(&now).bind(&now).execute(&state.db).await?;
     audit(
         &state.db,
         "user",
@@ -1699,10 +1741,103 @@ async fn upsert_cluster(
         "cluster",
         Some(&id),
         "success",
-        json!({"provider":input.provider,"namespace":namespace}),
+        json!({"provider":"kubernetes","ownership_class":"external","distribution":distribution,"auth_mode":auth_mode,"namespace":namespace}),
     )
     .await?;
     Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ClusterDisconnectSummary {
+    ownership_class: String,
+    applications_removed: i64,
+    secrets_removed: u64,
+}
+
+async fn disconnect_cluster_records(
+    pool: &sqlx::SqlitePool,
+    id: &str,
+) -> ApiResult<ClusterDisconnectSummary> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query("SELECT ownership_class,kubeconfig_secret_id FROM clusters WHERE id=?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    let busy: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM kubernetes_applications WHERE cluster_id=? AND status IN ('queued','applying')",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if busy > 0 {
+        return Err(ApiError::conflict(
+            "Wait for active application operations to finish before disconnecting this cluster",
+        ));
+    }
+    let applications_removed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM kubernetes_applications WHERE cluster_id=?")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let secret_id: Option<String> = row.get("kubeconfig_secret_id");
+    sqlx::query("DELETE FROM clusters WHERE id=?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let secrets_removed = if let Some(secret_id) = secret_id {
+        sqlx::query("DELETE FROM secrets WHERE id=? AND scope_type='cluster' AND scope_id=?")
+            .bind(secret_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+    } else {
+        0
+    };
+    let summary = ClusterDisconnectSummary {
+        ownership_class: row.get("ownership_class"),
+        applications_removed,
+        secrets_removed,
+    };
+    tx.commit().await?;
+    Ok(summary)
+}
+
+async fn disconnect_cluster(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let summary = disconnect_cluster_records(&state.db, &id).await?;
+    let detail = json!({
+        "ownership_class":summary.ownership_class,
+        "applications_removed":summary.applications_removed,
+        "secrets_removed":summary.secrets_removed,
+        "cluster_destroyed":false,
+        "external_resources_changed":false
+    });
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.disconnect",
+        "cluster",
+        Some(&id),
+        "success",
+        detail.clone(),
+    )
+    .await?;
+    Ok(axum::Json(json!({
+        "disconnected":true,
+        "cluster_destroyed":false,
+        "external_resources_changed":false,
+        "removed_bookkeeping":{
+            "applications":summary.applications_removed,
+            "secrets":summary.secrets_removed
+        }
+    })))
 }
 
 async fn test_cluster(
@@ -1719,40 +1854,28 @@ async fn test_cluster(
             json!({"reachable":true,"version":"v1.32.3+k3s1","nodes":3,"detail":"Simulated k3s control plane is healthy"}),
         ));
     }
-    let row = sqlx::query("SELECT c.context_name,s.nonce,s.ciphertext FROM clusters c LEFT JOIN secrets s ON s.id=c.kubeconfig_secret_id WHERE c.id=?")
-        .bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Cluster not found"))?;
-    let nonce: Option<Vec<u8>> = row.get("nonce");
-    let ciphertext: Option<Vec<u8>> = row.get("ciphertext");
-    let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
-        return Err(ApiError::bad_request(
-            "Add a kubeconfig before testing this cluster",
-        ));
-    };
-    let plaintext = state.vault.decrypt(&nonce, &ciphertext)?;
-    let runtime_dir = state.config.data_dir.join("runtime");
-    fs::create_dir_all(&runtime_dir).map_err(anyhow::Error::from)?;
-    let path = runtime_dir.join(format!("kubeconfig-{}.yaml", Uuid::now_v7()));
-    fs::write(&path, plaintext.as_slice()).map_err(anyhow::Error::from)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(anyhow::Error::from)?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM clusters WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("Cluster not found"));
     }
-    let mut command = tokio::process::Command::new("kubectl");
-    command.arg("--kubeconfig").arg(&path);
-    if let Some(context) = row.get::<Option<String>, _>("context_name") {
-        command.arg("--context").arg(context);
-    }
-    let output = command
-        .args(["version", "--output=json", "--request-timeout=10s"])
-        .output()
-        .await;
-    let _ = fs::remove_file(&path);
+    let output = kubernetes::run_kubectl(
+        &state,
+        &id,
+        &[
+            "version".into(),
+            "--output=json".into(),
+            "--request-timeout=10s".into(),
+        ],
+        Duration::from_secs(15),
+    )
+    .await;
     let now = Utc::now().to_rfc3339();
     let (reachable, version, detail) = match output {
-        Ok(output) if output.status.success() => {
-            let value: Value = serde_json::from_slice(&output.stdout).unwrap_or(json!({}));
+        Ok(output) if output.success => {
+            let value: Value = serde_json::from_str(&output.stdout).unwrap_or(json!({}));
             let version = value
                 .pointer("/serverVersion/gitVersion")
                 .and_then(Value::as_str)
@@ -1763,11 +1886,7 @@ async fn test_cluster(
                 "Kubernetes API responded to kubectl".to_owned(),
             )
         }
-        Ok(output) => (
-            false,
-            None,
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ),
+        Ok(output) => (false, None, output.stderr.trim().to_owned()),
         Err(error) => (false, None, format!("kubectl could not run: {error}")),
     };
     sqlx::query("UPDATE clusters SET status=?,kubernetes_version=COALESCE(?,kubernetes_version),last_checked_at=?,last_error=?,updated_at=? WHERE id=?")
@@ -5969,7 +6088,14 @@ mod tests {
 
     #[test]
     fn metrics_server_plan_is_version_compatible_and_never_implicit() {
-        let k132 = build_metrics_server_plan("cluster-1", "Edge", "k3s", Some("v1.32.3+k3s1"));
+        let k132 = build_metrics_server_plan(
+            "cluster-1",
+            "Edge",
+            "kubernetes",
+            "external",
+            "k3s",
+            Some("v1.32.3+k3s1"),
+        );
         assert_eq!(k132.pointer("/release/version"), Some(&json!("v0.8.1")));
         assert_eq!(k132.pointer("/compatible"), Some(&json!(true)));
         assert_eq!(
@@ -5982,11 +6108,98 @@ mod tests {
                 "4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1"
             ))
         );
-        let k134 = build_metrics_server_plan("cluster-2", "Core", "kubernetes", Some("v1.34.0"));
+        let k134 = build_metrics_server_plan(
+            "cluster-2",
+            "Core",
+            "kubernetes",
+            "external",
+            "generic",
+            Some("v1.34.0"),
+        );
         assert_eq!(k134.pointer("/release/version"), Some(&json!("v0.9.1")));
-        let unknown = build_metrics_server_plan("cluster-3", "Unknown", "kubernetes", None);
+        let unknown = build_metrics_server_plan(
+            "cluster-3",
+            "Unknown",
+            "kubernetes",
+            "external",
+            "generic",
+            None,
+        );
         assert_eq!(unknown.pointer("/compatible"), Some(&json!(false)));
         assert_eq!(unknown["steps"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[tokio::test]
+    async fn disconnect_removes_only_deplj_connection_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("disconnect.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES ('secret-1','cluster','cluster-1','kubeconfig',X'00',X'01','now','now')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,kubeconfig_secret_id,status,created_at,updated_at) VALUES ('cluster-1','External cluster','kubernetes','external','k3s','secret-1','connected','now','now')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,status,created_at,updated_at) VALUES ('app-1','cluster-1','web','prod','---','hash','ready','now','now')")
+            .execute(&pool).await.unwrap();
+
+        let summary = disconnect_cluster_records(&pool, "cluster-1")
+            .await
+            .unwrap();
+        assert_eq!(summary.ownership_class, "external");
+        assert_eq!(summary.applications_removed, 1);
+        assert_eq!(summary.secrets_removed, 1);
+        let cluster_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clusters")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let application_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM kubernetes_applications")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let secret_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secrets")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((cluster_count, application_count, secret_count), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn disconnect_is_blocked_while_an_application_is_applying() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("busy-disconnect.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,status,created_at,updated_at) VALUES ('cluster-1','External cluster','kubernetes','external','generic','connected','now','now')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,status,created_at,updated_at) VALUES ('app-1','cluster-1','web','prod','---','hash','applying','now','now')")
+            .execute(&pool).await.unwrap();
+
+        let error = disconnect_cluster_records(&pool, "cluster-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        let cluster_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clusters")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cluster_count, 1);
     }
 
     #[test]

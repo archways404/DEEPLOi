@@ -423,7 +423,7 @@ test('an operator can follow traffic, routing, and combined runtime output', asy
 
 test('Kubernetes presents cluster health without requiring resource expertise', async ({ page }) => {
   await mockDashboard(page)
-  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'kubernetes', ownership_class: 'external', distribution: 'k3s', auth_mode: 'client_certificate', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: {
     observed_at: new Date().toISOString(),
     summary: { nodes: { total: 3, ready: 3 }, pods: { total: 20, ready: 19, warning: 1 }, deployments: { total: 7, ready: 6 }, statefulsets: 2, daemonsets: 2, services: 7, jobs: 4, horizontalpodautoscalers: 1 },
@@ -468,6 +468,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
 
   await page.goto('/clusters')
   await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
+  await expect(page.getByText('External · k3s', { exact: true })).toBeVisible()
   await expect(page.getByText('19 of 20 pods are ready')).toBeVisible()
   await expect(page.getByText('Worker is below target')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Automatic scaling' })).toBeVisible()
@@ -531,6 +532,59 @@ test('topology follows a request path and keeps a list alternative', async ({ pa
   await expect(page.getByRole('table')).toContainText('studio.example.test')
   await page.getByRole('button', { name: 'Pods' }).click()
   await expect(page.getByRole('table').getByRole('row')).toHaveCount(3)
+})
+
+test('cluster connection validates embedded credentials and records external ownership', async ({ page }) => {
+  await mockDashboard(page)
+  let connected = false
+  await page.unroute('**/api/clusters')
+  await page.route('**/api/clusters', async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      expect(body.provider).toBe('kubernetes')
+      expect(body.distribution).toBe('k3s')
+      expect(body.server_url).toBeUndefined()
+      expect(body.kubeconfig).toContain('token: test-token')
+      connected = true
+      return route.fulfill({ status: 201, json: { id: 'cluster-1' } })
+    }
+    return route.fulfill({ json: { items: connected ? [{ id: 'cluster-1', name: 'Lab cluster', provider: 'kubernetes', ownership_class: 'external', distribution: 'k3s', auth_mode: 'token', status: 'not_tested' }] : [] } })
+  })
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 0, ready: 0 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0 }, capacity: { metrics_available: false, detail: 'Not tested' }, namespaces: [], workloads: [], issues: [] } }))
+
+  await page.goto('/clusters?connect=true')
+  const dialog = page.getByRole('dialog', { name: 'Connect a Kubernetes control plane' })
+  await expect(dialog).toContainText('Exec plugins')
+  await dialog.getByLabel('Cluster name').fill('Lab cluster')
+  await dialog.getByRole('textbox', { name: /^Kubeconfig Embedded token/ }).fill('apiVersion: v1\nkind: Config\ncurrent-context: lab\nclusters:\n- name: lab\n  cluster:\n    server: https://192.0.2.10:6443\n    certificate-authority-data: Y2E=\ncontexts:\n- name: lab\n  context:\n    cluster: lab\n    user: operator\nusers:\n- name: operator\n  user:\n    token: test-token')
+  await dialog.getByRole('button', { name: 'Validate and connect' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText('External · k3s', { exact: true })).toBeVisible()
+})
+
+test('disconnecting a cluster is explicit and never claims to destroy workloads', async ({ page }) => {
+  await mockDashboard(page)
+  let disconnected = false
+  await page.unroute('**/api/clusters')
+  await page.route('**/api/clusters', async (route) => {
+    return route.fulfill({ json: { items: disconnected ? [] : [{ id: 'cluster-1', name: 'Edge k3s', provider: 'kubernetes', ownership_class: 'external', distribution: 'k3s', status: 'connected', node_count: 1 }] } })
+  })
+  await page.route('**/api/clusters/cluster-1', async (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    disconnected = true
+    return route.fulfill({ json: { disconnected: true, cluster_destroyed: false, external_resources_changed: false, removed_bookkeeping: { applications: 1, secrets: 1 } } })
+  })
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 1, ready: 1 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0 }, capacity: { metrics_available: false, detail: 'Not installed' }, namespaces: [], workloads: [], issues: [] } }))
+
+  await page.goto('/clusters')
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Disconnect external cluster' })
+  await expect(dialog).toContainText('Workloads remain running')
+  await expect(dialog).toContainText('does not delete namespaces, workloads, services, volumes, nodes, or the cluster itself')
+  await dialog.getByRole('button', { name: 'Disconnect cluster' }).click()
+  await expect(page.getByRole('heading', { name: 'Connect a Kubernetes control plane' })).toBeVisible()
 })
 
 test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) => {

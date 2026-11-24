@@ -29,7 +29,7 @@ Version 1.0.0 is the first production-ready DEPLj release. Its reproducible disp
 - A prioritized operational Issues queue that converts release, runtime, route, cluster, and job failures into ranked, contextual recovery actions.
 - A global `Ctrl`/`Cmd`+`K` command center with searchable navigation and direct entry into real deployment workflows.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
-- Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
+- Encrypted external Kubernetes connections with parsed embedded-credential kubeconfigs, revalidation before every `kubectl` call, explicit ownership/distribution metadata, safe disconnect semantics, health probes, and reviewed k3s bootstrap guidance.
 - A dedicated topology workspace derived from Kubernetes ownership, service selectors, ingress backends, configuration references, and persistent-volume mounts, with flow/namespace grouping, zoom, filters, health focus, keyboard navigation, and a list alternative.
 - Strict `deplj.yaml` parsing and Kubernetes plan generation for multi-component applications, with independently scalable stateless workloads, singleton stateful/database workloads, stable PVC identity, and one-shot migration jobs.
 - An observability workspace with live request metadata, a streaming syntax-highlighted terminal for combined or per-deployment output, route topology, host/process CPU, memory and disk I/O, Docker container samples, and SQLite pressure signals.
@@ -94,7 +94,9 @@ Open `http://localhost:8081`. The workspace contains three projects, including t
 
 ## Kubernetes technical preview
 
-Open **Kubernetes** in the console to connect an existing cluster or follow the k3s setup guide. DEPLj encrypts the submitted kubeconfig, invokes `kubectl` with a short-lived local file for capability checks, and reports the observed API version. The wizard shows commands but never installs software on another host automatically.
+Open **Kubernetes** in the console to connect an existing cluster or follow the k3s setup guide. Every current connection is classified as external infrastructure; `kubernetes` remains the workload engine while distribution metadata records k3s, RKE2, MicroK8s, a cloud service, or a generic conformant cluster. DEPLj parses the submitted kubeconfig and accepts only an embedded token or embedded client certificate/key for an HTTPS API server. Executable and legacy auth plugins, file-backed credentials, proxy URLs, basic authentication, and insecure TLS are rejected. The accepted document is encrypted, revalidated before every `kubectl` invocation, materialized as a short-lived local file, and never returned by the API. The wizard shows commands but never installs software on another host automatically.
+
+**Disconnect cluster** removes only DEPLj's encrypted credential and local application bookkeeping, and is blocked while an apply is queued or running. It never invokes `kubectl` or deletes namespaces, workloads, services, volumes, nodes, or the external cluster. The ownership and credential threat boundary is recorded in [`docs/kubernetes-connections.md`](docs/kubernetes-connections.md).
 
 Connected clusters have a guided operations overview for nodes, pods, Deployments, StatefulSets, DaemonSets, Services, Jobs, HorizontalPodAutoscalers, namespaces, capacity and actionable health issues. DEPLj reads resource state through the encrypted kubeconfig. Metrics Server is optional; health remains available when live CPU and memory usage are not. The overview probes the resource metrics API independently from basic cluster health, states whether utilization-based automatic scaling is available, and shows each HPA's current and desired replica count, bounds, observed utilization, and configured target without pretending that an accepted HPA is receiving metrics.
 

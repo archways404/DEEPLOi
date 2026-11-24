@@ -104,11 +104,11 @@ evidence are present in the same revision.
   classes, with discovered distribution metadata (for example k3s, RKE2, k0s,
   kubeadm, MicroK8s, Talos, EKS, AKS, GKE, or generic) rather than separate
   workload engines.
-- [ ] Initially support external certificate-, token-, and service-account-
+- [x] Initially support external certificate-, token-, and service-account-
   based kubeconfigs. Reject or explicitly gate kubeconfig `exec` authentication
   instead of executing arbitrary uploaded commands; add cloud-specific auth
   integrations only with a reviewed credential and plugin model.
-- [ ] Ensure cluster deletion in DEPLj removes only the stored connection and
+- [x] Ensure cluster deletion in DEPLj removes only the stored connection and
   DEPLj-owned bookkeeping unless the operator separately invokes an explicit,
   reviewed managed-cluster destruction workflow.
 - [ ] Add namespace-scoped service accounts/RBAC, secrets, resource quotas,
