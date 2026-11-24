@@ -96,7 +96,7 @@ evidence are present in the same revision.
 
 ### 5. Support multiple local and external cluster destinations
 
-- [ ] Allow any application/environment to select a destination cluster and a
+- [x] Allow any application/environment to select a destination cluster and a
   dedicated non-system namespace. Multiple applications may share a cluster,
   while applications requiring a harder failure/security boundary may select
   separate clusters.

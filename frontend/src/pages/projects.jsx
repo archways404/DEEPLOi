@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   CircleDashed,
+  CloudCog,
   Clock3,
   Code2,
   Container,
@@ -22,6 +23,7 @@ import {
   Plus,
   Rocket,
   RotateCcw,
+  Server,
   Settings2,
   ShieldCheck,
   TerminalSquare,
@@ -789,11 +791,16 @@ export function EnvironmentsPage() {
   const { project } = useOutletContext();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [placementEnvironment, setPlacementEnvironment] = useState(null);
+  const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
   const [form, setForm] = useState({
     name: "Development",
     slug: "development",
     branch_pattern: "dev",
     docker_destination_id: "",
+    runtime_engine: "docker",
+    cluster_id: "",
+    kubernetes_namespace: "",
   });
   const query = useQuery({
     queryKey: ["environments", project.id],
@@ -802,6 +809,10 @@ export function EnvironmentsPage() {
   const destinations = useQuery({
     queryKey: ["docker-destinations"],
     queryFn: queries.dockerDestinations,
+  });
+  const clusters = useQuery({
+    queryKey: ["clusters"],
+    queryFn: queries.clusters,
   });
   const mutation = useMutation({
     mutationFn: () =>
@@ -824,9 +835,44 @@ export function EnvironmentsPage() {
       setOpen(false);
     },
   });
-  if (query.isLoading || destinations.isLoading) return <LoadingState />;
-  if (query.error || destinations.error)
-    return <ErrorState error={query.error || destinations.error} />;
+  const placementMutation = useMutation({
+    mutationFn: () => api(`/environments/${placementEnvironment.id}`, {
+      method: "PUT",
+      body: {
+        name: placementEnvironment.name,
+        slug: placementEnvironment.slug,
+        branch_pattern: placementEnvironment.branch_pattern,
+        trigger_mode: placementEnvironment.trigger_mode,
+        auto_deploy: placementEnvironment.auto_deploy,
+        approval_required: placementEnvironment.approval_required,
+        preview_policy: placementEnvironment.preview_policy,
+        health_path: placementEnvironment.health_path,
+        readiness_timeout_seconds: placementEnvironment.readiness_timeout_seconds,
+        retention_count: placementEnvironment.retention_count,
+        resource_limits: placementEnvironment.resource_limits,
+        ...placement,
+      },
+    }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["environments", project.id] });
+      client.invalidateQueries({ queryKey: ["environments"] });
+      setPlacementEnvironment(null);
+    },
+  });
+  function openPlacement(item) {
+    setPlacementEnvironment(item);
+    setPlacement({
+      runtime_engine: item.runtime_engine || "docker",
+      docker_destination_id: item.docker_destination_id || "",
+      cluster_id: item.cluster_id || "",
+      kubernetes_namespace: item.kubernetes_namespace || `${project.slug}-${item.slug}`,
+    });
+    placementMutation.reset();
+  }
+  if (query.isLoading || destinations.isLoading || clusters.isLoading) return <LoadingState />;
+  if (query.error || destinations.error || clusters.error)
+    return <ErrorState error={query.error || destinations.error || clusters.error} />;
+  const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected");
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
@@ -880,13 +926,22 @@ export function EnvironmentsPage() {
                   {item.retention_count} releases
                 </dd>
               </div>
-              <div className="col-span-2">
-                <dt className="text-xs text-muted">Docker destination</dt>
-                <dd className="mt-1 font-medium">
-                  {item.docker_destination_name || "This DEPLj host"}
+              <div>
+                <dt className="text-xs text-muted">Runtime</dt>
+                <dd className="mt-1 flex items-center gap-2 font-medium">
+                  {item.runtime_engine === "kubernetes" ? <CloudCog className="size-4 text-info" aria-hidden="true" /> : <Server className="size-4 text-accent" aria-hidden="true" />}
+                  {item.runtime_engine === "kubernetes" ? "Kubernetes" : "Docker / Compose"}
                 </dd>
               </div>
+              <div>
+                <dt className="text-xs text-muted">Destination</dt>
+                <dd className="mt-1 font-medium">
+                  {item.runtime_engine === "kubernetes" ? item.cluster_name : item.docker_destination_name || "This DEPLj host"}
+                </dd>
+              </div>
+              {item.runtime_engine === "kubernetes" && <div className="col-span-2 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><dt className="text-xs text-muted">Dedicated namespace</dt><dd className="mt-1 font-mono text-xs font-semibold">{item.kubernetes_namespace}</dd></div>}
             </dl>
+            <div className="mt-5 flex flex-wrap gap-2 border-t pt-4"><Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
       </div>
@@ -927,28 +982,26 @@ export function EnvironmentsPage() {
               setForm({ ...form, branch_pattern: e.target.value })
             }
           />
-          <SelectField
+          <SelectField label="Runtime" value={form.runtime_engine} onChange={(value) => setForm({ ...form, runtime_engine: value, docker_destination_id: "", cluster_id: "", kubernetes_namespace: value === "kubernetes" ? `${project.slug}-${form.slug}` : "" })} options={[{ value: "docker", label: "Docker / Compose", detail: "Run on this host or a connected Docker server" }, { value: "kubernetes", label: "Kubernetes", detail: "Run in a dedicated namespace on one cluster" }]} />
+          {form.runtime_engine === "docker" ? <SelectField
             label="Docker destination"
             hint="A release stays pinned to this engine through promotion, rollback, logs, and cleanup."
             value={form.docker_destination_id}
-            onChange={(value) =>
-              setForm({ ...form, docker_destination_id: value })
-            }
-            options={[
-              { value: "", label: "This DEPLj host" },
-              ...destinations.data.items
-                .filter((destination) => destination.status === "connected")
-                .map((destination) => ({
-                  value: destination.id,
-                  label: destination.name,
-                })),
-            ]}
-          />
+            onChange={(value) => setForm({ ...form, docker_destination_id: value })}
+            options={[{ value: "", label: "This DEPLj host" }, ...destinations.data.items.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]}
+          /> : <><SelectField label="Kubernetes cluster" hint="Only successfully tested clusters can receive an environment." value={form.cluster_id} onChange={(value) => setForm({ ...form, cluster_id: value })} options={connectedClusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} /><Input label="Dedicated namespace" value={form.kubernetes_namespace} onChange={(event) => setForm({ ...form, kubernetes_namespace: event.target.value })} hint="System namespaces are blocked. Keep one stable namespace per environment." /></>}
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>
       </Dialog>
+      <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
     </div>
   );
+}
+
+function PlacementDialog({ environment, placement, setPlacement, destinations, clusters, mutation, onClose }) {
+  return <Dialog open={Boolean(environment)} onClose={onClose} title="Configure runtime placement" description={environment ? `Choose where ${environment.name} runs. Existing workloads are not moved until you apply or release through the selected runtime.` : "Choose an environment runtime."} actions={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={mutation.isPending} disabled={!environment || (placement.runtime_engine === "kubernetes" && (!placement.cluster_id || !placement.kubernetes_namespace))} onClick={() => mutation.mutate()}>Save placement</Button></>}>
+    <div className="grid gap-4"><SelectField label="Runtime" value={placement.runtime_engine} onChange={(value) => setPlacement({ runtime_engine: value, docker_destination_id: "", cluster_id: "", kubernetes_namespace: value === "kubernetes" ? `${environment?.project_slug || ''}-${environment?.slug || ''}`.replace(/^-/, '') : "" })} options={[{ value: "docker", label: "Docker / Compose", detail: "Direct host or connected Docker server" }, { value: "kubernetes", label: "Kubernetes", detail: "Connected cluster and dedicated namespace" }]} />{placement.runtime_engine === "docker" ? <SelectField label="Docker destination" value={placement.docker_destination_id} onChange={(value) => setPlacement({ ...placement, docker_destination_id: value, cluster_id: "", kubernetes_namespace: "" })} options={[{ value: "", label: "This DEPLj host" }, ...destinations.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]} /> : <><SelectField label="Kubernetes cluster" value={placement.cluster_id} onChange={(value) => setPlacement({ ...placement, cluster_id: value, docker_destination_id: "" })} options={clusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} /><Input label="Dedicated namespace" value={placement.kubernetes_namespace} onChange={(event) => setPlacement({ ...placement, kubernetes_namespace: event.target.value })} hint="DEPLj rejects default and system namespaces." /></>}{mutation.error && <ErrorState error={mutation.error} />}<div className="rounded-[var(--radius-sm)] border bg-surface-inset p-3 text-xs leading-5 text-muted">Changing placement records operator intent. It does not silently copy containers, delete the old runtime, or move persistent data.</div></div>
+  </Dialog>
 }
 
 export function ReleasesPage() {
@@ -980,6 +1033,8 @@ export function ReleasesPage() {
     },
   });
   if (query.isLoading || envs.isLoading) return <LoadingState />;
+  const dockerEnvironments = envs.data.items.filter((environment) => environment.runtime_engine !== "kubernetes");
+  const kubernetesEnvironments = envs.data.items.filter((environment) => environment.runtime_engine === "kubernetes");
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
@@ -992,8 +1047,9 @@ export function ReleasesPage() {
           </p>
         </div>
         <Button
+          disabled={!dockerEnvironments.length}
           onClick={() => {
-            setForm({ environment_id: envs.data.items[0]?.id || "", commit_sha: imageDigest });
+            setForm({ environment_id: dockerEnvironments[0]?.id || "", commit_sha: imageDigest });
             setOpen(true);
           }}
         >
@@ -1001,6 +1057,24 @@ export function ReleasesPage() {
           Queue release
         </Button>
       </div>
+      {kubernetesEnvironments.length > 0 && (
+        <div className="mb-5 rounded-[var(--radius-md)] border border-accent/30 bg-accent-soft p-4">
+          <div className="flex items-start gap-3">
+            <CloudCog className="mt-0.5 size-5 shrink-0 text-accent" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold">Kubernetes environments use application plans</p>
+              <p className="mt-1 text-sm leading-6 text-muted">The immutable release pipeline on this page deploys Docker and Compose environments. Plan and apply each Kubernetes environment against its assigned cluster and namespace.</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {kubernetesEnvironments.map((environment) => (
+                  <Link key={environment.id} className="inline-flex min-h-9 items-center rounded-[var(--radius-sm)] border bg-surface px-3 text-sm font-medium hover:border-accent hover:text-accent" to={`/clusters?plan=true&environment=${encodeURIComponent(environment.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(environment.kubernetes_namespace || "")}`}>
+                    Plan {environment.name}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {query.data.items.length ? (
         <div className="overflow-hidden rounded-[var(--radius-lg)] border">
           <div className="overflow-x-auto">
@@ -1073,7 +1147,7 @@ export function ReleasesPage() {
           <div>
             <p className="mb-2 text-sm font-medium">Environment</p>
             <div className="grid gap-2" role="radiogroup">
-              {envs.data.items.map((e) => (
+              {dockerEnvironments.map((e) => (
                 <button
                   key={e.id}
                   role="radio"

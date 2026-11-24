@@ -17,6 +17,7 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/events', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/docker-capacity', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{ id: 'local', name: demoMode ? 'Simulated Docker Engine' : 'This DEPLj host', context_name: null, advertised_address: '192.0.2.10', status: 'connected', metrics: { available: true, summary: { container_count: 3, cpu_percent: 18.6, memory_used_bytes: 872_415_232, network_rx_bytes: 18_874_368, network_tx_bytes: 7_340_032, block_read_bytes: 42_991_616, block_write_bytes: 121_634_816, pids: 47 }, storage: [{ type: 'Images', size_bytes: 4_800_000_000 }], items: [{ name: 'studio-api', cpu_percent: 8.2, memory_percent: 28 }] } }] } }))
+  await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
 }
 
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
@@ -66,6 +67,54 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toContainText('A cluster is optional.')
   await expect(page.getByRole('link', { name: /Docker Compose/ })).toHaveAttribute('href', '/projects/import?strategy=compose')
   await expect(page.getByRole('link', { name: /Container image/ })).toHaveAttribute('href', '/projects/import?strategy=image')
+})
+
+test('an environment selects one runtime and binds Kubernetes plans to its cluster and namespace', async ({ page }) => {
+  await mockDashboard(page, true, true)
+  let runtimeEngine = 'docker'
+  let placementPayload
+  let applyPayload
+  const project = { id: 'project-1', slug: 'studio', name: 'Studio', description: 'Customer application', status: 'active', repository: { provider: 'github', owner: 'northstar', name: 'studio', clone_url: 'https://github.com/northstar/studio.git', default_branch: 'main', private: false }, source_strategy: { kind: 'dockerfile', context: '.', dockerfile: 'Dockerfile', runtime_port: 3000 } }
+  const environment = () => ({ id: 'environment-1', project_id: 'project-1', project_name: 'Studio', project_slug: 'studio', name: 'Production', slug: 'production', branch_pattern: 'main', trigger_mode: 'push', auto_deploy: false, approval_required: true, preview_policy: 'candidate', health_path: '/health', readiness_timeout_seconds: 120, retention_count: 5, resource_limits: {}, runtime_engine: runtimeEngine, docker_destination_id: null, docker_destination_name: null, cluster_id: runtimeEngine === 'kubernetes' ? 'cluster-1' : null, cluster_name: runtimeEngine === 'kubernetes' ? 'Edge k3s' : null, cluster_status: runtimeEngine === 'kubernetes' ? 'connected' : null, cluster_ownership_class: runtimeEngine === 'kubernetes' ? 'external' : null, cluster_distribution: runtimeEngine === 'kubernetes' ? 'k3s' : null, kubernetes_namespace: runtimeEngine === 'kubernetes' ? 'studio-production' : null })
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [environment()] } }))
+  await page.route('**/api/projects/project-1/releases', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/environments/environment-1', async (route) => {
+    placementPayload = route.request().postDataJSON()
+    runtimeEngine = placementPayload.runtime_engine
+    return route.fulfill({ json: { id: 'environment-1' } })
+  })
+  await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [environment()] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { demo_mode: true, items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'kubernetes', ownership_class: 'external', distribution: 'k3s', status: 'connected', node_count: 1 }] } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 1, ready: 1 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0 }, capacity: { metrics_available: false, detail: 'Not installed' }, namespaces: [], workloads: [], issues: [] } }))
+  await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-production', production_ready: false, components: [{ name: 'web', role: 'stateless', workload: 'Deployment', replicas: 1, scaling: { mode: 'single', desired_replicas: 1, min_replicas: 1, max_replicas: 1 }, update_behavior: 'rolling update' }], migrations: [], warnings: ['mutable test image'], manifest_yaml: 'apiVersion: apps/v1\nkind: Deployment' } }))
+  await page.route('**/api/clusters/cluster-1/applications/apply', (route) => { applyPayload = route.request().postDataJSON(); return route.fulfill({ status: 202, json: { id: 'application-1', job_id: 'job-1', status: 'queued' } }) })
+
+  await page.goto('/projects/project-1/environments')
+  await expect(page.getByText('Docker / Compose')).toBeVisible()
+  await page.getByRole('button', { name: 'Configure placement' }).click()
+  const placementDialog = page.getByRole('dialog', { name: 'Configure runtime placement' })
+  await placementDialog.getByRole('button', { name: /Runtime Docker \/ Compose/ }).click()
+  await placementDialog.getByRole('option', { name: /Kubernetes Connected cluster/ }).getByRole('button').click()
+  await placementDialog.getByRole('button', { name: /Kubernetes cluster Choose an option/ }).click()
+  await placementDialog.getByRole('option', { name: /Edge k3s external · k3s/ }).getByRole('button').click()
+  await placementDialog.getByLabel('Dedicated namespace').fill('studio-production')
+  await placementDialog.getByRole('button', { name: 'Save placement' }).click()
+  await expect.poll(() => placementPayload).toMatchObject({ runtime_engine: 'kubernetes', docker_destination_id: '', cluster_id: 'cluster-1', kubernetes_namespace: 'studio-production' })
+  await expect(page.getByText('Kubernetes', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('studio-production', { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Plan application' }).click()
+  const planDialog = page.getByRole('dialog', { name: 'Plan and apply an application' })
+  await expect(planDialog).toContainText('Studio / Production')
+  await expect(planDialog.getByRole('textbox', { name: /^deplj.yaml/ })).toHaveValue(/name: studio[\s\S]*namespace: studio-production/)
+  await planDialog.getByRole('button', { name: 'Validate and render' }).click()
+  await planDialog.getByRole('button', { name: 'Apply to cluster' }).click()
+  await expect.poll(() => applyPayload?.environment_id).toBe('environment-1')
+  await page.goto('/projects/project-1/releases')
+  await expect(page.getByText('Kubernetes environments use application plans')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Plan Production' })).toHaveAttribute('href', '/clusters?plan=true&environment=environment-1&application=studio&namespace=studio-production')
+  await expect(page.getByRole('button', { name: 'Queue release' })).toBeDisabled()
 })
 
 test('a project X-ray traces source ownership to the public route', async ({ page }) => {

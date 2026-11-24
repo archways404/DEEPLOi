@@ -143,6 +143,10 @@ async fn seed_demo_kubernetes_scaling_data(pool: &SqlitePool) -> Result<()> {
         .bind(&now)
         .execute(pool)
         .await?;
+    sqlx::query("UPDATE environments SET runtime_engine='kubernetes',cluster_id='demo-cluster-edge',kubernetes_namespace='orbit-prod',docker_destination_id=NULL,updated_at=? WHERE id='demo-env-api-prod' AND EXISTS(SELECT 1 FROM clusters WHERE id='demo-cluster-edge')")
+        .bind(&now)
+        .execute(pool)
+        .await?;
     let components = json!([
         {
             "name":"web","role":"stateless","workload":"Deployment","replicas":2,
@@ -185,7 +189,7 @@ async fn seed_demo_kubernetes_scaling_data(pool: &SqlitePool) -> Result<()> {
         "status":"clear","field_manager":"deplj","force_conflicts":false,
         "missing":[],"ownership_conflicts":[]
     });
-    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,observed_state_json,status,applied_at,created_at,updated_at,desired_state_json,drift_state_json) VALUES ('demo-k8s-orbit','demo-cluster-edge','orbit','orbit-prod','# Simulated application state. Use Plan application to inspect and apply a full manifest.','demo-orbit-7f84',?,'[\"orbit-schema-4d21ab90\"]',?,'ready',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET components_json=excluded.components_json,observed_state_json=excluded.observed_state_json,desired_state_json=excluded.desired_state_json,drift_state_json=excluded.drift_state_json,status='ready',updated_at=excluded.updated_at")
+    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,environment_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,observed_state_json,status,applied_at,created_at,updated_at,desired_state_json,drift_state_json) VALUES ('demo-k8s-orbit','demo-cluster-edge','demo-env-api-prod','orbit','orbit-prod','# Simulated application state. Use Plan application to inspect and apply a full manifest.','demo-orbit-7f84',?,'[\"orbit-schema-4d21ab90\"]',?,'ready',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET environment_id=excluded.environment_id,components_json=excluded.components_json,observed_state_json=excluded.observed_state_json,desired_state_json=excluded.desired_state_json,drift_state_json=excluded.drift_state_json,status='ready',updated_at=excluded.updated_at")
         .bind(components.to_string())
         .bind(observed_state.to_string())
         .bind(&now)
