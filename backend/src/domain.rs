@@ -193,6 +193,14 @@ pub fn image_digest(image: &str) -> Option<&str> {
         .and_then(|_| image.rsplit_once("@sha256:").map(|(_, digest)| digest))
 }
 
+pub fn release_runtime_key(release_id: &str) -> String {
+    release_id
+        .bytes()
+        .filter(|byte| byte.is_ascii_hexdigit())
+        .map(char::from)
+        .collect()
+}
+
 fn safe_relative(value: &str, name: &'static str) -> Result<(), ValidationError> {
     if value.is_empty() {
         return Err(ValidationError::Required(name));
@@ -399,5 +407,14 @@ mod tests {
             runtime_port: 8080,
         };
         private_registry.validate().unwrap();
+    }
+
+    #[test]
+    fn release_runtime_keys_do_not_reuse_uuid_v7_timestamp_prefixes() {
+        let first = "01a20ba7-0393-7329-9114-018633fe5273";
+        let second = "01a20ba7-5f49-7038-9093-abc2d097f61e";
+        assert_eq!(&first[..8], &second[..8]);
+        assert_ne!(release_runtime_key(first), release_runtime_key(second));
+        assert_eq!(release_runtime_key(first).len(), 32);
     }
 }

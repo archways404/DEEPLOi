@@ -9,11 +9,14 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - A disposable, separately networked Linux Docker daemon protected by mutual TLS and a private OCI registry with neither service published to the host.
 - An end-to-end acceptance runner that builds the non-root fixture on the separate daemon, pushes it to the private registry, imports its immutable digest, places and promotes the workload through DEPLj, and verifies remote logs and capacity.
 - An independent post-restart recovery verifier for destination metadata, active-release ownership, runtime identity, live logs, remote CPU/memory/network/block/PID metrics, database readiness, and worker readiness.
+- A remote lifecycle verifier covering health-gated rollback, retention pruning, cancellation cleanup, project cleanup, and preservation of the Docker CLI default context.
 
 ### Changed
 
 - Shipped control-plane Compose definitions now persist the Docker CLI configuration in a dedicated volume so restart and restore behavior is explicit. The volume is classified as secret-bearing because Docker copies mutual-TLS client keys into its context store and may retain registry authentication.
 - Disposable acceptance dependencies are pinned by digest. The lab creates and probes its mTLS context from inside the DEPLj container before Kubernetes fixture setup proceeds.
+- Running release cancellation is now observed inside the readiness loop. Canceled releases and deployments retain a distinct canceled state after partial candidate resources are removed.
+- Docker container, image, and Compose project identities now use the complete compact release UUID instead of the shared timestamp prefix of UUIDv7 values, preventing rapid consecutive releases from colliding.
 
 ### Security
 
@@ -30,7 +33,7 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 ### Known limitations
 
 - Docker context creation and transport credential provisioning remain administrative setup outside the GUI. The acceptance daemon is a separate Linux engine but still runs as disposable nested infrastructure on the same physical workstation; a multi-host Linux distribution matrix remains a 1.0 gate.
-- The new gate proves build, pull, stage, readiness, promotion, logs, capacity, and control-plane recovery. Remote rollback, retention pruning, cancellation, and destructive cleanup still need their combined acceptance matrix before 1.0.
+- Queued cancellation and the managed-route refusal branch of destructive cleanup remain timing- and integration-specific gates before 1.0; the remote running-work lifecycle is covered.
 - RustSec currently flags `chrono` and `unsafe-libyaml` as unmaintained with no fixed upgrade. They are not known-vulnerable in this audit, but replacing them remains a 1.0 dependency-hygiene task.
 
 ## 0.8.0 - 2026-11-24

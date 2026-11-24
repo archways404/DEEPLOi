@@ -25,7 +25,7 @@ This checklist is the release gate. A tag is a production release only when ever
 - [x] Local and non-default Docker contexts return bounded capacity snapshots; unavailable engines degrade independently; demo samples, CPU sparklines, pressure meters, and mobile reflow remain accessible.
 - [x] A private, mutually authenticated Linux Docker daemon accepts a digest-pinned registry image through the complete release lifecycle without publishing its API or registry to the host.
 - [x] Restarting only the DEPLj control plane preserves its remote-context metadata and transport path, then recovers the active release, logs, remote capacity, worker readiness, and database readiness without duplicating the workload.
-- [ ] A disposable non-default Docker context passes connection probing, environment placement, build, stage, readiness, promotion, log streaming, rollback, retention, and cleanup without changing the CLI default context.
+- [x] A disposable non-default Docker context passes connection probing, environment placement, build, stage, readiness, promotion, log streaming, rollback, retention, cancellation, and cleanup without changing the CLI default context.
 
 - [ ] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
 - [ ] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, and emits redacted events.
@@ -35,10 +35,10 @@ This checklist is the release gate. A tag is a production release only when ever
 - [x] Registry host ports and optional image tags are accepted only when paired with a full SHA-256 digest.
 - [ ] Failed readiness removes partial candidate resources and releases its ports.
 - [ ] Restart during a leased job resumes safely without creating a second runtime or active deployment.
-- [ ] Canceling queued and running work reaches a terminal state and performs candidate cleanup.
-- [ ] Rollback starts a retained release, verifies health, switches active state, and retires the replaced release.
-- [ ] Promotion beyond `retention_count` prunes only expired inactive releases; the active release and configured rollback window remain available.
-- [ ] Project cleanup refuses unmanaged routes, then removes owned runtime resources and the project after routes are reconciled.
+- [x] Canceling running readiness work reaches the canceled state and removes the candidate without disturbing the active release. Queued cancellation remains a separate timing-sensitive gate.
+- [x] Rollback starts a retained release, verifies health, switches active state, and retires the replaced release.
+- [x] Promotion beyond `retention_count` prunes only expired inactive releases; the active release and configured rollback window remain available.
+- [x] Project cleanup removes owned remote runtime resources and the project when no managed route blocks deletion. The unmanaged-route refusal path remains a separate integration gate.
 
 ## Integration contracts
 

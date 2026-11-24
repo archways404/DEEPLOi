@@ -12,7 +12,13 @@ use sqlx::Row;
 use tokio::fs;
 use uuid::Uuid;
 
-use crate::{AppState, adapters::run_safe, domain::SourceStrategy, jobs::event, security::redact};
+use crate::{
+    AppState,
+    adapters::run_safe,
+    domain::{SourceStrategy, release_runtime_key},
+    jobs::{ensure_not_canceled, event},
+    security::redact,
+};
 
 #[derive(Clone)]
 pub struct ReleaseContext {
@@ -49,7 +55,7 @@ impl ReleaseContext {
         let image_tag = format!(
             "deplj/{project_slug}:{}-{}",
             &commit_sha[..12],
-            &release_id[..8]
+            release_runtime_key(release_id)
         );
         let docker_context: Option<String> = row.get("context_name");
         let host_address = match row.get::<Option<String>, _>("advertised_address") {
@@ -962,6 +968,7 @@ pub async fn verify(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Res
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(ctx.readiness_timeout);
     loop {
+        ensure_not_canceled(state, job_id).await?;
         let mut all_healthy = true;
         for service in &services {
             let container = service
@@ -1083,8 +1090,14 @@ pub async fn cleanup_failed(state: &AppState, job_id: &str, release_id: &str) ->
         json!({"result":output.is_ok()}),
     )
     .await?;
+    let canceled: i64 = sqlx::query_scalar("SELECT cancellation_requested FROM jobs WHERE id=?")
+        .bind(job_id)
+        .fetch_one(&state.db)
+        .await?;
+    let deployment_status = if canceled != 0 { "canceled" } else { "failed" };
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE deployments SET status='failed',stopped_at=?,updated_at=? WHERE id=?")
+    sqlx::query("UPDATE deployments SET status=?,stopped_at=?,updated_at=? WHERE id=?")
+        .bind(deployment_status)
         .bind(&now)
         .bind(&now)
         .bind(row.get::<String, _>("id"))
@@ -1316,10 +1329,14 @@ fn require_inside(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 fn compose_base(ctx: &ReleaseContext, file: &str, profiles: &[String]) -> Vec<String> {
+    let project_prefix = ctx.project_slug.chars().take(20).collect::<String>();
     let mut args = vec![
         "compose".into(),
         "--project-name".into(),
-        format!("deplj-{}-{}", ctx.project_slug, &ctx.release_id[..8]),
+        format!(
+            "deplj-{project_prefix}-{}",
+            release_runtime_key(&ctx.release_id)
+        ),
         "-f".into(),
         ctx.source_dir.join(file).to_string_lossy().into_owned(),
     ];

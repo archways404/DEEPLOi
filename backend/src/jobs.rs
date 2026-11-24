@@ -6,7 +6,11 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{AppState, domain::ReleaseStatus, ingress, kubernetes, runtime};
+use crate::{
+    AppState,
+    domain::{ReleaseStatus, release_runtime_key},
+    ingress, kubernetes, runtime,
+};
 
 pub async fn enqueue(
     state: &AppState,
@@ -191,17 +195,16 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
                         .bind(release_id)
                         .fetch_optional(&state.db)
                         .await?;
+                let terminal = if cancellation != 0 {
+                    ReleaseStatus::Canceled
+                } else {
+                    ReleaseStatus::Failed
+                };
                 if let Some(current) = current
                     && let Ok(current) = parse_status(&current)
-                    && current.can_transition_to(ReleaseStatus::Failed)
+                    && current.can_transition_to(terminal)
                 {
-                    transition_release(
-                        state,
-                        release_id,
-                        ReleaseStatus::Failed,
-                        &error.to_string(),
-                    )
-                    .await?;
+                    transition_release(state, release_id, terminal, &error.to_string()).await?;
                 }
             }
             let (status, next_retry) = if cancellation != 0 {
@@ -470,7 +473,7 @@ async fn apply_cluster_application(
     Ok(())
 }
 
-async fn ensure_not_canceled(state: &AppState, job_id: &str) -> Result<()> {
+pub(crate) async fn ensure_not_canceled(state: &AppState, job_id: &str) -> Result<()> {
     let canceled: i64 = sqlx::query_scalar("SELECT cancellation_requested FROM jobs WHERE id=?")
         .bind(job_id)
         .fetch_one(&state.db)
@@ -883,7 +886,7 @@ async fn transition_release(
                 .fetch_one(&mut *tx)
                 .await?;
         sqlx::query("INSERT INTO deployments(id, release_id, environment_id, engine, runtime_name, status, created_at, updated_at) VALUES (?, ?, ?, 'docker', ?, 'staging', ?, ?) ON CONFLICT(runtime_name) DO NOTHING")
-            .bind(Uuid::now_v7().to_string()).bind(release_id).bind(environment_id).bind(format!("deplj-{}", &release_id[..8])).bind(&now).bind(&now).execute(&mut *tx).await?;
+            .bind(Uuid::now_v7().to_string()).bind(release_id).bind(environment_id).bind(format!("deplj-{}", release_runtime_key(release_id))).bind(&now).bind(&now).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     let _ = state.events.send(json!({"kind":"release.transition","release_id":release_id,"status":next.as_str(),"message":message}).to_string());
