@@ -40,6 +40,8 @@ pub struct ServiceSpec {
     pub role: ServiceRole,
     #[serde(default = "default_replicas")]
     pub replicas: u16,
+    pub scaling: Option<ScalingSpec>,
+    pub resources: Option<ResourceSpec>,
     #[serde(default)]
     pub dependencies: Vec<String>,
     #[serde(default)]
@@ -50,6 +52,41 @@ pub struct ServiceSpec {
     pub secrets: Vec<SecretReference>,
     pub storage: Option<StorageSpec>,
     pub health: Option<HealthSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScalingSpec {
+    pub mode: ScalingMode,
+    pub replicas: Option<u16>,
+    pub min_replicas: Option<u16>,
+    pub max_replicas: Option<u16>,
+    pub cpu_utilization: Option<u16>,
+    pub memory_utilization: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScalingMode {
+    Single,
+    Fixed,
+    Automatic,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceSpec {
+    #[serde(default)]
+    pub requests: ResourceValues,
+    #[serde(default)]
+    pub limits: ResourceValues,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResourceValues {
+    pub cpu: Option<String>,
+    pub memory: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -124,9 +161,30 @@ pub struct ComponentPlan {
     pub role: ServiceRole,
     pub workload: &'static str,
     pub replicas: u16,
+    pub scaling: ScalingPlan,
     pub persistent: bool,
     pub public_ports: Vec<String>,
     pub update_behavior: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScalingPlan {
+    pub mode: ScalingMode,
+    pub desired_replicas: u16,
+    pub min_replicas: u16,
+    pub max_replicas: u16,
+    pub cpu_utilization: Option<u16>,
+    pub memory_utilization: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ResolvedScaling {
+    mode: ScalingMode,
+    desired_replicas: u16,
+    min_replicas: u16,
+    max_replicas: u16,
+    cpu_utilization: Option<u16>,
+    memory_utilization: Option<u16>,
 }
 
 pub fn parse_and_plan(raw: &str) -> Result<ApplicationPlan> {
@@ -160,10 +218,11 @@ fn validate(manifest: &ApplicationManifest) -> Result<()> {
             bail!("service names must be unique");
         }
         validate_image(&service.image)?;
-        if service.replicas == 0 || service.replicas > 50 {
-            bail!("service {} replicas must be between 1 and 50", service.name);
-        }
-        if service.role != ServiceRole::Stateless && service.replicas != 1 {
+        let scaling = resolve_scaling(service)?;
+        validate_resources(service, scaling)?;
+        if service.role != ServiceRole::Stateless
+            && (scaling.mode != ScalingMode::Single || scaling.desired_replicas != 1)
+        {
             bail!(
                 "stateful service {} must use exactly one replica",
                 service.name
@@ -257,6 +316,190 @@ fn validate_env(environment: &BTreeMap<String, String>, secrets: &[SecretReferen
     Ok(())
 }
 
+fn resolve_scaling(service: &ServiceSpec) -> Result<ResolvedScaling> {
+    let legacy = service.replicas;
+    if legacy == 0 || legacy > 50 {
+        bail!("service {} replicas must be between 1 and 50", service.name);
+    }
+    let Some(scaling) = &service.scaling else {
+        let mode = if legacy == 1 {
+            ScalingMode::Single
+        } else {
+            ScalingMode::Fixed
+        };
+        return Ok(ResolvedScaling {
+            mode,
+            desired_replicas: legacy,
+            min_replicas: legacy,
+            max_replicas: legacy,
+            cpu_utilization: None,
+            memory_utilization: None,
+        });
+    };
+    if legacy != 1 {
+        bail!(
+            "service {} cannot combine legacy replicas with scaling",
+            service.name
+        );
+    }
+    let resolved = match scaling.mode {
+        ScalingMode::Single => {
+            if scaling.replicas.is_some()
+                || scaling.min_replicas.is_some()
+                || scaling.max_replicas.is_some()
+                || scaling.cpu_utilization.is_some()
+                || scaling.memory_utilization.is_some()
+            {
+                bail!(
+                    "service {} single scaling does not accept replica or metric fields",
+                    service.name
+                );
+            }
+            ResolvedScaling {
+                mode: ScalingMode::Single,
+                desired_replicas: 1,
+                min_replicas: 1,
+                max_replicas: 1,
+                cpu_utilization: None,
+                memory_utilization: None,
+            }
+        }
+        ScalingMode::Fixed => {
+            let replicas = scaling.replicas.ok_or_else(|| {
+                anyhow::anyhow!("service {} fixed scaling requires replicas", service.name)
+            })?;
+            if !(1..=50).contains(&replicas) {
+                bail!("service {} replicas must be between 1 and 50", service.name);
+            }
+            if scaling.min_replicas.is_some()
+                || scaling.max_replicas.is_some()
+                || scaling.cpu_utilization.is_some()
+                || scaling.memory_utilization.is_some()
+            {
+                bail!(
+                    "service {} fixed scaling accepts only replicas",
+                    service.name
+                );
+            }
+            ResolvedScaling {
+                mode: ScalingMode::Fixed,
+                desired_replicas: replicas,
+                min_replicas: replicas,
+                max_replicas: replicas,
+                cpu_utilization: None,
+                memory_utilization: None,
+            }
+        }
+        ScalingMode::Automatic => {
+            let min = scaling.min_replicas.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "service {} automatic scaling requires minReplicas",
+                    service.name
+                )
+            })?;
+            let max = scaling.max_replicas.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "service {} automatic scaling requires maxReplicas",
+                    service.name
+                )
+            })?;
+            if min == 0 || max > 50 || min > max {
+                bail!(
+                    "service {} automatic scaling requires 1 <= minReplicas <= maxReplicas <= 50",
+                    service.name
+                );
+            }
+            if scaling.replicas.is_some() {
+                bail!(
+                    "service {} automatic scaling does not accept replicas",
+                    service.name
+                );
+            }
+            if scaling.cpu_utilization.is_none() && scaling.memory_utilization.is_none() {
+                bail!(
+                    "service {} automatic scaling requires a CPU or memory target",
+                    service.name
+                );
+            }
+            for target in [scaling.cpu_utilization, scaling.memory_utilization]
+                .into_iter()
+                .flatten()
+            {
+                if !(1..=100).contains(&target) {
+                    bail!(
+                        "service {} utilization targets must be between 1 and 100",
+                        service.name
+                    );
+                }
+            }
+            ResolvedScaling {
+                mode: ScalingMode::Automatic,
+                desired_replicas: min,
+                min_replicas: min,
+                max_replicas: max,
+                cpu_utilization: scaling.cpu_utilization,
+                memory_utilization: scaling.memory_utilization,
+            }
+        }
+    };
+    Ok(resolved)
+}
+
+fn validate_resources(service: &ServiceSpec, scaling: ResolvedScaling) -> Result<()> {
+    let Some(resources) = &service.resources else {
+        if scaling.mode == ScalingMode::Automatic {
+            bail!(
+                "service {} automatic scaling requires resource requests",
+                service.name
+            );
+        }
+        return Ok(());
+    };
+    let cpu = Regex::new(r"^(?:[1-9][0-9]*m|[1-9][0-9]*(?:\.[0-9]+)?)$")?;
+    let memory = Regex::new(r"^[1-9][0-9]*(?:Ki|Mi|Gi|Ti)$")?;
+    for value in [
+        resources.requests.cpu.as_deref(),
+        resources.limits.cpu.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !cpu.is_match(value) {
+            bail!(
+                "service {} CPU resources must use cores or millicores",
+                service.name
+            );
+        }
+    }
+    for value in [
+        resources.requests.memory.as_deref(),
+        resources.limits.memory.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !memory.is_match(value) {
+            bail!(
+                "service {} memory resources must use Ki, Mi, Gi, or Ti",
+                service.name
+            );
+        }
+    }
+    if scaling.cpu_utilization.is_some() && resources.requests.cpu.is_none() {
+        bail!(
+            "service {} CPU autoscaling requires a CPU request",
+            service.name
+        );
+    }
+    if scaling.memory_utilization.is_some() && resources.requests.memory.is_none() {
+        bail!(
+            "service {} memory autoscaling requires a memory request",
+            service.name
+        );
+    }
+    Ok(())
+}
+
 fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
     let app = manifest.metadata.name;
     let namespace = manifest.metadata.namespace;
@@ -267,6 +510,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
     let mut warnings = Vec::new();
 
     for service in manifest.spec.services {
+        let scaling = resolve_scaling(&service)?;
         if !service.image.contains("@sha256:") {
             warnings.push(format!(
                 "{} uses a mutable image reference; pin a digest before production apply",
@@ -279,13 +523,40 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         let ports = service.ports.iter().map(|port|json!({"name":port.name,"containerPort":port.container_port,"protocol":"TCP"})).collect::<Vec<_>>();
         let probes = service.health.as_ref().map(|health|json!({"httpGet":{"path":health.path,"port":health.port},"initialDelaySeconds":health.initial_delay_seconds,"periodSeconds":10,"timeoutSeconds":3,"failureThreshold":6}));
         let mut container = json!({"name":service.name,"image":service.image,"imagePullPolicy":"IfNotPresent","ports":ports,"env":env,"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":false,"runAsNonRoot":true,"capabilities":{"drop":["ALL"]}}});
+        if let Some(resource_spec) = &service.resources {
+            let mut requests = serde_json::Map::new();
+            let mut limits = serde_json::Map::new();
+            if let Some(cpu) = &resource_spec.requests.cpu {
+                requests.insert("cpu".into(), json!(cpu));
+            }
+            if let Some(memory) = &resource_spec.requests.memory {
+                requests.insert("memory".into(), json!(memory));
+            }
+            if let Some(cpu) = &resource_spec.limits.cpu {
+                limits.insert("cpu".into(), json!(cpu));
+            }
+            if let Some(memory) = &resource_spec.limits.memory {
+                limits.insert("memory".into(), json!(memory));
+            }
+            container["resources"] = json!({"requests":requests,"limits":limits});
+        }
         if let Some(probe) = probes {
             container["readinessProbe"] = probe.clone();
             container["livenessProbe"] = probe;
         }
         let (workload, update_behavior) = match service.role {
             ServiceRole::Stateless => {
-                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":service.replicas,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"containers":[container]}}}}));
+                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":scaling.desired_replicas,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"containers":[container]}}}}));
+                if scaling.mode == ScalingMode::Automatic {
+                    let mut metrics = Vec::new();
+                    if let Some(target) = scaling.cpu_utilization {
+                        metrics.push(json!({"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":target}}}));
+                    }
+                    if let Some(target) = scaling.memory_utilization {
+                        metrics.push(json!({"type":"Resource","resource":{"name":"memory","target":{"type":"Utilization","averageUtilization":target}}}));
+                    }
+                    resources.push(json!({"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"scaleTargetRef":{"apiVersion":"apps/v1","kind":"Deployment","name":resource_name},"minReplicas":scaling.min_replicas,"maxReplicas":scaling.max_replicas,"metrics":metrics,"behavior":{"scaleUp":{"stabilizationWindowSeconds":0,"policies":[{"type":"Percent","value":100,"periodSeconds":60},{"type":"Pods","value":4,"periodSeconds":60}],"selectPolicy":"Max"},"scaleDown":{"stabilizationWindowSeconds":300,"policies":[{"type":"Percent","value":25,"periodSeconds":60}]}}}}));
+                }
                 (
                     "Deployment",
                     "rolling update; unchanged components remain running",
@@ -312,7 +583,15 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
             name: service.name,
             role: service.role,
             workload,
-            replicas: service.replicas,
+            replicas: scaling.desired_replicas,
+            scaling: ScalingPlan {
+                mode: scaling.mode,
+                desired_replicas: scaling.desired_replicas,
+                min_replicas: scaling.min_replicas,
+                max_replicas: scaling.max_replicas,
+                cpu_utilization: scaling.cpu_utilization,
+                memory_utilization: scaling.memory_utilization,
+            },
             persistent: service.storage.is_some(),
             public_ports: service
                 .ports
@@ -413,6 +692,8 @@ spec:
         assert!(plan.production_ready);
         assert_eq!(plan.components.len(), 3);
         assert_eq!(plan.components[1].replicas, 3);
+        assert_eq!(plan.components[0].scaling.mode, ScalingMode::Fixed);
+        assert_eq!(plan.components[2].scaling.mode, ScalingMode::Single);
         assert_eq!(plan.components[2].workload, "StatefulSet");
         assert!(plan.components[2].persistent);
         assert!(plan.manifest_yaml.contains("kind: StatefulSet"));
@@ -452,6 +733,64 @@ spec:
             plan.warnings
                 .iter()
                 .any(|warning| warning.contains("mutable"))
+        );
+    }
+
+    #[test]
+    fn omitted_scaling_remains_one_single_instance() {
+        let single = EXAMPLE
+            .replace("      replicas: 2\n", "")
+            .replace("      replicas: 3\n", "");
+        let plan = parse_and_plan(&single).unwrap();
+        assert_eq!(plan.components[0].replicas, 1);
+        assert_eq!(plan.components[0].scaling.mode, ScalingMode::Single);
+        assert_eq!(plan.components[0].scaling.min_replicas, 1);
+        assert_eq!(plan.components[0].scaling.max_replicas, 1);
+    }
+
+    #[test]
+    fn automatic_scaling_renders_an_independent_v2_hpa() {
+        let automatic = EXAMPLE.replace(
+            "      replicas: 2\n      dependencies: [api]",
+            "      scaling:\n        mode: automatic\n        minReplicas: 2\n        maxReplicas: 8\n        cpuUtilization: 70\n        memoryUtilization: 75\n      resources:\n        requests:\n          cpu: 200m\n          memory: 256Mi\n        limits:\n          cpu: 1\n          memory: 512Mi\n      dependencies: [api]",
+        );
+        let plan = parse_and_plan(&automatic).unwrap();
+        let web = &plan.components[0];
+        assert_eq!(web.scaling.mode, ScalingMode::Automatic);
+        assert_eq!(web.scaling.min_replicas, 2);
+        assert_eq!(web.scaling.max_replicas, 8);
+        assert!(plan.manifest_yaml.contains("apiVersion: autoscaling/v2"));
+        assert!(plan.manifest_yaml.contains("kind: HorizontalPodAutoscaler"));
+        assert!(plan.manifest_yaml.contains("averageUtilization: 70"));
+        assert!(plan.manifest_yaml.contains("averageUtilization: 75"));
+        assert!(plan.manifest_yaml.contains("cpu: 200m"));
+    }
+
+    #[test]
+    fn automatic_scaling_requires_matching_resource_requests() {
+        let automatic = EXAMPLE.replace(
+            "      replicas: 2\n      dependencies: [api]",
+            "      scaling:\n        mode: automatic\n        minReplicas: 1\n        maxReplicas: 5\n        cpuUtilization: 70\n      dependencies: [api]",
+        );
+        assert!(
+            parse_and_plan(&automatic)
+                .unwrap_err()
+                .to_string()
+                .contains("resource requests")
+        );
+    }
+
+    #[test]
+    fn stateful_services_cannot_enable_automatic_scaling() {
+        let automatic = EXAMPLE.replace(
+            "      replicas: 1\n      storage:",
+            "      scaling:\n        mode: automatic\n        minReplicas: 1\n        maxReplicas: 2\n        cpuUtilization: 70\n      resources:\n        requests:\n          cpu: 200m\n      storage:",
+        );
+        assert!(
+            parse_and_plan(&automatic)
+                .unwrap_err()
+                .to_string()
+                .contains("exactly one replica")
         );
     }
 }

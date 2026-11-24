@@ -12,6 +12,7 @@ The central invariant is that external mutation and database acknowledgement are
 - `runtime`: exact-commit workspaces, Dockerfile/Command/Compose validation and builds, immutable image identity, release-specific candidates, port leases, runtime reconciliation, readiness checks, and retained workload stop/start.
 - `adapters`: supervised CLI and HTTP boundaries with argument arrays, timeouts, and kill-on-drop; no user-provided host-shell interpolation.
 - `api`: authenticated control-plane contract, CSRF enforcement, webhook HMAC verification, and audit creation.
+- `application_manifest`: constrained multi-component application validation, independent single/fixed/automatic stateless scaling, resource-request validation, and deterministic Deployment, StatefulSet, HPA, Service, and migration Job rendering.
 
 ## Release lifecycle
 
@@ -22,3 +23,5 @@ Any non-terminal state may fail or be canceled. Only `ready` can promote. An act
 ## Ownership model
 
 Every Docker runtime, Compose project, route, DNS record, and VoidAuth rule has a recorded owner marker and external identifier. Reconciliation stops on drift rather than overwriting an adopted or externally edited resource. Project deletion is a cleanup job, not a cascading database delete.
+
+Kubernetes component scaling is part of the desired manifest, not a cluster-wide application setting. An omitted scaling block resolves to one instance, legacy `replicas` resolves to fixed scaling, and automatic scaling resolves to one `autoscaling/v2` HPA targeting only that component's Deployment. Generic stateful and database components are intentionally singleton workloads; application-level replication remains outside this generic control plane. Non-forcing server-side apply keeps ownership conflicts visible instead of taking over fields managed by another controller.

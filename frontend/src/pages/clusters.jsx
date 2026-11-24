@@ -199,7 +199,19 @@ function ConnectClusterDialog({ open, onClose, method, setMethod, form, setForm,
 }
 
 function PlanResult({ plan }) {
-  return <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><div className="flex items-center gap-2 font-semibold"><Check className="size-4" aria-hidden="true" />Valid application plan</div><p className="mt-2 text-xs">{plan.components.length} workloads, {plan.migrations.length} migration jobs, namespace {plan.namespace}</p></div><div className="grid gap-2">{plan.components.map((component) => <div key={component.name} className="flex items-center justify-between gap-4 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><div><p className="font-mono text-xs font-semibold">{component.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{component.update_behavior}</p></div><span className="font-mono text-[0.6875rem] text-muted">{component.workload} · {component.replicas}</span></div>)}</div>{plan.warnings.length > 0 && <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-xs text-warning">{plan.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>}<details className="rounded-[var(--radius-md)] border bg-surface-inset"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Generated Kubernetes YAML</summary><pre className="scroll-cue max-h-72 overflow-auto border-t p-4 font-mono text-[0.6875rem] leading-5 text-muted">{plan.manifest_yaml}</pre></details></div>
+  return <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><div className="flex items-center gap-2 font-semibold"><Check className="size-4" aria-hidden="true" />Valid application plan</div><p className="mt-2 text-xs">{plan.components.length} workloads, {plan.migrations.length} migration jobs, namespace {plan.namespace}</p></div><div className="grid gap-2">{plan.components.map((component) => <div key={component.name} className="grid gap-3 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div><div className="flex flex-wrap items-center gap-2"><p className="font-mono text-xs font-semibold">{component.name}</p><span className="rounded-full bg-surface-raised px-2 py-1 text-[0.625rem] font-semibold text-muted">{scalingLabel(component)}</span></div><p className="mt-1 text-[0.6875rem] text-muted">{component.update_behavior}</p>{component.scaling?.mode === 'automatic' && <p className="mt-2 flex flex-wrap items-center gap-2 text-[0.6875rem] text-info"><Gauge className="size-3.5" aria-hidden="true" />{metricLabel(component.scaling)}<span className="text-muted">Metrics Server required</span></p>}</div><span className="font-mono text-[0.6875rem] text-muted">{component.workload} · {component.scaling?.mode === 'automatic' ? `${component.scaling.min_replicas}–${component.scaling.max_replicas}` : component.replicas}</span></div>)}</div>{plan.warnings.length > 0 && <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-xs text-warning">{plan.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>}<details className="rounded-[var(--radius-md)] border bg-surface-inset"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Generated Kubernetes YAML</summary><pre className="scroll-cue max-h-72 overflow-auto border-t p-4 font-mono text-[0.6875rem] leading-5 text-muted">{plan.manifest_yaml}</pre></details></div>
+}
+
+function scalingLabel(component) {
+  const scaling = component.scaling
+  if (!scaling) return component.replicas === 1 ? 'Single instance' : `Fixed · ${component.replicas}`
+  if (scaling.mode === 'automatic') return `Automatic · ${scaling.min_replicas}–${scaling.max_replicas}`
+  if (scaling.mode === 'fixed') return `Fixed · ${scaling.desired_replicas}`
+  return 'Single instance'
+}
+
+function metricLabel(scaling) {
+  return [scaling.cpu_utilization && `CPU ${scaling.cpu_utilization}%`, scaling.memory_utilization && `Memory ${scaling.memory_utilization}%`].filter(Boolean).join(' · ')
 }
 
 function K3sGuide({ serverUrl }) {
@@ -223,7 +235,19 @@ spec:
   services:
     - name: web
       image: ghcr.io/acme/studio-web:0.0.2
-      replicas: 2
+      scaling:
+        mode: automatic
+        minReplicas: 2
+        maxReplicas: 8
+        cpuUtilization: 70
+        memoryUtilization: 75
+      resources:
+        requests:
+          cpu: 200m
+          memory: 256Mi
+        limits:
+          cpu: 1
+          memory: 512Mi
       dependencies: [api]
       ports:
         - name: http
@@ -231,7 +255,9 @@ spec:
           public: true
     - name: api
       image: ghcr.io/acme/studio-api:0.0.2
-      replicas: 3
+      scaling:
+        mode: fixed
+        replicas: 3
       dependencies: [database]
       ports:
         - name: http
@@ -239,7 +265,6 @@ spec:
     - name: database
       image: postgres:18-alpine
       role: database
-      replicas: 1
       storage:
         size: 20Gi
         mountPath: /var/lib/postgresql/data

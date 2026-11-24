@@ -9,26 +9,26 @@ evidence are present in the same revision.
 
 ### 1. Preserve the default single-instance experience
 
-- [ ] Keep an omitted scaling configuration backward compatible with the
+- [x] Keep an omitted scaling configuration backward compatible with the
   current behavior: one running instance (`replicas: 1`). Present this as
   **Single instance** in the UI instead of requiring users to understand
   Kubernetes replica terminology.
 - [ ] Offer three per-component scaling modes for stateless services:
   **Single instance**, **Fixed replicas**, and **Automatic scaling**.
-- [ ] Continue to require one replica for generic stateful/database services.
+- [x] Continue to require one replica for generic stateful/database services.
   Do not imply that increasing a StatefulSet replica count safely configures
   application-level database or queue replication.
 
 ### 2. Add fixed and automatic per-component scaling
 
-- [ ] Extend `deplj.io/v1alpha1` application validation with a backwards-
+- [x] Extend `deplj.io/v1alpha1` application validation with a backwards-
   compatible per-service scaling model. Fixed scaling must retain the current
   validated replica bounds; automatic scaling must define minimum and maximum
   replicas and at least one supported target metric.
-- [ ] Add CPU and memory requests/limits to stateless component plans. Validate
+- [x] Add CPU and memory requests/limits to stateless component plans. Validate
   that autoscaling inputs have the resource requests needed for meaningful
   utilization targets.
-- [ ] Render `autoscaling/v2` `HorizontalPodAutoscaler` resources for automatic
+- [x] Render `autoscaling/v2` `HorizontalPodAutoscaler` resources for automatic
   components. Each component must scale independently of every other component
   in the same application or namespace.
 - [ ] Use the existing non-forcing server-side dry-run/apply path for generated

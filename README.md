@@ -106,12 +106,35 @@ Demo mode also seeds one intentional release, runtime, route, cluster, and backg
 
 Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:
 
-- `stateless` renders as a rolling `Deployment` and may scale from 1 to 50 replicas;
+- `stateless` renders as a rolling `Deployment`; omitted scaling is presented as **Single instance**, `fixed` keeps an explicit replica count from 1 to 50, and `automatic` renders an independent `autoscaling/v2` `HorizontalPodAutoscaler`;
 - `stateful` and `database` render as singleton `StatefulSet` workloads with stable names and persistent volume claims;
 - migrations render as content-addressed `Job` resources so schema work is separate from API replica count;
 - changing a web or API image does not recreate an unchanged database workload or its volume.
 
 The generated YAML is reviewable before apply. Real clusters require digest-pinned images and a dedicated non-system namespace. DEPLj first asks the Kubernetes API to perform a server-side dry run, then uses non-forcing server-side apply with the `deplj` field manager, waits for migration Jobs and workload rollouts, and stores desired and observed state. Demo mode simulates the same durable job flow without touching a cluster.
+
+Scaling belongs to each stateless component, so changing `web` never changes `api` or another application's workers. Legacy `replicas: 3` remains valid and is interpreted as fixed scaling. The explicit form is:
+
+```yaml
+services:
+  - name: web
+    image: ghcr.io/acme/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    scaling:
+      mode: automatic
+      minReplicas: 2
+      maxReplicas: 8
+      cpuUtilization: 70
+      memoryUtilization: 75
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: 1
+        memory: 512Mi
+```
+
+Automatic scaling requires at least one CPU or memory utilization target and a matching resource request. Targets are limited to 1–100%, replica bounds remain 1–50, and `minReplicas` cannot exceed `maxReplicas`. Stateful and database roles remain **Single instance**; a StatefulSet replica count alone does not configure safe database or queue replication. A cluster may accept the HPA resource while still reporting metrics as unavailable, so production acceptance must verify Metrics Server separately before relying on automatic scaling.
 
 ## Standalone Docker servers
 
