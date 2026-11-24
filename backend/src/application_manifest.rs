@@ -111,6 +111,7 @@ pub struct MigrationSpec {
 pub struct ApplicationPlan {
     pub application: String,
     pub namespace: String,
+    pub production_ready: bool,
     pub components: Vec<ComponentPlan>,
     pub migrations: Vec<String>,
     pub warnings: Vec<String>,
@@ -340,6 +341,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
     Ok(ApplicationPlan {
         application: app,
         namespace,
+        production_ready: warnings.is_empty(),
         components,
         migrations: migration_names,
         warnings,
@@ -408,6 +410,7 @@ spec:
     #[test]
     fn separates_stateless_and_database_lifecycles() {
         let plan = parse_and_plan(EXAMPLE).unwrap();
+        assert!(plan.production_ready);
         assert_eq!(plan.components.len(), 3);
         assert_eq!(plan.components[1].replicas, 3);
         assert_eq!(plan.components[2].workload, "StatefulSet");
@@ -435,5 +438,20 @@ spec:
     fn unknown_privileged_fields_are_rejected() {
         let invalid = EXAMPLE.replace("replicas: 2", "replicas: 2\n      privileged: true");
         assert!(parse_and_plan(&invalid).is_err());
+    }
+
+    #[test]
+    fn mutable_images_remain_previewable_but_not_production_ready() {
+        let mutable = EXAMPLE.replace(
+            "ghcr.io/example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ghcr.io/example/web:latest",
+        );
+        let plan = parse_and_plan(&mutable).unwrap();
+        assert!(!plan.production_ready);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("mutable"))
+        );
     }
 }

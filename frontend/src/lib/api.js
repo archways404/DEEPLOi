@@ -68,8 +68,10 @@ export const queries = {
   diagnostics: () => api('/diagnostics'),
   clusters: () => api('/clusters'),
   clusterOverview: (id, namespace = 'all') => api(`/clusters/${id}/overview?namespace=${encodeURIComponent(namespace)}`),
+  clusterApplications: (id) => api(`/clusters/${id}/applications`),
   observability: () => api('/observability'),
   traffic: () => api('/traffic'),
   console: (projectId) => api(`/console?tail=250${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`),
   applicationPlan: (manifest) => api('/applications/plan', { method: 'POST', body: { manifest } }),
+  applyApplication: (clusterId, manifest) => api(`/clusters/${clusterId}/applications/apply`, { method: 'POST', body: { manifest } }),
 }

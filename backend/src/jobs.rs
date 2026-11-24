@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{AppState, domain::ReleaseStatus, ingress, runtime};
+use crate::{AppState, domain::ReleaseStatus, ingress, kubernetes, runtime};
 
 pub async fn enqueue(
     state: &AppState,
@@ -144,6 +144,7 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
         "release.promote" => run_promotion(state, job_id, &payload).await,
         "release.rollback" => run_rollback(state, job_id, &payload).await,
         "project.cleanup" => run_project_cleanup(state, job_id, &payload).await,
+        "cluster.application.apply" => run_cluster_application_apply(state, job_id, &payload).await,
         other => bail!("unsupported job type {other}"),
     };
 
@@ -233,6 +234,249 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
             )
             .await?;
         }
+    }
+    Ok(())
+}
+
+async fn run_cluster_application_apply(
+    state: &AppState,
+    job_id: &str,
+    payload: &Value,
+) -> Result<()> {
+    let application_id = payload["application_id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("application_id missing"))?;
+    let result = apply_cluster_application(state, job_id, application_id).await;
+    if let Err(error) = &result {
+        let now = Utc::now().to_rfc3339();
+        let status = if error.to_string().contains("canceled by operator") {
+            "canceled"
+        } else {
+            "failed"
+        };
+        sqlx::query(
+            "UPDATE kubernetes_applications SET status=?,last_error=?,updated_at=? WHERE id=?",
+        )
+        .bind(status)
+        .bind(error.to_string())
+        .bind(now)
+        .bind(application_id)
+        .execute(&state.db)
+        .await?;
+    }
+    result
+}
+
+async fn apply_cluster_application(
+    state: &AppState,
+    job_id: &str,
+    application_id: &str,
+) -> Result<()> {
+    let row = sqlx::query("SELECT cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json FROM kubernetes_applications WHERE id=?")
+        .bind(application_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Kubernetes application no longer exists"))?;
+    let cluster_id: String = row.get("cluster_id");
+    let application: String = row.get("application");
+    let namespace: String = row.get("namespace");
+    let manifest_yaml: String = row.get("manifest_yaml");
+    let manifest_hash: String = row.get("manifest_hash");
+    let components: Value = serde_json::from_str(&row.get::<String, _>("components_json"))?;
+    let migrations: Value = serde_json::from_str(&row.get::<String, _>("migrations_json"))?;
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE kubernetes_applications SET status='applying',last_error=NULL,updated_at=? WHERE id=?")
+        .bind(&now)
+        .bind(application_id)
+        .execute(&state.db)
+        .await?;
+    event(
+        state,
+        job_id,
+        "info",
+        "cluster_apply_started",
+        "Validating the application against the Kubernetes API",
+        json!({"cluster_id":cluster_id,"application":application,"namespace":namespace}),
+    )
+    .await?;
+
+    if state.config.demo_mode && cluster_id == "demo-cluster-edge" {
+        let observed = json!({
+            "ready":true,
+            "simulated":true,
+            "components":components.as_array().map_or(0, Vec::len),
+            "migrations":migrations.as_array().map_or(0, Vec::len),
+            "manifest_hash":manifest_hash
+        });
+        sqlx::query("UPDATE kubernetes_applications SET status='ready',observed_state_json=?,applied_at=?,updated_at=? WHERE id=?")
+            .bind(observed.to_string())
+            .bind(&now)
+            .bind(&now)
+            .bind(application_id)
+            .execute(&state.db)
+            .await?;
+        event(
+            state,
+            job_id,
+            "info",
+            "cluster_apply_simulated",
+            "Simulation completed without changing a cluster",
+            observed,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    ensure_not_canceled(state, job_id).await?;
+    let preview = kubernetes::apply_manifest(state, &cluster_id, &manifest_yaml, true).await?;
+    if !preview.success {
+        bail!(
+            "Kubernetes server-side validation failed: {}",
+            preview.stderr.trim()
+        );
+    }
+    event(
+        state,
+        job_id,
+        "info",
+        "cluster_apply_validated",
+        "The Kubernetes API accepted the server-side dry run",
+        json!({"resources":preview.stdout.lines().collect::<Vec<_>>()}),
+    )
+    .await?;
+
+    ensure_not_canceled(state, job_id).await?;
+    let applied = kubernetes::apply_manifest(state, &cluster_id, &manifest_yaml, false).await?;
+    if !applied.success {
+        bail!("Kubernetes apply failed: {}", applied.stderr.trim());
+    }
+    event(
+        state,
+        job_id,
+        "info",
+        "cluster_apply_submitted",
+        "Owned resources were submitted with server-side apply",
+        json!({"resources":applied.stdout.lines().collect::<Vec<_>>()}),
+    )
+    .await?;
+
+    for migration in migrations.as_array().into_iter().flatten() {
+        let Some(name) = migration.as_str() else {
+            continue;
+        };
+        ensure_not_canceled(state, job_id).await?;
+        let output = kubernetes::run_kubectl(
+            state,
+            &cluster_id,
+            &[
+                "wait".to_owned(),
+                "--for=condition=complete".to_owned(),
+                "--timeout=180s".to_owned(),
+                format!("job/{name}"),
+                "--namespace".to_owned(),
+                namespace.clone(),
+            ],
+            Duration::from_secs(190),
+        )
+        .await?;
+        if !output.success {
+            bail!(
+                "migration {name} did not complete: {}",
+                output.stderr.trim()
+            );
+        }
+    }
+
+    for component in components.as_array().into_iter().flatten() {
+        let Some(name) = component.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(workload) = component.get("workload").and_then(Value::as_str) else {
+            continue;
+        };
+        let resource = match workload {
+            "Deployment" => "deployment",
+            "StatefulSet" => "statefulset",
+            _ => continue,
+        };
+        ensure_not_canceled(state, job_id).await?;
+        let output = kubernetes::run_kubectl(
+            state,
+            &cluster_id,
+            &[
+                "rollout".to_owned(),
+                "status".to_owned(),
+                format!("{resource}/{application}-{name}"),
+                "--namespace".to_owned(),
+                namespace.clone(),
+                "--timeout=180s".to_owned(),
+            ],
+            Duration::from_secs(190),
+        )
+        .await?;
+        if !output.success {
+            bail!(
+                "{workload} {name} did not become ready: {}",
+                output.stderr.trim()
+            );
+        }
+    }
+
+    let observed = kubernetes::run_kubectl(
+        state,
+        &cluster_id,
+        &[
+            "get".to_owned(),
+            "deployments,statefulsets,services,jobs".to_owned(),
+            "--namespace".to_owned(),
+            namespace.clone(),
+            "--selector".to_owned(),
+            format!("app.kubernetes.io/name={application},app.kubernetes.io/managed-by=deplj"),
+            "--output=json".to_owned(),
+            "--request-timeout=15s".to_owned(),
+        ],
+        Duration::from_secs(25),
+    )
+    .await?;
+    if !observed.success {
+        bail!(
+            "applied resources could not be observed: {}",
+            observed.stderr.trim()
+        );
+    }
+    let document: Value = serde_json::from_str(&observed.stdout)?;
+    let observed_state = json!({
+        "ready":true,
+        "resource_count":document.get("items").and_then(Value::as_array).map_or(0, Vec::len),
+        "manifest_hash":manifest_hash
+    });
+    let finished = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE kubernetes_applications SET status='ready',observed_state_json=?,last_error=NULL,applied_at=?,updated_at=? WHERE id=?")
+        .bind(observed_state.to_string())
+        .bind(&finished)
+        .bind(&finished)
+        .bind(application_id)
+        .execute(&state.db)
+        .await?;
+    event(
+        state,
+        job_id,
+        "info",
+        "cluster_apply_ready",
+        "Every managed workload reached its rollout condition",
+        observed_state,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn ensure_not_canceled(state: &AppState, job_id: &str) -> Result<()> {
+    let canceled: i64 = sqlx::query_scalar("SELECT cancellation_requested FROM jobs WHERE id=?")
+        .bind(job_id)
+        .fetch_one(&state.db)
+        .await?;
+    if canceled != 0 {
+        bail!("canceled by operator");
     }
     Ok(())
 }

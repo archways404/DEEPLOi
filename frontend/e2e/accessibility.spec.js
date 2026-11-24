@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const routes = ['/clusters', '/deployments', '/settings']
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.1.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.2.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
     ready: true,
@@ -34,6 +34,7 @@ test.beforeEach(async ({ page }) => {
     workloads: [{ kind: 'Deployment', name: 'launchpad-web', namespace: 'launchpad-prod', ready: 2, desired: 2, status: 'healthy' }],
     issues: [],
   } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'launchpad', namespace: 'launchpad-prod', manifest_hash: 'abc123def456', components: [{ name: 'web' }, { name: 'api' }], migrations: ['launchpad-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
 })
 
 for (const route of routes) {

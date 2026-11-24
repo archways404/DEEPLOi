@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and emerging Kubernetes environments. It turns a GitHub repository into immutable releases, keeps development and production policies distinct, stages production candidates before promotion, and models external infrastructure as authorities whose state must be verified.
 
-Version 0.1.0 adds owned Nginx UI ingress reconciliation, atomic traffic switching, release-readiness gates, consistent database snapshot downloads, and page-level code splitting. The Docker/Compose release pipeline remains the production runtime. Cluster onboarding and health probes are functional; Kubernetes workload promotion remains capability-gated until registry and namespace policies are verified.
+Version 0.2.0 adds guarded Kubernetes application apply on top of the v0.1.0 route and release-operations foundation. Operators can validate a constrained application manifest, inspect the generated resources, queue a durable server-side apply, and follow rollout state from the GUI. Docker/Compose remains the default project release engine while Kubernetes applications use their own explicitly reviewed lifecycle.
 
 ## What is implemented
 
@@ -91,7 +91,7 @@ Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` docu
 - migrations render as content-addressed `Job` resources so schema work is separate from API replica count;
 - changing a web or API image does not recreate an unchanged database workload or its volume.
 
-The generated YAML is a reviewable plan in v0.1.0. Applying it to a connected cluster remains capability-gated.
+The generated YAML is reviewable before apply. Real clusters require digest-pinned images and a dedicated non-system namespace. DEPLj first asks the Kubernetes API to perform a server-side dry run, then uses non-forcing server-side apply with the `deplj` field manager, waits for migration Jobs and workload rollouts, and stores desired and observed state. Demo mode simulates the same durable job flow without touching a cluster.
 
 ## Observability
 
@@ -151,8 +151,8 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 - Managed public routes require a current Nginx UI release exposing the documented managed-ingress API and a service token with `api:write`. A real target-version contract run remains a release gate; DEPLj does not edit unowned sites or use force takeover.
 - VoidAuth's current interactive-admin routes are not treated as a service-token contract. When safe machine authentication is unavailable, the route remains `manual_action_required` until the operator completes and verifies the guided action.
 - Infrastructure rollback switches traffic and runtime state only. It cannot reverse database migrations or shared persistent data.
-- Kubernetes workload promotion is not yet enabled. v0.1.0 onboards and probes k3s or Kubernetes control planes while Docker remains the default release engine.
-- Kubernetes pod metrics and logs require cluster association plus Metrics Server/log capability work planned after v0.1.0; the current observability screen reports this boundary instead of fabricating values.
+- Kubernetes application apply is available for reviewed `deplj.io/v1alpha1` manifests, but it is separate from the Git-driven Docker release/route promotion pipeline. Automatic registry credential creation and Nginx traffic promotion for Kubernetes Services remain release gates.
+- Kubernetes pod metrics require Metrics Server. Cluster-wide application logs are not yet associated with DEPLj release records; the current observability screen reports this boundary instead of fabricating values.
 
 Before publishing a tag, complete [the release checklist](docs/release-checklist.md). The checklist deliberately blocks a production claim until the disposable Linux Docker acceptance matrix and the target integration contracts have been exercised.
 

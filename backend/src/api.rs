@@ -19,7 +19,7 @@ use hmac::{Hmac, Mac};
 use secrecy::ExposeSecret;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use uuid::Uuid;
@@ -47,6 +47,14 @@ pub fn router(state: AppState) -> Router {
         .route("/clusters", get(list_clusters).post(upsert_cluster))
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
+        .route(
+            "/clusters/{id}/applications",
+            get(list_cluster_applications),
+        )
+        .route(
+            "/clusters/{id}/applications/apply",
+            post(apply_cluster_application),
+        )
         .route("/applications/plan", post(plan_application))
         .route("/observability", get(observability_snapshot))
         .route("/traffic", get(traffic_snapshot))
@@ -844,6 +852,161 @@ async fn plan_application(
     ))
 }
 
+async fn list_cluster_applications(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM clusters WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("Cluster not found"));
+    }
+    let rows = sqlx::query("SELECT id,application,namespace,manifest_hash,components_json,migrations_json,observed_state_json,status,job_id,last_error,applied_at,created_at,updated_at FROM kubernetes_applications WHERE cluster_id=? ORDER BY updated_at DESC")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "application":row.get::<String,_>("application"),
+                "namespace":row.get::<String,_>("namespace"),
+                "manifest_hash":row.get::<String,_>("manifest_hash"),
+                "components":serde_json::from_str::<Value>(&row.get::<String,_>("components_json")).unwrap_or(json!([])),
+                "migrations":serde_json::from_str::<Value>(&row.get::<String,_>("migrations_json")).unwrap_or(json!([])),
+                "observed_state":serde_json::from_str::<Value>(&row.get::<String,_>("observed_state_json")).unwrap_or(json!({})),
+                "status":row.get::<String,_>("status"),
+                "job_id":row.get::<Option<String>,_>("job_id"),
+                "last_error":row.get::<Option<String>,_>("last_error"),
+                "applied_at":row.get::<Option<String>,_>("applied_at"),
+                "created_at":row.get::<String,_>("created_at"),
+                "updated_at":row.get::<String,_>("updated_at")
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+#[derive(Deserialize)]
+struct ApplyApplicationInput {
+    manifest: String,
+}
+
+async fn apply_cluster_application(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(cluster_id): Path<String>,
+    axum::Json(input): axum::Json<ApplyApplicationInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_demo_mutation(&headers, &state).await?;
+    let cluster = sqlx::query("SELECT status FROM clusters WHERE id=?")
+        .bind(&cluster_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    if cluster.get::<String, _>("status") != "connected" {
+        return Err(ApiError::conflict(
+            "Test the cluster connection successfully before applying an application",
+        ));
+    }
+    let plan = application_manifest::parse_and_plan(&input.manifest)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    if ["default", "kube-system", "kube-public", "kube-node-lease"]
+        .contains(&plan.namespace.as_str())
+    {
+        return Err(ApiError::bad_request(
+            "Applications require a dedicated non-system namespace",
+        ));
+    }
+    if !state.config.demo_mode && !plan.production_ready {
+        return Err(ApiError::bad_request(
+            "Pin every container image by sha256 digest before applying to a real cluster",
+        ));
+    }
+    let hash = hex::encode(Sha256::digest(plan.manifest_yaml.as_bytes()));
+    let existing = sqlx::query("SELECT id,status,manifest_hash,job_id FROM kubernetes_applications WHERE cluster_id=? AND application=? AND namespace=?")
+        .bind(&cluster_id)
+        .bind(&plan.application)
+        .bind(&plan.namespace)
+        .fetch_optional(&state.db)
+        .await?;
+    if let Some(existing) = &existing {
+        let status: String = existing.get("status");
+        if ["queued", "applying"].contains(&status.as_str()) {
+            return Err(ApiError::conflict(
+                "This application already has an apply job in progress",
+            ));
+        }
+        if status == "ready" && existing.get::<String, _>("manifest_hash") == hash {
+            return Ok((
+                StatusCode::OK,
+                axum::Json(json!({
+                    "id":existing.get::<String,_>("id"),
+                    "job_id":existing.get::<Option<String>,_>("job_id"),
+                    "status":"ready",
+                    "idempotent":true
+                })),
+            ));
+        }
+    }
+    let application_id = existing
+        .map(|row| row.get::<String, _>("id"))
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+    let now = Utc::now().to_rfc3339();
+    let components = serde_json::to_string(&plan.components).map_err(anyhow::Error::from)?;
+    let migrations = serde_json::to_string(&plan.migrations).map_err(anyhow::Error::from)?;
+    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,status,applied_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'queued',?,?,?) ON CONFLICT(cluster_id,application,namespace) DO UPDATE SET manifest_yaml=excluded.manifest_yaml,manifest_hash=excluded.manifest_hash,components_json=excluded.components_json,migrations_json=excluded.migrations_json,status='queued',job_id=NULL,last_error=NULL,applied_by=excluded.applied_by,updated_at=excluded.updated_at")
+        .bind(&application_id)
+        .bind(&cluster_id)
+        .bind(&plan.application)
+        .bind(&plan.namespace)
+        .bind(&plan.manifest_yaml)
+        .bind(&hash)
+        .bind(components)
+        .bind(migrations)
+        .bind(&user.user_id)
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.db)
+        .await?;
+    let job_id = jobs::enqueue(
+        &state,
+        "cluster.application.apply",
+        json!({"application_id":application_id}),
+        &format!(
+            "cluster.application.apply:{application_id}:{hash}:{}",
+            Uuid::now_v7()
+        ),
+    )
+    .await?;
+    sqlx::query("UPDATE kubernetes_applications SET job_id=?,updated_at=? WHERE id=?")
+        .bind(&job_id)
+        .bind(&now)
+        .bind(&application_id)
+        .execute(&state.db)
+        .await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.application.queue",
+        "kubernetes_application",
+        Some(&application_id),
+        "success",
+        json!({"cluster_id":cluster_id,"application":plan.application,"namespace":plan.namespace,"manifest_hash":hash}),
+    )
+    .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"id":application_id,"job_id":job_id,"status":"queued"})),
+    ))
+}
+
 async fn upsert_cluster(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -1064,44 +1227,9 @@ async fn run_cluster_kubectl(
     id: &str,
     command_args: &[String],
 ) -> ApiResult<adapters::CommandOutput> {
-    let row = sqlx::query("SELECT c.context_name,s.nonce,s.ciphertext FROM clusters c LEFT JOIN secrets s ON s.id=c.kubeconfig_secret_id WHERE c.id=?")
-        .bind(id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Cluster not found"))?;
-    let nonce: Option<Vec<u8>> = row.get("nonce");
-    let ciphertext: Option<Vec<u8>> = row.get("ciphertext");
-    let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
-        return Err(ApiError::bad_request(
-            "Add a kubeconfig before loading cluster resources",
-        ));
-    };
-    let plaintext = state.vault.decrypt(&nonce, &ciphertext)?;
-    let runtime_dir = state.config.data_dir.join("runtime");
-    fs::create_dir_all(&runtime_dir).map_err(anyhow::Error::from)?;
-    let path = runtime_dir.join(format!("kubeconfig-{}.yaml", Uuid::now_v7()));
-    fs::write(&path, plaintext.as_slice()).map_err(anyhow::Error::from)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(anyhow::Error::from)?;
-    }
-    let mut args = vec![
-        "--kubeconfig".to_owned(),
-        path.to_string_lossy().into_owned(),
-    ];
-    if let Some(context) = row.get::<Option<String>, _>("context_name") {
-        args.extend(["--context".to_owned(), context]);
-    }
-    args.extend_from_slice(command_args);
-    let result = adapters::run_safe(
-        "kubectl",
-        &args,
-        &state.config.data_dir,
-        &BTreeMap::new(),
-        Duration::from_secs(20),
-    )
-    .await;
-    let _ = fs::remove_file(&path);
-    Ok(result?)
+    crate::kubernetes::run_kubectl(state, id, command_args, Duration::from_secs(20))
+        .await
+        .map_err(Into::into)
 }
 
 fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &str) -> Value {

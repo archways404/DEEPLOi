@@ -19,9 +19,11 @@ export function ClustersPage() {
   const selectedId = selectedClusterId || clusters[0]?.id
   const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
   const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
+  const applications = useQuery({ queryKey: ['cluster-applications', selectedId], queryFn: () => queries.clusterApplications(selectedId), enabled: Boolean(selectedId), refetchInterval: (query) => query.state.data?.items?.some((item) => ['queued', 'applying'].includes(item.status)) ? 2_000 : false })
   const save = useMutation({ mutationFn: () => api('/clusters', { method: 'POST', body: form }), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['clusters'] }); setConnectOpen(false) } })
   const test = useMutation({ mutationFn: (id) => api(`/clusters/${id}/test`, { method: 'POST' }), onSuccess: async (_data, id) => { await client.invalidateQueries({ queryKey: ['clusters'] }); await client.invalidateQueries({ queryKey: ['cluster-overview', id] }) } })
   const plan = useMutation({ mutationFn: () => queries.applicationPlan(manifest) })
+  const apply = useMutation({ mutationFn: () => queries.applyApplication(selectedId, manifest), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['cluster-applications', selectedId] }) } })
 
   if (clustersQuery.isLoading) return <LoadingState label="Loading Kubernetes" />
   if (clustersQuery.error) return <ErrorState error={clustersQuery.error} retry={clustersQuery.refetch} />
@@ -39,14 +41,26 @@ export function ClustersPage() {
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
       <ClusterCommandBar clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all') }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} />
 
+      <ManagedApplicationsPanel query={applications} cluster={selectedCluster} onPlan={() => setBlueprintOpen(true)} />
+
       {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} />}
     </>}
 
     <ConnectClusterDialog open={connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
-    <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan a multi-component application" description="Validate lifecycle and storage rules, then inspect the exact Kubernetes resources before anything can be applied." size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button></>}>
-      <div className="grid gap-5"><Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => setManifest(event.target.value)} hint="Unknown and privileged fields are rejected. Pin image digests before a production apply." />{plan.error && <ErrorState error={plan.error} />}{plan.data && <PlanResult plan={plan.data} />}</div>
+    <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan and apply an application" description={`Validate the lifecycle and storage rules, inspect every resource, then apply through ${selectedCluster?.name || 'a connected cluster'}.`} size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button variant="secondary" loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button><Button loading={apply.isPending} disabled={!plan.data || !selectedId || (!plan.data.production_ready && !clustersQuery.data?.demo_mode)} onClick={() => apply.mutate()}>Apply to cluster</Button></>}>
+      <div className="grid gap-5"><Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => { setManifest(event.target.value); plan.reset(); apply.reset() }} hint="Unknown and privileged fields are rejected. Real clusters require image digests; demo mode simulates the apply." />{plan.error && <ErrorState error={plan.error} />}{apply.error && <ErrorState error={apply.error} />}{apply.data && <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p><p className="mt-1 font-mono text-xs">{apply.data.job_id ? `job ${apply.data.job_id}` : 'no rollout required'}</p></div>}{plan.data && <PlanResult plan={plan.data} />}</div>
     </Dialog>
   </div>
+}
+
+function ManagedApplicationsPanel({ query, cluster, onPlan }) {
+  if (query.isLoading) return <LoadingState label="Loading managed applications" />
+  if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
+  const items = query.data?.items || []
+  return <Card className="overflow-hidden p-0">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Layers3 className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Managed applications</h2></div><p className="mt-1 text-xs text-muted">Server-side apply preserves stable databases and changes only the resources described by each plan.</p></div><Button variant="secondary" size="sm" onClick={onPlan}><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Button></div>
+    {!items.length ? <div className="p-5"><EmptyState icon={CloudCog} title="No applications managed yet" description={`Create a guarded plan for ${cluster?.name || 'this cluster'}, review the generated YAML, and apply it without leaving the console.`} action={<Button onClick={onPlan}>Plan the first application</Button>} /></div> : <div className="divide-y">{items.map((item) => <article key={item.id} className="grid gap-4 px-5 py-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-mono text-sm font-semibold">{item.application}</h3><Status value={item.status} /></div><p className="mt-1 text-xs text-muted">Namespace <span className="font-mono text-foreground">{item.namespace}</span> · {item.components.length} workloads · {item.migrations.length} migrations</p>{item.last_error && <p className="mt-2 text-xs text-danger">{item.last_error}</p>}</div><div className="text-left md:text-right"><p className="font-mono text-[0.6875rem] text-muted">{item.manifest_hash.slice(0, 12)}</p><p className="mt-1 text-[0.6875rem] text-muted">{item.applied_at ? `applied ${formatTime(item.applied_at)}` : item.job_id ? `job ${item.job_id.slice(0, 8)}` : 'awaiting apply'}</p></div></article>)}</div>}
+  </Card>
 }
 
 function ClusterCommandBar({ clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing }) {

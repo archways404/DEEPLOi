@@ -1,4 +1,4 @@
-# 0.1.0 release checklist
+# 0.2.0 release checklist
 
 This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
 

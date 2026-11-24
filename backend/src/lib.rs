@@ -6,6 +6,7 @@ pub mod db;
 pub mod domain;
 pub mod ingress;
 pub mod jobs;
+pub mod kubernetes;
 pub mod observability;
 pub mod runtime;
 pub mod security;

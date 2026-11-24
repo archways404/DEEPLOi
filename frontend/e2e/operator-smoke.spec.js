@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.1.0',
+  version: '0.2.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
@@ -22,7 +22,7 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Projects')
-  await expect(navigation.getByText('v0.1.0')).toBeVisible()
+  await expect(navigation.getByText('v0.2.0')).toBeVisible()
 })
 
 test('first-run setup accepts a valid origin and deployment address', async ({ page }) => {
@@ -75,12 +75,39 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
     workloads: [{ kind: 'Deployment', name: 'studio-worker', namespace: 'studio-prod', ready: 1, desired: 2, status: 'warning' }],
     issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
   } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'studio', namespace: 'studio-prod', manifest_hash: 'cafe1234beef5678', components: [{ name: 'web' }, { name: 'api' }, { name: 'database' }], migrations: ['studio-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
 
   await page.goto('/clusters')
   await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
   await expect(page.getByText('19 of 20 pods are ready')).toBeVisible()
   await expect(page.getByText('Worker is below target')).toBeVisible()
   await expect(page.getByText('What these words mean')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
+  await expect(page.getByText('studio', { exact: true })).toBeVisible()
+})
+
+test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { demo_mode: true, items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 3, ready: 3 }, pods: { total: 8, ready: 8, warning: 0 }, deployments: { total: 2, ready: 2 }, statefulsets: 1, daemonsets: 1, services: 3, jobs: 1 }, capacity: { metrics_available: false, detail: 'Metrics Server not installed' }, namespaces: [], workloads: [], issues: [] } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-prod', production_ready: false, components: [{ name: 'web', workload: 'Deployment', replicas: 2, update_behavior: 'rolling update' }], migrations: [], warnings: ['web uses a mutable image reference'], manifest_yaml: 'kind: Deployment' } }))
+  await page.route('**/api/clusters/cluster-1/applications/apply', async (route) => {
+    expect(route.request().postDataJSON().manifest).toContain('kind: Application')
+    await route.fulfill({ status: 202, json: { id: 'application-1', job_id: 'job-apply-1', status: 'queued' } })
+  })
+
+  await page.goto('/clusters')
+  await page.getByRole('button', { name: 'Plan application' }).first().click()
+  await page.getByRole('button', { name: 'Validate and render' }).click()
+  await expect(page.getByText('Valid application plan')).toBeVisible()
+  await page.getByLabel('deplj.yaml').press('End')
+  await page.getByLabel('deplj.yaml').press('Enter')
+  await expect(page.getByRole('button', { name: 'Apply to cluster' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Validate and render' }).click()
+  await page.getByRole('button', { name: 'Apply to cluster' }).click()
+  await expect(page.getByText('Application queued')).toBeVisible()
+  await expect(page.getByText('job job-apply-1')).toBeVisible()
 })
 
 test('deployment output opens as a live terminal instead of a text block', async ({ page }) => {

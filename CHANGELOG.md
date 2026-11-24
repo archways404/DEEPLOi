@@ -2,6 +2,25 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.2.0 - 2026-11-24
+
+### Added
+
+- Durable, GUI-driven Kubernetes application apply with per-cluster application inventory, queued job state, desired manifest hashes, observed state, and demo simulation.
+- Kubernetes server-side dry-run and non-forcing server-side apply using the `deplj` field manager.
+- Rollout gates for migration Jobs, Deployments, and StatefulSets, with cancellation checks and actionable errors retained in the control plane.
+- Production policy that requires digest-pinned images and dedicated non-system namespaces before a real cluster can be changed.
+
+### Changed
+
+- The application planner now reports whether a plan satisfies production apply policy.
+- The Kubernetes page combines planning, apply, and managed-application status instead of ending at a YAML preview.
+
+### Known limitations
+
+- Kubernetes application apply is not yet wired into Git-triggered project releases or Nginx traffic promotion.
+- Registry pull-secret automation and per-application pod log association remain future release gates.
+
 ## 0.1.0 - 2026-11-24
 
 ### Added
