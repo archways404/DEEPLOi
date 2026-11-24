@@ -1,8 +1,9 @@
 #[cfg(unix)]
-use deplj::host_protocol::{HOST_CONFIG, HOST_SOCKET, HostOperation, HostRequest};
+use deplj::host_protocol::{HOST_CONFIG, HOST_SOCKET, HostRequest};
 use deplj::{
+    host_install::InstallPlanInput,
     host_preflight::{HostPreflightReport, K3S_VERSION},
-    host_protocol::HOST_PROTOCOL,
+    host_protocol::{HOST_PROTOCOL, HostOperation},
 };
 #[cfg(unix)]
 use uuid::Uuid;
@@ -18,14 +19,31 @@ async fn main() {
             env!("CARGO_PKG_VERSION")
         ),
         [command] if command == "serve" => serve().await,
-        [command, operation] if command == "request" => request(operation).await,
+        [command, operation] if command == "request" && operation == "status" => {
+            request(HostOperation::Status).await
+        }
+        [command, operation] if command == "request" && operation == "preflight" => {
+            request(HostOperation::Preflight).await
+        }
+        [command, operation, node_name, advertise_address]
+            if command == "request" && operation == "plan-install" =>
+        {
+            let Ok(advertise_address) = advertise_address.parse() else {
+                usage()
+            };
+            request(HostOperation::PlanInstall(InstallPlanInput {
+                node_name: node_name.clone(),
+                advertise_address,
+            }))
+            .await
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: deplj-host-helper preflight [--json]\n       deplj-host-helper version\n       deplj-host-helper serve\n       deplj-host-helper request <status|preflight>"
+        "usage: deplj-host-helper preflight [--json]\n       deplj-host-helper version\n       deplj-host-helper serve\n       deplj-host-helper request <status|preflight>\n       deplj-host-helper request plan-install <node-name> <advertise-ipv4>"
     );
     std::process::exit(64);
 }
@@ -75,12 +93,7 @@ async fn serve() {
 }
 
 #[cfg(unix)]
-async fn request(operation: &str) {
-    let operation = match operation {
-        "status" => HostOperation::Status,
-        "preflight" => HostOperation::Preflight,
-        _ => usage(),
-    };
+async fn request(operation: HostOperation) {
     if let Err(error) = unix::request(operation).await {
         eprintln!("host helper request failed: {error}");
         std::process::exit(1);
@@ -88,7 +101,7 @@ async fn request(operation: &str) {
 }
 
 #[cfg(not(unix))]
-async fn request(_operation: &str) {
+async fn request(_operation: HostOperation) {
     eprintln!("host helper requests are supported only on Linux");
     std::process::exit(69);
 }

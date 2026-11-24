@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::host_install::{InstallPlanInput, plan_install};
 use crate::host_preflight::{HostPreflightReport, K3S_AMD64_SHA256, K3S_VERSION};
 
 pub const HOST_PROTOCOL: &str = "deplj.host.v1";
@@ -17,18 +18,20 @@ pub struct HostRequest {
     pub operation: HostOperation,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostOperation {
     Status,
     Preflight,
+    PlanInstall(InstallPlanInput),
 }
 
 impl HostOperation {
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::Status => "status",
             Self::Preflight => "preflight",
+            Self::PlanInstall(_) => "plan_install",
         }
     }
 }
@@ -126,7 +129,7 @@ fn handle_request_with(
                 "protocol":HOST_PROTOCOL,
                 "socket":HOST_SOCKET,
                 "mutating":false,
-                "operations":["status","preflight"],
+                "operations":["status","preflight","plan_install"],
                 "target":{"distribution":"k3s","version":K3S_VERSION,"sha256":K3S_AMD64_SHA256}
             }),
         ),
@@ -136,6 +139,21 @@ fn handle_request_with(
                 Some(request.request_id),
                 "internal_error",
                 "Preflight report could not be serialized",
+            ),
+        },
+        HostOperation::PlanInstall(input) => match plan_install(input, collect_preflight()) {
+            Ok(plan) => match serde_json::to_value(plan) {
+                Ok(plan) => HostResponse::success(request.request_id, plan),
+                Err(_) => HostResponse::error(
+                    Some(request.request_id),
+                    "internal_error",
+                    "Install plan could not be serialized",
+                ),
+            },
+            Err(error) => HostResponse::error(
+                Some(request.request_id),
+                "invalid_install_configuration",
+                error,
             ),
         },
     }
@@ -177,12 +195,17 @@ mod tests {
         assert!(response.ok);
         assert_eq!(
             response.result.unwrap()["operations"],
-            json!(["status", "preflight"])
+            json!(["status", "preflight", "plan_install"])
         );
 
         let response = handle_request_with(&request("preflight"), test_report);
         assert!(response.ok);
         assert_eq!(response.result.unwrap()["ready"], true);
+
+        let plan = br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":{"plan_install":{"node_name":"deplj-home","advertise_address":"192.168.1.30"}}}"#;
+        let response = handle_request_with(plan, test_report);
+        assert!(response.ok);
+        assert_eq!(response.result.unwrap()["mode"], "install_plan");
     }
 
     #[test]
@@ -191,6 +214,7 @@ mod tests {
             request("exec"),
             br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":"status","command":"sh"}"#.to_vec(),
             br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":{"name":"status","args":["--root"]}}"#.to_vec(),
+            br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":{"plan_install":{"node_name":"deplj-home","advertise_address":"192.168.1.30","command":"sh"}}}"#.to_vec(),
         ] {
             let response = handle_request_with(&body, test_report);
             assert!(!response.ok);

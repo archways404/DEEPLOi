@@ -15,7 +15,7 @@ Preflight is safe to run without root. It reads operating-system, cgroup, resour
 
 ## Authenticated service boundary
 
-The service has no configurable socket or executable path. It listens only at `/run/deplj/host-helper.sock`, reads only `/etc/deplj/host-helper.json`, and currently accepts exactly two protocol operations: `status` and `preflight`. Both are non-mutating. Unknown fields and operations, command/argument objects, payloads over 16 KiB, and protocol versions other than `deplj.host.v1` are rejected.
+The service has no configurable socket or executable path. It listens only at `/run/deplj/host-helper.sock`, reads only `/etc/deplj/host-helper.json`, and currently accepts exactly three protocol operations: `status`, `preflight`, and `plan_install`. All are non-mutating. Unknown fields and operations, command/argument objects, payloads over 16 KiB, and protocol versions other than `deplj.host.v1` are rejected.
 
 Authentication uses the kernel's Unix peer credentials, not a bearer secret. The root-owned config contains the one numeric UID allowed to call the service. Root is also accepted for recovery. The socket is `0660` and owned by `root:deplj`; group membership grants reachability, while the configured UID remains the authorization decision. If the control plane runs in a container, `allowed_uid` must be the numeric host-kernel UID observed for that container process. User-namespace remapping must be accounted for explicitly.
 
@@ -32,11 +32,12 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now deplj-host-helper.service
 sudo -u '#991' /usr/local/libexec/deplj-host-helper request status
 sudo -u '#991' /usr/local/libexec/deplj-host-helper request preflight
+sudo -u '#991' /usr/local/libexec/deplj-host-helper request plan-install deplj-home 192.168.1.30
 ```
 
 The two client examples assume the example `allowed_uid` of `991`; replace both with the value you configured.
 
-The checked-in unit intentionally gives the current service write access only to its runtime socket directory and drops privilege-expansion paths. Adding an install, upgrade, backup, restore, repair, or uninstall operation requires a separately reviewed typed request, operation journal, filesystem policy, recovery behavior, and acceptance test; it must not be smuggled in as a shell string or generic command runner.
+The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. It does not write any of them. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. The checked-in helper unit intentionally gives the current service write access only to its runtime socket directory and drops privilege-expansion paths. Adding an install, upgrade, backup, restore, repair, or uninstall operation requires a separately reviewed typed request, operation journal, filesystem policy, recovery behavior, and acceptance test; it must not be smuggled in as a shell string or generic command runner.
 
 The first supported installer target is Ubuntu 24.04 LTS or Debian 12/13 on x86_64 with systemd, cgroups, at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB available below `/var/lib`. DEPLj intentionally sets a higher RAM/storage floor than the upstream k3s bare minimum because the host must also carry application workloads and recovery data.
 

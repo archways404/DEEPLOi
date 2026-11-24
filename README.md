@@ -50,7 +50,7 @@ The shipped distribution remains **DEPLj Connect**. The separate **DEPLj Full** 
 - A VoidAuth `v1.19.2` fail-closed acceptance path covering structured manual actions, bounded group policy, persistent blocking state, disabled unsafe mutations, release-readiness refusal, responsive operator guidance, recovery deletion, and cleanup.
 - A production trust-boundary gate that automatically checks the configured HTTPS origin and requires audited operator confirmation of proxy access, managed-port firewalling, Docker authority, and Docker credential storage.
 - A real private-GitHub release gate that keeps PAT authentication transient, checks out an exact commit, deploys it to the separate mTLS Docker destination, scans every observable surface for credential disclosure, and removes the encrypted integration secret after cleanup.
-- A separate `deplj-host-helper` for the emerging DEPLj Full distribution, with versioned preflight JSON, supported-host/resource/port/conflict checks, a compiled official k3s `v1.37.2+k3s1` amd64 SHA-256 pin, and a fixed Unix-socket protocol authenticated by kernel peer UID. Its only service operations are non-mutating `status` and `preflight`.
+- A separate `deplj-host-helper` for the emerging DEPLj Full distribution, with versioned preflight JSON, supported-host/resource/port/conflict checks, a compiled official k3s `v1.37.2+k3s1` amd64 SHA-256 pin, and a fixed Unix-socket protocol authenticated by kernel peer UID. Its non-mutating `plan_install` operation exposes a content-addressed review of every intended artifact, file, service, and acceptance check before future lifecycle work can execute anything.
 
 ## Security boundary
 
