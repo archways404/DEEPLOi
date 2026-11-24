@@ -7,11 +7,11 @@ use crate::host_preflight::{HostPreflightReport, K3S_AMD64_SHA256, K3S_AMD64_URL
 
 const ARTIFACT_DIRECTORY: &str = "/var/lib/deplj-host/artifacts";
 const OPERATION_DIRECTORY: &str = "/var/lib/deplj-host/operations";
-const K3S_BINARY: &str = "/usr/local/bin/k3s";
-const K3S_CONFIG_DIRECTORY: &str = "/etc/rancher/k3s";
-const K3S_CONFIG: &str = "/etc/rancher/k3s/config.yaml";
-const K3S_DATA_DIRECTORY: &str = "/var/lib/rancher/k3s";
-const K3S_SERVICE: &str = "/etc/systemd/system/k3s.service";
+pub(crate) const K3S_BINARY: &str = "/usr/local/bin/k3s";
+pub(crate) const K3S_CONFIG_DIRECTORY: &str = "/etc/rancher/k3s";
+pub(crate) const K3S_CONFIG: &str = "/etc/rancher/k3s/config.yaml";
+pub(crate) const K3S_DATA_DIRECTORY: &str = "/var/lib/rancher/k3s";
+pub(crate) const K3S_SERVICE: &str = "/etc/systemd/system/k3s.service";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -256,14 +256,14 @@ fn validate_address(address: Ipv4Addr) -> Result<(), String> {
     Ok(())
 }
 
-fn render_k3s_config(input: &InstallPlanInput) -> String {
+pub(crate) fn render_k3s_config(input: &InstallPlanInput) -> String {
     format!(
         "node-name: \"{}\"\nnode-ip: \"{}\"\nadvertise-address: \"{}\"\ntls-san:\n  - \"{}\"\nwrite-kubeconfig-mode: \"0600\"\nsecrets-encryption: true\ndisable:\n  - traefik\n  - servicelb\n",
         input.node_name, input.advertise_address, input.advertise_address, input.advertise_address
     )
 }
 
-fn render_k3s_service() -> String {
+pub(crate) fn render_k3s_service() -> String {
     // Keep the process controls aligned with the upstream k3s.service template while
     // intentionally omitting environment files and the install-script shell precheck.
     "[Unit]\nDescription=DEPLj-managed k3s server\nDocumentation=https://docs.k3s.io\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=notify\nExecStartPre=-/sbin/modprobe br_netfilter\nExecStartPre=-/sbin/modprobe overlay\nExecStart=/usr/local/bin/k3s server --config /etc/rancher/k3s/config.yaml\nKillMode=process\nDelegate=yes\nLimitNOFILE=1048576\nLimitNPROC=infinity\nLimitCORE=infinity\nTasksMax=infinity\nTimeoutStartSec=0\nRestart=always\nRestartSec=5s\n\n[Install]\nWantedBy=multi-user.target\n".into()

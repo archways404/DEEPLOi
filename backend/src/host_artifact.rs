@@ -79,6 +79,10 @@ impl ArtifactStore {
             .await
     }
 
+    pub async fn validate_pinned_k3s(&self) -> Result<ArtifactEvidence> {
+        self.validate_existing(&self.pinned_path()).await
+    }
+
     async fn stage_stream<S, B, E>(
         &self,
         chunks: S,

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::host_executor::{ExecuteInstallInput, execute_install_bootstrap};
 use crate::host_install::{InstallPlanInput, plan_install};
 use crate::host_preflight::{HostPreflightReport, K3S_AMD64_SHA256, K3S_VERSION};
 
@@ -24,6 +25,7 @@ pub enum HostOperation {
     Status,
     Preflight,
     PlanInstall(InstallPlanInput),
+    ExecuteInstall(ExecuteInstallInput),
 }
 
 impl HostOperation {
@@ -32,6 +34,7 @@ impl HostOperation {
             Self::Status => "status",
             Self::Preflight => "preflight",
             Self::PlanInstall(_) => "plan_install",
+            Self::ExecuteInstall(_) => "execute_install",
         }
     }
 }
@@ -94,6 +97,50 @@ pub fn handle_request(bytes: &[u8]) -> HostResponse {
     handle_request_with(bytes, HostPreflightReport::collect)
 }
 
+pub async fn handle_request_async(bytes: &[u8]) -> HostResponse {
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return HostResponse::too_large();
+    }
+    let request = match serde_json::from_slice::<HostRequest>(bytes) {
+        Ok(request) => request,
+        Err(error) => {
+            return HostResponse::error(
+                None,
+                "invalid_request",
+                format!("Request does not match the allowlisted schema: {error}"),
+            );
+        }
+    };
+    if request.protocol != HOST_PROTOCOL {
+        return HostResponse::error(
+            Some(request.request_id),
+            "unsupported_protocol",
+            format!("Expected protocol {HOST_PROTOCOL}"),
+        );
+    }
+    if Uuid::parse_str(&request.request_id).is_err() {
+        return HostResponse::error(None, "invalid_request_id", "request_id must be a UUID");
+    }
+    match request.operation {
+        HostOperation::ExecuteInstall(input) => match execute_install_bootstrap(input).await {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(result) => HostResponse::success(request.request_id, result),
+                Err(_) => HostResponse::error(
+                    Some(request.request_id),
+                    "internal_error",
+                    "Install result could not be serialized",
+                ),
+            },
+            Err(error) => HostResponse::error(
+                Some(request.request_id),
+                "install_bootstrap_failed",
+                error.to_string(),
+            ),
+        },
+        _ => handle_request(bytes),
+    }
+}
+
 fn handle_request_with(
     bytes: &[u8],
     collect_preflight: impl FnOnce() -> HostPreflightReport,
@@ -128,8 +175,8 @@ fn handle_request_with(
                 "helper_version":env!("CARGO_PKG_VERSION"),
                 "protocol":HOST_PROTOCOL,
                 "socket":HOST_SOCKET,
-                "mutating":false,
-                "operations":["status","preflight","plan_install"],
+                "mutating":true,
+                "operations":["status","preflight","plan_install","execute_install"],
                 "target":{"distribution":"k3s","version":K3S_VERSION,"sha256":K3S_AMD64_SHA256}
             }),
         ),
@@ -156,6 +203,11 @@ fn handle_request_with(
                 error,
             ),
         },
+        HostOperation::ExecuteInstall(_) => HostResponse::error(
+            Some(request.request_id),
+            "async_operation_required",
+            "execute_install must be handled by the asynchronous host service",
+        ),
     }
 }
 
@@ -190,12 +242,12 @@ mod tests {
     }
 
     #[test]
-    fn protocol_exposes_only_typed_non_mutating_operations() {
+    fn protocol_exposes_only_typed_operations() {
         let response = handle_request_with(&request("status"), test_report);
         assert!(response.ok);
         assert_eq!(
             response.result.unwrap()["operations"],
-            json!(["status", "preflight", "plan_install"])
+            json!(["status", "preflight", "plan_install", "execute_install"])
         );
 
         let response = handle_request_with(&request("preflight"), test_report);
@@ -206,6 +258,14 @@ mod tests {
         let response = handle_request_with(plan, test_report);
         assert!(response.ok);
         assert_eq!(response.result.unwrap()["mode"], "install_plan");
+    }
+
+    #[tokio::test]
+    async fn execute_install_requires_a_valid_typed_request_before_dispatch() {
+        let request = br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":{"execute_install":{"node_name":"deplj-home","advertise_address":"192.168.1.30","plan_id":"invalid","confirmation":"install:invalid"}}}"#;
+        let response = handle_request_async(request).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "install_bootstrap_failed");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use deplj::host_protocol::{HOST_CONFIG, HOST_SOCKET, HostRequest};
 use deplj::{
+    host_executor::ExecuteInstallInput,
     host_install::InstallPlanInput,
     host_preflight::{HostPreflightReport, K3S_VERSION},
     host_protocol::{HOST_PROTOCOL, HostOperation},
@@ -37,13 +38,32 @@ async fn main() {
             }))
             .await
         }
+        [
+            command,
+            operation,
+            node_name,
+            advertise_address,
+            plan_id,
+            confirmation,
+        ] if command == "request" && operation == "execute-install" => {
+            let Ok(advertise_address) = advertise_address.parse() else {
+                usage()
+            };
+            request(HostOperation::ExecuteInstall(ExecuteInstallInput {
+                node_name: node_name.clone(),
+                advertise_address,
+                plan_id: plan_id.clone(),
+                confirmation: confirmation.clone(),
+            }))
+            .await
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: deplj-host-helper preflight [--json]\n       deplj-host-helper version\n       deplj-host-helper serve\n       deplj-host-helper request <status|preflight>\n       deplj-host-helper request plan-install <node-name> <advertise-ipv4>"
+        "usage: deplj-host-helper preflight [--json]\n       deplj-host-helper version\n       deplj-host-helper serve\n       deplj-host-helper request <status|preflight>\n       deplj-host-helper request plan-install <node-name> <advertise-ipv4>\n       deplj-host-helper request execute-install <node-name> <advertise-ipv4> <plan-id> install:<plan-id>"
     );
     std::process::exit(64);
 }
@@ -116,7 +136,7 @@ mod unix {
     };
 
     use anyhow::{Context, Result, bail};
-    use deplj::host_protocol::{HostResponse, MAX_REQUEST_BYTES, handle_request};
+    use deplj::host_protocol::{HostResponse, MAX_REQUEST_BYTES, handle_request_async};
     use serde::Deserialize;
     use tokio::{
         io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -181,7 +201,7 @@ mod unix {
                     .ok()
                     .map(|request| request.operation.label())
                     .unwrap_or("invalid");
-                (handle_request(&request), operation)
+                (handle_request_async(&request).await, operation)
             }
             Ok(Ok(Frame::TooLarge)) => (HostResponse::too_large(), "oversized"),
             Ok(Err(_)) => return,
