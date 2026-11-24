@@ -1493,7 +1493,7 @@ async fn list_cluster_applications(
     if exists.is_none() {
         return Err(ApiError::not_found("Cluster not found"));
     }
-    let rows = sqlx::query("SELECT id,application,namespace,manifest_hash,components_json,migrations_json,observed_state_json,status,job_id,last_error,applied_at,created_at,updated_at FROM kubernetes_applications WHERE cluster_id=? ORDER BY updated_at DESC")
+    let rows = sqlx::query("SELECT id,application,namespace,manifest_hash,components_json,migrations_json,desired_state_json,observed_state_json,drift_state_json,status,job_id,last_error,applied_at,created_at,updated_at FROM kubernetes_applications WHERE cluster_id=? ORDER BY updated_at DESC")
         .bind(&id)
         .fetch_all(&state.db)
         .await?;
@@ -1507,7 +1507,9 @@ async fn list_cluster_applications(
                 "manifest_hash":row.get::<String,_>("manifest_hash"),
                 "components":serde_json::from_str::<Value>(&row.get::<String,_>("components_json")).unwrap_or(json!([])),
                 "migrations":serde_json::from_str::<Value>(&row.get::<String,_>("migrations_json")).unwrap_or(json!([])),
+                "desired_state":serde_json::from_str::<Value>(&row.get::<String,_>("desired_state_json")).unwrap_or(json!({})),
                 "observed_state":serde_json::from_str::<Value>(&row.get::<String,_>("observed_state_json")).unwrap_or(json!({})),
+                "drift_state":serde_json::from_str::<Value>(&row.get::<String,_>("drift_state_json")).unwrap_or(json!({})),
                 "status":row.get::<String,_>("status"),
                 "job_id":row.get::<Option<String>,_>("job_id"),
                 "last_error":row.get::<Option<String>,_>("last_error"),
@@ -1588,7 +1590,13 @@ async fn apply_cluster_application(
     let now = Utc::now().to_rfc3339();
     let components = serde_json::to_string(&plan.components).map_err(anyhow::Error::from)?;
     let migrations = serde_json::to_string(&plan.migrations).map_err(anyhow::Error::from)?;
-    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,status,applied_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'queued',?,?,?) ON CONFLICT(cluster_id,application,namespace) DO UPDATE SET manifest_yaml=excluded.manifest_yaml,manifest_hash=excluded.manifest_hash,components_json=excluded.components_json,migrations_json=excluded.migrations_json,status='queued',job_id=NULL,last_error=NULL,applied_by=excluded.applied_by,updated_at=excluded.updated_at")
+    let desired_state = json!({
+        "field_manager":"deplj",
+        "force_conflicts":false,
+        "manifest_hash":hash,
+        "resources":plan.resources
+    });
+    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json,drift_state_json,status,applied_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'{}','queued',?,?,?) ON CONFLICT(cluster_id,application,namespace) DO UPDATE SET manifest_yaml=excluded.manifest_yaml,manifest_hash=excluded.manifest_hash,components_json=excluded.components_json,migrations_json=excluded.migrations_json,desired_state_json=excluded.desired_state_json,drift_state_json='{}',status='queued',job_id=NULL,last_error=NULL,applied_by=excluded.applied_by,updated_at=excluded.updated_at")
         .bind(&application_id)
         .bind(&cluster_id)
         .bind(&plan.application)
@@ -1597,6 +1605,7 @@ async fn apply_cluster_application(
         .bind(&hash)
         .bind(components)
         .bind(migrations)
+        .bind(desired_state.to_string())
         .bind(&user.user_id)
         .bind(&now)
         .bind(&now)

@@ -159,7 +159,17 @@ pub struct ApplicationPlan {
     pub components: Vec<ComponentPlan>,
     pub migrations: Vec<String>,
     pub warnings: Vec<String>,
+    pub resources: Vec<ManagedResourcePlan>,
     pub manifest_yaml: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManagedResourcePlan {
+    pub api_version: String,
+    pub kind: String,
+    pub namespace: Option<String>,
+    pub name: String,
+    pub desired_hash: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -655,6 +665,10 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         resources.push(json!({"apiVersion":"batch/v1","kind":"Job","metadata":{"name":name,"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":"migration","app.kubernetes.io/managed-by":"deplj"}},"spec":{"backoffLimit":1,"ttlSecondsAfterFinished":86400,"template":{"metadata":{"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":"migration"}},"spec":{"restartPolicy":"Never","containers":[{"name":migration.name,"image":migration.image,"command":migration.command,"env":render_env(&migration.environment,&migration.secrets),"securityContext":{"allowPrivilegeEscalation":false,"runAsNonRoot":true,"capabilities":{"drop":["ALL"]}}}]}}}}));
         migration_names.push(name);
     }
+    let managed_resources = resources
+        .iter()
+        .filter_map(managed_resource_plan)
+        .collect::<Vec<_>>();
     let manifest_yaml = resources
         .into_iter()
         .map(|resource| serde_yaml::to_string(&resource))
@@ -667,7 +681,22 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         components,
         migrations: migration_names,
         warnings,
+        resources: managed_resources,
         manifest_yaml,
+    })
+}
+
+fn managed_resource_plan(resource: &Value) -> Option<ManagedResourcePlan> {
+    let bytes = serde_json::to_vec(resource).ok()?;
+    Some(ManagedResourcePlan {
+        api_version: resource.get("apiVersion")?.as_str()?.to_owned(),
+        kind: resource.get("kind")?.as_str()?.to_owned(),
+        namespace: resource
+            .pointer("/metadata/namespace")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        name: resource.pointer("/metadata/name")?.as_str()?.to_owned(),
+        desired_hash: hex::encode(Sha256::digest(bytes)),
     })
 }
 
@@ -807,6 +836,14 @@ spec:
         assert!(plan.manifest_yaml.contains("averageUtilization: 70"));
         assert!(plan.manifest_yaml.contains("averageUtilization: 75"));
         assert!(plan.manifest_yaml.contains("cpu: 200m"));
+        let hpa = plan
+            .resources
+            .iter()
+            .find(|resource| resource.kind == "HorizontalPodAutoscaler")
+            .expect("automatic scaling records an HPA desired resource");
+        assert_eq!(hpa.name, "studio-web");
+        assert_eq!(hpa.namespace.as_deref(), Some("studio-prod"));
+        assert_eq!(hpa.desired_hash.len(), 64);
     }
 
     #[test]

@@ -387,7 +387,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
     autoscalers: [{ name: 'studio-web', namespace: 'studio-prod', target: 'studio-web', min_replicas: 2, max_replicas: 8, current_replicas: 3, desired_replicas: 4, scaling_active: true, status: 'healthy', metrics_available: true, metrics: [{ name: 'cpu', current_utilization: 82, target_utilization: 70 }] }],
     issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
   } }))
-  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'studio', namespace: 'studio-prod', manifest_hash: 'cafe1234beef5678', components: [{ name: 'web' }, { name: 'api' }, { name: 'database' }], migrations: ['studio-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'studio', namespace: 'studio-prod', manifest_hash: 'cafe1234beef5678', components: [{ name: 'web' }, { name: 'api' }, { name: 'database' }], migrations: ['studio-schema'], desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'studio-web', desired_hash: 'hash-1' }, { kind: 'HorizontalPodAutoscaler', name: 'studio-web', desired_hash: 'hash-2' }] }, observed_state: { ready: true, autoscalers: [{ identity: 'studio-prod/HorizontalPodAutoscaler/studio-web', current_replicas: 3, desired_replicas: 4 }] }, drift_state: { status: 'clear' }, status: 'ready', applied_at: new Date().toISOString() }, { id: 'app-2', application: 'payments', namespace: 'payments-prod', manifest_hash: 'deadbeef12345678', components: [{ name: 'api' }], migrations: [], desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'payments-api', desired_hash: 'hash-3' }] }, observed_state: {}, drift_state: { status: 'blocked', code: 'ownership_conflict' }, status: 'failed', last_error: 'Kubernetes field ownership conflict during server-side apply; DEPLj did not force takeover', applied_at: null }] } }))
 
   await page.goto('/clusters')
   await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
@@ -399,6 +399,10 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(page.getByText('What these words mean')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
   await expect(page.getByText('studio', { exact: true })).toBeVisible()
+  await expect(page.getByText('2 desired resources')).toBeVisible()
+  await expect(page.getByText('HPA 3 → 4')).toBeVisible()
+  await expect(page.getByText('Ownership conflict', { exact: true })).toBeVisible()
+  await expect(page.getByText('Apply blocked without force takeover')).toBeVisible()
 })
 
 test('topology follows a request path and keeps a list alternative', async ({ page }) => {

@@ -263,11 +263,13 @@ async fn run_cluster_application_apply(
         } else {
             "failed"
         };
+        let drift_state = application_failure_state(error);
         sqlx::query(
-            "UPDATE kubernetes_applications SET status=?,last_error=?,updated_at=? WHERE id=?",
+            "UPDATE kubernetes_applications SET status=?,last_error=?,drift_state_json=CASE WHEN drift_state_json='{}' THEN ? ELSE drift_state_json END,updated_at=? WHERE id=?",
         )
         .bind(status)
         .bind(error.to_string())
+        .bind(drift_state.to_string())
         .bind(now)
         .bind(application_id)
         .execute(&state.db)
@@ -281,7 +283,7 @@ async fn apply_cluster_application(
     job_id: &str,
     application_id: &str,
 ) -> Result<()> {
-    let row = sqlx::query("SELECT cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json FROM kubernetes_applications WHERE id=?")
+    let row = sqlx::query("SELECT cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json FROM kubernetes_applications WHERE id=?")
         .bind(application_id)
         .fetch_optional(&state.db)
         .await?
@@ -293,6 +295,7 @@ async fn apply_cluster_application(
     let manifest_hash: String = row.get("manifest_hash");
     let components: Value = serde_json::from_str(&row.get::<String, _>("components_json"))?;
     let migrations: Value = serde_json::from_str(&row.get::<String, _>("migrations_json"))?;
+    let desired_state: Value = serde_json::from_str(&row.get::<String, _>("desired_state_json"))?;
     let now = Utc::now().to_rfc3339();
     sqlx::query("UPDATE kubernetes_applications SET status='applying',last_error=NULL,updated_at=? WHERE id=?")
         .bind(&now)
@@ -315,10 +318,14 @@ async fn apply_cluster_application(
             "simulated":true,
             "components":components.as_array().map_or(0, Vec::len),
             "migrations":migrations.as_array().map_or(0, Vec::len),
+            "resource_count":desired_state.pointer("/resources").and_then(Value::as_array).map_or(0, Vec::len),
             "manifest_hash":manifest_hash
         });
-        sqlx::query("UPDATE kubernetes_applications SET status='ready',observed_state_json=?,applied_at=?,updated_at=? WHERE id=?")
+        let drift_state =
+            json!({"status":"clear","simulated":true,"missing":[],"ownership_conflicts":[]});
+        sqlx::query("UPDATE kubernetes_applications SET status='ready',observed_state_json=?,drift_state_json=?,applied_at=?,updated_at=? WHERE id=?")
             .bind(observed.to_string())
+            .bind(drift_state.to_string())
             .bind(&now)
             .bind(&now)
             .bind(application_id)
@@ -339,10 +346,10 @@ async fn apply_cluster_application(
     ensure_not_canceled(state, job_id).await?;
     let preview = kubernetes::apply_manifest(state, &cluster_id, &manifest_yaml, true).await?;
     if !preview.success {
-        bail!(
-            "Kubernetes server-side validation failed: {}",
-            preview.stderr.trim()
-        );
+        return Err(classify_kubernetes_apply_failure(
+            "server-side validation",
+            &preview.stderr,
+        ));
     }
     event(
         state,
@@ -357,7 +364,10 @@ async fn apply_cluster_application(
     ensure_not_canceled(state, job_id).await?;
     let applied = kubernetes::apply_manifest(state, &cluster_id, &manifest_yaml, false).await?;
     if !applied.success {
-        bail!("Kubernetes apply failed: {}", applied.stderr.trim());
+        return Err(classify_kubernetes_apply_failure(
+            "server-side apply",
+            &applied.stderr,
+        ));
     }
     event(
         state,
@@ -436,7 +446,8 @@ async fn apply_cluster_application(
         &cluster_id,
         &[
             "get".to_owned(),
-            "deployments,statefulsets,services,jobs".to_owned(),
+            "deployments,statefulsets,services,jobs,horizontalpodautoscalers.autoscaling"
+                .to_owned(),
             "--namespace".to_owned(),
             namespace.clone(),
             "--selector".to_owned(),
@@ -454,14 +465,48 @@ async fn apply_cluster_application(
         );
     }
     let document: Value = serde_json::from_str(&observed.stdout)?;
+    let drift_state = build_application_drift_state(&desired_state, &document);
+    if drift_state.get("status").and_then(Value::as_str) != Some("clear") {
+        sqlx::query(
+            "UPDATE kubernetes_applications SET drift_state_json=?,updated_at=? WHERE id=?",
+        )
+        .bind(drift_state.to_string())
+        .bind(Utc::now().to_rfc3339())
+        .bind(application_id)
+        .execute(&state.db)
+        .await?;
+        bail!(
+            "Kubernetes observed-state drift detected: {} resources are missing and {} resources do not report deplj field ownership",
+            drift_state
+                .pointer("/missing")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+            drift_state
+                .pointer("/ownership_conflicts")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        );
+    }
+    let autoscalers = drift_state
+        .get("resources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|resource| {
+            resource.get("kind").and_then(Value::as_str) == Some("HorizontalPodAutoscaler")
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     let observed_state = json!({
         "ready":true,
         "resource_count":document.get("items").and_then(Value::as_array).map_or(0, Vec::len),
+        "autoscalers":autoscalers,
         "manifest_hash":manifest_hash
     });
     let finished = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE kubernetes_applications SET status='ready',observed_state_json=?,last_error=NULL,applied_at=?,updated_at=? WHERE id=?")
+    sqlx::query("UPDATE kubernetes_applications SET status='ready',observed_state_json=?,drift_state_json=?,last_error=NULL,applied_at=?,updated_at=? WHERE id=?")
         .bind(observed_state.to_string())
+        .bind(drift_state.to_string())
         .bind(&finished)
         .bind(&finished)
         .bind(application_id)
@@ -477,6 +522,110 @@ async fn apply_cluster_application(
     )
     .await?;
     Ok(())
+}
+
+fn classify_kubernetes_apply_failure(stage: &str, stderr: &str) -> anyhow::Error {
+    let detail = stderr.trim();
+    let normalized = detail.to_ascii_lowercase();
+    if normalized.contains("conflict")
+        && (normalized.contains("field manager")
+            || normalized.contains("managedfields")
+            || normalized.contains("server-side apply"))
+    {
+        return anyhow::anyhow!(
+            "Kubernetes field ownership conflict during {stage}; DEPLj did not force takeover: {detail}"
+        );
+    }
+    anyhow::anyhow!("Kubernetes {stage} failed: {detail}")
+}
+
+fn application_failure_state(error: &anyhow::Error) -> Value {
+    let detail = error.to_string();
+    let normalized = detail.to_ascii_lowercase();
+    let code = if normalized.contains("field ownership conflict") {
+        "ownership_conflict"
+    } else if normalized.contains("observed-state drift") {
+        "observed_drift"
+    } else if normalized.contains("validation") {
+        "validation_failed"
+    } else if normalized.contains("canceled by operator") {
+        "canceled"
+    } else {
+        "apply_failed"
+    };
+    json!({"status":"blocked","code":code,"detail":detail,"force_conflicts":false})
+}
+
+fn build_application_drift_state(desired_state: &Value, observed_document: &Value) -> Value {
+    let observed_items = observed_document
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut resources = Vec::new();
+    let mut missing = Vec::new();
+    let mut ownership_conflicts = Vec::new();
+    for desired in desired_state
+        .get("resources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|resource| resource.get("kind").and_then(Value::as_str) != Some("Namespace"))
+    {
+        let kind = desired
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        let name = desired
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let namespace = desired
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+        let identity = format!("{namespace}/{kind}/{name}");
+        let observed = observed_items.iter().find(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.pointer("/metadata/name").and_then(Value::as_str) == Some(name)
+                && item.pointer("/metadata/namespace").and_then(Value::as_str) == Some(namespace)
+        });
+        let Some(observed) = observed else {
+            missing.push(identity.clone());
+            resources.push(json!({
+                "identity":identity,"kind":kind,"name":name,"namespace":namespace,
+                "desired_hash":desired.get("desired_hash"),"present":false,"managed_by_deplj":false
+            }));
+            continue;
+        };
+        let managed_by_deplj = observed
+            .pointer("/metadata/managedFields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|field| field.get("manager").and_then(Value::as_str) == Some("deplj"));
+        if !managed_by_deplj {
+            ownership_conflicts.push(identity.clone());
+        }
+        resources.push(json!({
+            "identity":identity,"kind":kind,"name":name,"namespace":namespace,
+            "desired_hash":desired.get("desired_hash"),"present":true,
+            "managed_by_deplj":managed_by_deplj,
+            "generation":observed.pointer("/metadata/generation").and_then(Value::as_u64),
+            "current_replicas":observed.pointer("/status/currentReplicas").and_then(Value::as_u64),
+            "desired_replicas":observed.pointer("/status/desiredReplicas").and_then(Value::as_u64)
+        }));
+    }
+    let status = if missing.is_empty() && ownership_conflicts.is_empty() {
+        "clear"
+    } else {
+        "drifted"
+    };
+    json!({
+        "status":status,"field_manager":"deplj","force_conflicts":false,
+        "resources":resources,"missing":missing,"ownership_conflicts":ownership_conflicts,
+        "observed_at":Utc::now().to_rfc3339()
+    })
 }
 
 pub(crate) async fn ensure_not_canceled(state: &AppState, job_id: &str) -> Result<()> {
@@ -922,4 +1071,56 @@ pub async fn event(
         .bind(job_id).bind(level).bind(kind).bind(message).bind(metadata.to_string()).bind(&now).execute(&state.db).await?;
     let _ = state.events.send(json!({"kind":"job.event","job_id":job_id,"level":level,"event_type":kind,"message":message,"created_at":now}).to_string());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn application_drift_tracks_hpa_hash_and_field_ownership() {
+        let desired = json!({"resources":[
+            {"kind":"Deployment","name":"studio-web","namespace":"studio-prod","desired_hash":"deploy-hash"},
+            {"kind":"HorizontalPodAutoscaler","name":"studio-web","namespace":"studio-prod","desired_hash":"hpa-hash"}
+        ]});
+        let observed = json!({"items":[
+            {"kind":"Deployment","metadata":{"name":"studio-web","namespace":"studio-prod","generation":4,"managedFields":[{"manager":"deplj"}]}},
+            {"kind":"HorizontalPodAutoscaler","metadata":{"name":"studio-web","namespace":"studio-prod","generation":2,"managedFields":[{"manager":"deplj"}]},"status":{"currentReplicas":3,"desiredReplicas":5}}
+        ]});
+        let state = build_application_drift_state(&desired, &observed);
+        assert_eq!(state["status"], json!("clear"));
+        assert_eq!(state["resources"][1]["desired_hash"], json!("hpa-hash"));
+        assert_eq!(state["resources"][1]["current_replicas"], json!(3));
+        assert_eq!(state["resources"][1]["desired_replicas"], json!(5));
+    }
+
+    #[test]
+    fn application_drift_reports_missing_and_foreign_resources() {
+        let desired = json!({"resources":[
+            {"kind":"Deployment","name":"studio-web","namespace":"studio-prod","desired_hash":"deploy-hash"},
+            {"kind":"HorizontalPodAutoscaler","name":"studio-web","namespace":"studio-prod","desired_hash":"hpa-hash"}
+        ]});
+        let observed = json!({"items":[
+            {"kind":"Deployment","metadata":{"name":"studio-web","namespace":"studio-prod","managedFields":[{"manager":"another-controller"}]}}
+        ]});
+        let state = build_application_drift_state(&desired, &observed);
+        assert_eq!(state["status"], json!("drifted"));
+        assert_eq!(state["missing"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            state["ownership_conflicts"].as_array().map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn server_side_conflicts_are_classified_without_force_takeover() {
+        let error = classify_kubernetes_apply_failure(
+            "server-side apply",
+            "Apply failed with 1 conflict: conflict with field manager another-controller",
+        );
+        assert!(error.to_string().contains("field ownership conflict"));
+        let state = application_failure_state(&error);
+        assert_eq!(state["code"], json!("ownership_conflict"));
+        assert_eq!(state["force_conflicts"], json!(false));
+    }
 }

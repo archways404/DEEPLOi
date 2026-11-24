@@ -31,7 +31,7 @@ evidence are present in the same revision.
 - [x] Render `autoscaling/v2` `HorizontalPodAutoscaler` resources for automatic
   components. Each component must scale independently of every other component
   in the same application or namespace.
-- [ ] Use the existing non-forcing server-side dry-run/apply path for generated
+- [x] Use the existing non-forcing server-side dry-run/apply path for generated
   autoscaling resources, record their desired hashes, and surface ownership or
   drift conflicts instead of forcing takeover.
 - [x] Add UI controls and status for scaling mode, desired/ready replicas,
@@ -143,4 +143,20 @@ evidence are present in the same revision.
 - [ ] Update the architecture, security boundary, installation, backup/restore,
   upgrade, Portainer, and release-checklist documentation before presenting
   managed k3s or autoscaling as production-ready.
+
+## Build and deployment execution experience
+
+- [ ] Model each build and deployment run as durable named stages with queued,
+  running, succeeded, failed, canceled, and skipped states plus timestamps and
+  durations.
+- [ ] Add a compact visual stepper that identifies the active stage, completed
+  work, blocked downstream stages, and the exact stage that failed.
+- [ ] Provide bounded, secret-redacted, syntax-highlighted live terminal output
+  for one stage or the entire run, with pause, follow, search, copy, and download.
+- [ ] Preserve structured failure details, exit status, attempt number, retry
+  context, and the last safe operator action instead of reducing failures to a
+  generic message.
+- [ ] Cover successful builds, compilation failures, runtime failures,
+  cancellation, retry, reconnect, redaction, log truncation, keyboard use, and
+  narrow-screen reflow in unit, API, browser, and disposable-lab tests.
 

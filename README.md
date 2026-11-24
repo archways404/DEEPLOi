@@ -111,7 +111,7 @@ Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` docu
 - migrations render as content-addressed `Job` resources so schema work is separate from API replica count;
 - changing a web or API image does not recreate an unchanged database workload or its volume.
 
-The generated YAML is reviewable before apply. Real clusters require digest-pinned images and a dedicated non-system namespace. DEPLj first asks the Kubernetes API to perform a server-side dry run, then uses non-forcing server-side apply with the `deplj` field manager, waits for migration Jobs and workload rollouts, and stores desired and observed state. Demo mode simulates the same durable job flow without touching a cluster.
+The generated YAML is reviewable before apply. Real clusters require digest-pinned images and a dedicated non-system namespace. DEPLj first asks the Kubernetes API to perform a server-side dry run, then uses non-forcing server-side apply with the `deplj` field manager, waits for migration Jobs and workload rollouts, and stores desired and observed state. Every generated object—including each HPA—has a recorded desired hash. Post-apply observation verifies presence and `deplj` field ownership; missing resources or server-side field conflicts block the application without `--force-conflicts` and remain visible in the managed-application row. Demo mode simulates the same durable job flow without touching a cluster.
 
 Scaling belongs to each stateless component, so changing `web` never changes `api` or another application's workers. Legacy `replicas: 3` remains valid and is interpreted as fixed scaling. The explicit form is:
 
