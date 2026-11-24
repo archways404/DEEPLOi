@@ -1,0 +1,40 @@
+# DEPLj Full lifecycle boundary
+
+DEPLj currently ships the **Connect** distribution: the containerized control plane can manage Docker and attach external Kubernetes clusters without owning their host lifecycle. **DEPLj Full** is being built as a separate clean-Linux installation mode. Full must keep the control plane outside the k3s cluster so diagnostics, backup, and recovery remain available while Kubernetes is unhealthy.
+
+## Implemented foundation
+
+`deplj-host-helper preflight` is a separate binary and the first host-side contract. It performs no mutation and emits human-readable or stable JSON output. Required checks cover:
+
+- Linux, Ubuntu 24.04 LTS or Debian 12/13, and x86_64;
+- systemd and cgroup availability;
+- at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB free below `/var/lib`;
+- host DNS configuration and installer commands;
+- existing k3s, RKE2, kubelet, MicroK8s, or Rancher data paths; and
+- collisions on the API, local API, kubelet, and embedded-etcd ports.
+
+The helper reports remediation per failing check and fails closed. A 4–8 GiB host receives a non-blocking headroom warning. The preflight does not weaken a firewall, download an artifact, write sysctls, load modules, install a service, or adopt an existing cluster.
+
+## Pinned artifact policy
+
+The first target is k3s `v1.37.2+k3s1` for Linux amd64. DEPLj records the official release URL and SHA-256 in compiled source. A future installer must download to a unique staging path, verify the exact byte digest before installation, use an atomic root-owned move, and record both version and digest. Moving `stable`, `latest`, or installation-script channels are forbidden.
+
+This version includes Metrics Server upstream, but DEPLj must still verify `metrics.k8s.io`, scheduling, DNS, storage, and workload readiness before marking a managed destination healthy. The presence of a bundled component is not acceptance evidence.
+
+## Required privileged service
+
+The browser and current DEPLj worker are not a host root boundary. The future service must:
+
+1. run as a dedicated root-owned systemd service outside the DEPLj container;
+2. listen on a root-controlled local Unix socket with an authenticated, versioned protocol;
+3. accept only typed allowlisted lifecycle operations and reject arbitrary executable names, arguments, paths, environment variables, or shell fragments;
+4. keep enrollment and recovery material out of arguments, logs, audit payloads, browser storage, and support bundles;
+5. persist an operation journal before mutation and expose bounded structured progress;
+6. require a verified backup and explicit destructive confirmation for restore, rollback, or uninstall; and
+7. leave application volumes and external clusters untouched unless a separately reviewed data-retention action says otherwise.
+
+No UI endpoint may claim to install, upgrade, repair, restore, or uninstall a managed cluster before that boundary and its failure tests exist.
+
+## Remaining acceptance
+
+The preflight milestone does not complete DEPLj Full. Installation, least-privilege cluster credentials, managed ownership records, health verification, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

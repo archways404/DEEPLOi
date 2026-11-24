@@ -14,6 +14,8 @@ This checklist is the release gate. A tag is a production release only when ever
 
 ## Disposable Linux Docker acceptance
 
+- [x] `deplj-host-helper preflight` is non-mutating, fail-closed, and versioned; unit tests cover a supported clean host, resource/conflict/port rejection, warnings, and exact port matching. The compiled target pins the official k3s `v1.37.2+k3s1` Linux-amd64 URL and SHA-256. This is foundation evidence only and does not make DEPLj Full a released installer.
+
 - [x] `deploy/lab/Start-DepljLab.ps1` creates only the `deplj-acceptance` Compose project, reports generated setup material, seeds `lab-studio`, and writes working in-network and host kubeconfigs.
 - [x] `deploy/lab/Stop-DepljLab.ps1` removes only lab containers, network, and named volumes; existing DEPLj, k3s, and Nginx UI environments remain unchanged.
 - [x] Topology shows Ingress → Service → Deployment → Pod relationships plus pod-level ConfigMap and PVC dependencies for the seeded fixture. `npm run test:acceptance:kubernetes-ui` verifies the live k3s resource graph.

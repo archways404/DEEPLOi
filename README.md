@@ -4,6 +4,8 @@ DEPLj is a self-hosted deployment control plane for Docker and Kubernetes enviro
 
 Version 1.0.0 is the first production-ready DEPLj release. Its reproducible disposable lab covers direct and remote Docker, Compose, private GitHub source, immutable OCI images, k3s/Kubernetes, managed Nginx UI ingress, fail-closed VoidAuth guidance, recovery, observability, and the audited host trust boundary.
 
+The shipped distribution remains **DEPLj Connect**. The separate **DEPLj Full** host lifecycle is under active development; its first implemented artifact is a non-mutating, fail-closed Linux preflight helper with a pinned k3s version and checksum. It is not yet a managed-k3s installer. See [`docs/deplj-full.md`](docs/deplj-full.md).
+
 ## What is implemented
 
 - Out-of-band first-run installation claim, owner setup, Argon2id password hashing, secure session cookies, CSRF checks, and an append-only mutation audit.
@@ -48,6 +50,7 @@ Version 1.0.0 is the first production-ready DEPLj release. Its reproducible disp
 - A VoidAuth `v1.19.2` fail-closed acceptance path covering structured manual actions, bounded group policy, persistent blocking state, disabled unsafe mutations, release-readiness refusal, responsive operator guidance, recovery deletion, and cleanup.
 - A production trust-boundary gate that automatically checks the configured HTTPS origin and requires audited operator confirmation of proxy access, managed-port firewalling, Docker authority, and Docker credential storage.
 - A real private-GitHub release gate that keeps PAT authentication transient, checks out an exact commit, deploys it to the separate mTLS Docker destination, scans every observable surface for credential disclosure, and removes the encrypted integration secret after cleanup.
+- A separate `deplj-host-helper preflight` binary for the emerging DEPLj Full distribution, with versioned JSON output, supported-host/resource/port/conflict checks, zero mutation, and a compiled official k3s `v1.37.2+k3s1` amd64 SHA-256 pin.
 
 ## Security boundary
 
