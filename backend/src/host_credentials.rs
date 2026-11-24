@@ -32,6 +32,15 @@ pub struct ProvisionCredentialsInput {
     pub confirmation: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteRegistrationInput {
+    pub operation_id: String,
+    pub plan_id: String,
+    pub cluster_id: String,
+    pub confirmation: String,
+}
+
 #[derive(Serialize)]
 pub struct CredentialEnvelope {
     pub operation_id: String,
@@ -42,6 +51,15 @@ pub struct CredentialEnvelope {
     pub auth_mode: &'static str,
     pub kubeconfig: String,
     pub permissions: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RegistrationEvidence {
+    pub operation_id: String,
+    pub plan_id: String,
+    pub cluster_id: String,
+    pub phase: &'static str,
+    pub complete: bool,
 }
 
 #[cfg(unix)]
@@ -60,6 +78,56 @@ pub async fn provision_credentials(input: ProvisionCredentialsInput) -> Result<C
     #[cfg(unix)]
     {
         provision_linux(input).await
+    }
+}
+
+pub fn complete_registration(input: CompleteRegistrationInput) -> Result<RegistrationEvidence> {
+    validate_registration_confirmation(&input)?;
+    #[cfg(not(unix))]
+    {
+        bail!("managed cluster registration is supported only on Linux")
+    }
+    #[cfg(unix)]
+    {
+        let store = JournalStore::open(OPERATION_JOURNAL_DIRECTORY)?;
+        let mut journal = store.load(&input.operation_id)?;
+        if journal.plan_id != input.plan_id {
+            bail!("the operation journal does not match this reviewed plan");
+        }
+        if journal.status == OperationStatus::Succeeded {
+            return Ok(registration_evidence(journal, input.cluster_id));
+        }
+        if journal.status != OperationStatus::Running {
+            bail!("the operation journal is not active");
+        }
+        let next = journal
+            .stages
+            .iter()
+            .find(|stage| stage.status != StageStatus::Succeeded)
+            .map(|stage| stage.id.as_str());
+        if next != Some("registration") {
+            bail!("the install operation is not ready for registration");
+        }
+        let stage = store.start_next(&mut journal)?;
+        if stage != "registration" {
+            bail!("operation journal expected registration, found {stage}");
+        }
+        store.complete_current(&mut journal)?;
+        Ok(registration_evidence(journal, input.cluster_id))
+    }
+}
+
+#[cfg(unix)]
+fn registration_evidence(
+    journal: crate::host_journal::OperationJournal,
+    cluster_id: String,
+) -> RegistrationEvidence {
+    RegistrationEvidence {
+        operation_id: journal.operation_id,
+        plan_id: journal.plan_id,
+        cluster_id,
+        phase: "registered",
+        complete: true,
     }
 }
 
@@ -92,6 +160,28 @@ fn validate_confirmation(input: &ProvisionCredentialsInput) -> Result<()> {
     Ok(())
 }
 
+fn validate_registration_confirmation(input: &CompleteRegistrationInput) -> Result<()> {
+    let identity = ProvisionCredentialsInput {
+        operation_id: input.operation_id.clone(),
+        plan_id: input.plan_id.clone(),
+        cluster_id: input.cluster_id.clone(),
+        advertise_address: Ipv4Addr::UNSPECIFIED,
+        confirmation: format!(
+            "credentials:{}:{}:{}",
+            input.operation_id, input.plan_id, input.cluster_id
+        ),
+    };
+    validate_confirmation(&identity)?;
+    let expected = format!(
+        "register:{}:{}:{}",
+        input.operation_id, input.plan_id, input.cluster_id
+    );
+    if !constant_time_eq::constant_time_eq(input.confirmation.as_bytes(), expected.as_bytes()) {
+        bail!("confirmation must exactly match register:<operation-id>:<plan-id>:<cluster-id>");
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 async fn provision_linux(input: ProvisionCredentialsInput) -> Result<CredentialEnvelope> {
     let store = JournalStore::open(OPERATION_JOURNAL_DIRECTORY)?;
@@ -104,20 +194,25 @@ async fn provision_linux(input: ProvisionCredentialsInput) -> Result<CredentialE
         .iter()
         .find(|stage| stage.status != StageStatus::Succeeded)
         .map(|stage| stage.id.as_str());
-    if next != Some("credentials") {
+    if !matches!(next, Some("credentials" | "registration")) {
         bail!("the install operation is not ready for credential provisioning");
     }
-    let stage = store.start_next(&mut journal)?;
-    if stage != "credentials" {
-        bail!("operation journal expected credentials, found {stage}");
+    let first_delivery = next == Some("credentials");
+    if first_delivery {
+        let stage = store.start_next(&mut journal)?;
+        if stage != "credentials" {
+            bail!("operation journal expected credentials, found {stage}");
+        }
     }
 
     let result = async {
-        run_kubectl(&["apply", "-f", "-"], Some(rbac_manifest().as_bytes()), 90).await?;
-        verify_permission(&["get", "nodes"], true).await?;
-        verify_permission(&["delete", "nodes"], false).await?;
-        verify_permission(&["get", "secrets", "--all-namespaces"], false).await?;
-        verify_permission(&["get", "pods", "-n", CONTROL_NAMESPACE], true).await?;
+        if first_delivery {
+            run_kubectl(&["apply", "-f", "-"], Some(rbac_manifest().as_bytes()), 90).await?;
+            verify_permission(&["get", "nodes"], true).await?;
+            verify_permission(&["delete", "nodes"], false).await?;
+            verify_permission(&["get", "secrets", "--all-namespaces"], false).await?;
+            verify_permission(&["get", "pods", "-n", CONTROL_NAMESPACE], true).await?;
+        }
         let (ca_data, mut token) = read_service_account_secret().await?;
         let kubeconfig = render_kubeconfig(input.advertise_address, &ca_data, &token);
         token.zeroize();
@@ -127,11 +222,15 @@ async fn provision_linux(input: ProvisionCredentialsInput) -> Result<CredentialE
     let kubeconfig = match result {
         Ok(kubeconfig) => kubeconfig,
         Err(error) => {
-            store.fail_current(&mut journal, FailureCode::AcceptanceProbe)?;
+            if first_delivery {
+                store.fail_current(&mut journal, FailureCode::AcceptanceProbe)?;
+            }
             return Err(error);
         }
     };
-    store.complete_current(&mut journal)?;
+    if first_delivery {
+        store.complete_current(&mut journal)?;
+    }
 
     Ok(CredentialEnvelope {
         operation_id: journal.operation_id,
@@ -241,6 +340,14 @@ mod tests {
         let mut wrong = input;
         wrong.cluster_id = "018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0003".into();
         assert!(validate_confirmation(&wrong).is_err());
+
+        let registration = CompleteRegistrationInput {
+            operation_id: operation_id.into(),
+            plan_id: plan_id.clone(),
+            cluster_id: cluster_id.into(),
+            confirmation: format!("register:{operation_id}:{plan_id}:{cluster_id}"),
+        };
+        assert!(validate_registration_confirmation(&registration).is_ok());
     }
 
     #[test]

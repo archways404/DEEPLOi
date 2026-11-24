@@ -33,6 +33,8 @@ Protocol `deplj.host.v1` accepts one newline-delimited JSON request no larger th
 
 `provision_credentials` resumes the `credentials` stage only after acceptance. Its confirmation binds the operation, plan, and control-plane-selected cluster UUID. A fixed manifest creates `deplj-system`, a dedicated service account and token Secret, cluster-wide read-only discovery/metrics rules, and application-operator rights scoped only to `deplj-system`. Fixed `kubectl auth can-i` probes require node discovery and system-namespace pod access while requiring node deletion and all-namespace secret reads to remain denied. The helper constructs an embedded-CA/token kubeconfig in memory and returns it only over the peer-authenticated socket; the helper CLI has no command that prints this operation. The journal, helper log, and filesystem never receive the token. The receiver must encrypt it immediately through the DEPLj vault and zeroize the transient envelope.
 
+The control plane now provides that receiver at `POST /api/managed-host/register`. It validates a registration confirmation bound to the same three identities, requests the credential over the fixed Unix socket, removes and validates the kubeconfig server/context/token profile, encrypts it through `SecretVault`, and zeroizes its plaintext buffer. The database first persists the encrypted secret, an external/not-tested cluster, and an installing lifecycle record. Only then does the control plane invoke idempotent `complete_registration`; after the host journal reaches `succeeded`, a database transaction promotes ownership and lifecycle state to managed/connected/healthy. An interrupted API call can retry from the matching encrypted installing record, while mismatched identities and ordinary external edit/disconnect operations fail closed.
+
 Every future privileged operation must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;
@@ -63,4 +65,4 @@ The database has a separate `managed_cluster_installations` record for helper-ow
 
 ## Remaining acceptance
 
-The helper bootstrap does not complete DEPLj Full. Encrypted control-plane registration, explicit project-namespace bindings, credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The helper bootstrap does not complete DEPLj Full. A guided installer UI, explicit project-namespace bindings, credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

@@ -24,11 +24,15 @@ use sqlx::Row;
 use tokio::sync::Semaphore;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use crate::{
     AppState, adapters, application_manifest,
     db::audit,
     domain::{SourceStrategy, image_digest, normalize_domain, validate_slug},
+    host_client,
+    host_credentials::{CompleteRegistrationInput, ProvisionCredentialsInput},
+    host_protocol::HostOperation,
     jobs, kubernetes, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
 };
@@ -61,6 +65,7 @@ pub fn router(state: AppState) -> Router {
             delete(delete_docker_destination),
         )
         .route("/clusters", get(list_clusters).post(upsert_cluster))
+        .route("/managed-host/register", post(register_managed_cluster))
         .route("/clusters/{id}", delete(disconnect_cluster))
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
@@ -1325,6 +1330,225 @@ async fn database_backup(headers: HeaderMap, State(state): State<AppState>) -> A
     Ok(response)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedClusterRegistrationInput {
+    cluster_id: String,
+    name: String,
+    operation_id: String,
+    plan_id: String,
+    advertise_address: std::net::Ipv4Addr,
+    confirmation: String,
+}
+
+async fn register_managed_cluster(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ManagedClusterRegistrationInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    validate_managed_registration_input(&input).map_err(ApiError::bad_request)?;
+    let pending = pending_managed_registration(&state.db, &input).await?;
+    if !pending {
+        let mut result = host_client::request(HostOperation::ProvisionCredentials(
+            ProvisionCredentialsInput {
+                operation_id: input.operation_id.clone(),
+                plan_id: input.plan_id.clone(),
+                cluster_id: input.cluster_id.clone(),
+                advertise_address: input.advertise_address,
+                confirmation: format!(
+                    "credentials:{}:{}:{}",
+                    input.operation_id, input.plan_id, input.cluster_id
+                ),
+            },
+        ))
+        .await?;
+        let object = result
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("credential envelope was not an object"))?;
+        let mut kubeconfig = object
+            .remove("kubeconfig")
+            .and_then(|value| match value {
+                Value::String(value) => Some(value),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("credential envelope omitted kubeconfig"))?;
+        if object.get("cluster_id").and_then(Value::as_str) != Some(&input.cluster_id)
+            || object.get("operation_id").and_then(Value::as_str) != Some(&input.operation_id)
+            || object.get("plan_id").and_then(Value::as_str) != Some(&input.plan_id)
+        {
+            kubeconfig.zeroize();
+            return Err(anyhow::anyhow!("credential envelope identity mismatch").into());
+        }
+        let profile = match kubernetes::validate_kubeconfig(kubeconfig.as_bytes(), None) {
+            Ok(profile) => profile,
+            Err(error) => {
+                kubeconfig.zeroize();
+                return Err(error.into());
+            }
+        };
+        let expected_server = format!("https://{}:6443", input.advertise_address);
+        if profile.server_url != expected_server
+            || profile.context_name != "deplj-managed"
+            || profile.auth_mode != "token"
+        {
+            kubeconfig.zeroize();
+            return Err(
+                anyhow::anyhow!("credential profile did not match the managed target").into(),
+            );
+        }
+        let encrypted = state.vault.encrypt(kubeconfig.as_bytes());
+        kubeconfig.zeroize();
+        let (nonce, ciphertext) = encrypted?;
+        begin_managed_registration(&state.db, &input, &profile, nonce, ciphertext).await?;
+    }
+
+    host_client::request(HostOperation::CompleteRegistration(
+        CompleteRegistrationInput {
+            operation_id: input.operation_id.clone(),
+            plan_id: input.plan_id.clone(),
+            cluster_id: input.cluster_id.clone(),
+            confirmation: input.confirmation.clone(),
+        },
+    ))
+    .await?;
+    finalize_managed_registration(&state.db, &input).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.managed.register",
+        "cluster",
+        Some(&input.cluster_id),
+        "success",
+        json!({"operation_id":input.operation_id,"plan_id":input.plan_id,"distribution":"k3s"}),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(json!({
+            "id":input.cluster_id,
+            "ownership_class":"managed",
+            "lifecycle_status":"healthy",
+            "status":"connected"
+        })),
+    ))
+}
+
+fn validate_managed_registration_input(
+    input: &ManagedClusterRegistrationInput,
+) -> Result<(), String> {
+    if input.name.trim().is_empty() || input.name.trim().len() > 80 {
+        return Err("Managed cluster name must be 1 to 80 characters".into());
+    }
+    for (label, value) in [
+        ("cluster_id", input.cluster_id.as_str()),
+        ("operation_id", input.operation_id.as_str()),
+    ] {
+        let parsed = Uuid::parse_str(value).map_err(|_| format!("{label} must be a UUID"))?;
+        if parsed.to_string() != value {
+            return Err(format!("{label} must use canonical UUID formatting"));
+        }
+    }
+    if input.plan_id.len() != 64
+        || !input
+            .plan_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("plan_id must be a lowercase SHA-256 digest".into());
+    }
+    if input.advertise_address.is_unspecified()
+        || input.advertise_address.is_loopback()
+        || input.advertise_address.is_link_local()
+        || input.advertise_address.is_multicast()
+        || input.advertise_address.is_broadcast()
+    {
+        return Err("advertise_address must be a usable IPv4 host address".into());
+    }
+    let expected = format!(
+        "register:{}:{}:{}",
+        input.operation_id, input.plan_id, input.cluster_id
+    );
+    if !constant_time_eq::constant_time_eq(input.confirmation.as_bytes(), expected.as_bytes()) {
+        return Err(
+            "confirmation must match register:<operation-id>:<plan-id>:<cluster-id>".into(),
+        );
+    }
+    Ok(())
+}
+
+async fn pending_managed_registration(
+    pool: &sqlx::SqlitePool,
+    input: &ManagedClusterRegistrationInput,
+) -> ApiResult<bool> {
+    let row = sqlx::query("SELECT c.ownership_class,m.lifecycle_status,m.current_operation_json FROM clusters c LEFT JOIN managed_cluster_installations m ON m.cluster_id=c.id WHERE c.id=?")
+        .bind(&input.cluster_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else { return Ok(false) };
+    let operation = row
+        .get::<Option<String>, _>("current_operation_json")
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or(json!({}));
+    let retryable = row.get::<String, _>("ownership_class") == "external"
+        && row.get::<Option<String>, _>("lifecycle_status").as_deref() == Some("installing")
+        && operation.get("operation_id").and_then(Value::as_str) == Some(&input.operation_id)
+        && operation.get("plan_id").and_then(Value::as_str) == Some(&input.plan_id);
+    if !retryable {
+        return Err(ApiError::conflict(
+            "Cluster identity is already in use by another lifecycle",
+        ));
+    }
+    Ok(true)
+}
+
+async fn begin_managed_registration(
+    pool: &sqlx::SqlitePool,
+    input: &ManagedClusterRegistrationInput,
+    profile: &kubernetes::KubeconfigProfile,
+    nonce: Vec<u8>,
+    ciphertext: Vec<u8>,
+) -> ApiResult<()> {
+    let mut tx = pool.begin().await?;
+    let now = Utc::now().to_rfc3339();
+    let secret_id = Uuid::now_v7().to_string();
+    sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'cluster',?,'kubeconfig',?,?,?,?)")
+        .bind(&secret_id).bind(&input.cluster_id).bind(nonce).bind(ciphertext).bind(&now).bind(&now).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,'kubernetes','external','k3s',?,?,?,?,?,?,'not_tested',?,?)")
+        .bind(&input.cluster_id).bind(input.name.trim()).bind(&profile.auth_mode)
+        .bind(json!({"safe_embedded_credentials":true,"exec_auth":false,"file_credentials":false,"namespace_binding_required":true}).to_string())
+        .bind(&profile.server_url).bind(&profile.context_name).bind("deplj-system").bind(&secret_id).bind(&now).bind(&now).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO managed_cluster_installations(cluster_id,helper_instance_id,lifecycle_status,k3s_version,k3s_sha256,configuration_json,current_operation_json,created_at,updated_at) VALUES (?,?,'installing',?,?, ?,?,?,?)")
+        .bind(&input.cluster_id).bind(format!("local:{}",input.operation_id))
+        .bind(crate::host_preflight::K3S_VERSION).bind(crate::host_preflight::K3S_AMD64_SHA256)
+        .bind(json!({"advertise_address":input.advertise_address,"default_namespace":"deplj-system","namespace_binding_required":true}).to_string())
+        .bind(json!({"operation_id":input.operation_id,"plan_id":input.plan_id,"stage":"registration","status":"awaiting_helper"}).to_string())
+        .bind(&now).bind(&now).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn finalize_managed_registration(
+    pool: &sqlx::SqlitePool,
+    input: &ManagedClusterRegistrationInput,
+) -> ApiResult<()> {
+    let mut tx = pool.begin().await?;
+    let now = Utc::now().to_rfc3339();
+    let updated = sqlx::query("UPDATE managed_cluster_installations SET lifecycle_status='healthy',current_operation_json=?,updated_at=? WHERE cluster_id=? AND lifecycle_status='installing'")
+        .bind(json!({"operation_id":input.operation_id,"plan_id":input.plan_id,"stage":"registration","status":"succeeded"}).to_string())
+        .bind(&now).bind(&input.cluster_id).execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Err(ApiError::conflict(
+            "Managed registration is not awaiting completion",
+        ));
+    }
+    sqlx::query("UPDATE clusters SET ownership_class='managed',status='connected',kubernetes_version=?,node_count=1,last_checked_at=?,last_error=NULL,updated_at=? WHERE id=? AND ownership_class='external'")
+        .bind(crate::host_preflight::K3S_VERSION).bind(&now).bind(&now).bind(&input.cluster_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct ClusterInput {
     id: Option<String>,
@@ -1788,6 +2012,16 @@ async fn upsert_cluster(
     }
     let id = input.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let now = Utc::now().to_rfc3339();
+    let lifecycle_owned: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_installations WHERE cluster_id=?")
+            .bind(&id)
+            .fetch_one(&state.db)
+            .await?;
+    if lifecycle_owned > 0 {
+        return Err(ApiError::conflict(
+            "Clusters claimed by the host lifecycle cannot use the external-cluster editor",
+        ));
+    }
     let mut secret_id: Option<String> =
         sqlx::query_scalar("SELECT kubeconfig_secret_id FROM clusters WHERE id=?")
             .bind(&id)
@@ -1868,12 +2102,14 @@ async fn disconnect_cluster_records(
     id: &str,
 ) -> ApiResult<ClusterDisconnectSummary> {
     let mut tx = pool.begin().await?;
-    let row = sqlx::query("SELECT ownership_class,kubeconfig_secret_id FROM clusters WHERE id=?")
+    let row = sqlx::query("SELECT c.ownership_class,c.kubeconfig_secret_id,m.helper_instance_id FROM clusters c LEFT JOIN managed_cluster_installations m ON m.cluster_id=c.id WHERE c.id=?")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
-    if row.get::<String, _>("ownership_class") == "managed" {
+    if row.get::<String, _>("ownership_class") == "managed"
+        || row.get::<Option<String>, _>("helper_instance_id").is_some()
+    {
         return Err(ApiError::conflict(
             "Managed clusters require a verified backup and the reviewed uninstall lifecycle",
         ));
@@ -7323,6 +7559,63 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.status, StatusCode::CONFLICT);
         assert!(error.message.contains("reviewed uninstall"));
+    }
+
+    #[tokio::test]
+    async fn managed_registration_is_staged_before_ownership_promotion() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("managed-registration.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let input = ManagedClusterRegistrationInput {
+            cluster_id: "018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0010".into(),
+            name: "Managed home".into(),
+            operation_id: "018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0011".into(),
+            plan_id: "a".repeat(64),
+            advertise_address: "192.168.1.30".parse().unwrap(),
+            confirmation: format!(
+                "register:{}:{}:{}",
+                "018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0011",
+                "a".repeat(64),
+                "018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0010"
+            ),
+        };
+        validate_managed_registration_input(&input).unwrap();
+        let profile = kubernetes::KubeconfigProfile {
+            context_name: "deplj-managed".into(),
+            server_url: "https://192.168.1.30:6443".into(),
+            auth_mode: "token".into(),
+        };
+        begin_managed_registration(&pool, &input, &profile, vec![1; 24], vec![2; 48])
+            .await
+            .unwrap();
+        assert!(pending_managed_registration(&pool, &input).await.unwrap());
+        let staged = sqlx::query("SELECT c.ownership_class,c.status,m.lifecycle_status,s.ciphertext FROM clusters c JOIN managed_cluster_installations m ON m.cluster_id=c.id JOIN secrets s ON s.id=c.kubeconfig_secret_id WHERE c.id=?")
+            .bind(&input.cluster_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(staged.get::<String, _>("ownership_class"), "external");
+        assert_eq!(staged.get::<String, _>("status"), "not_tested");
+        assert_eq!(staged.get::<String, _>("lifecycle_status"), "installing");
+        assert_eq!(staged.get::<Vec<u8>, _>("ciphertext"), vec![2; 48]);
+
+        finalize_managed_registration(&pool, &input).await.unwrap();
+        let finished = sqlx::query("SELECT c.ownership_class,c.status,m.lifecycle_status,m.current_operation_json FROM clusters c JOIN managed_cluster_installations m ON m.cluster_id=c.id WHERE c.id=?")
+            .bind(&input.cluster_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(finished.get::<String, _>("ownership_class"), "managed");
+        assert_eq!(finished.get::<String, _>("status"), "connected");
+        assert_eq!(finished.get::<String, _>("lifecycle_status"), "healthy");
+        assert!(
+            finished
+                .get::<String, _>("current_operation_json")
+                .contains("succeeded")
+        );
     }
 
     #[test]

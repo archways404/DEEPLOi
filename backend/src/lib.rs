@@ -6,6 +6,7 @@ pub mod db;
 pub mod domain;
 pub mod host_acceptance;
 pub mod host_artifact;
+pub mod host_client;
 pub mod host_credentials;
 pub mod host_executor;
 pub mod host_install;
