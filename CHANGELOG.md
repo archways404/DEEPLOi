@@ -14,6 +14,7 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - A leased-job restart drill that interrupts an in-flight readiness check, waits for the abandoned lease to expire, and proves the replacement worker resumes the durable job without duplicating its runtime or deployment.
 - A pinned Nginx UI `v3.0.3` contract gate covering short-lived service-token authentication, managed-ingress preview, create/update, live routing, validation/reload, ownership conflicts, drift repair, deletion, and cleanup.
 - A VoidAuth `v1.19.2` fail-closed contract gate covering normalized group policy, durable manual-action state, blocked preview/reconciliation and release readiness, responsive operator guidance, recovery deletion, and cleanup.
+- An audited host trust-boundary gate that combines automatic HTTPS-origin evidence with explicit proxy, firewall, Docker-authority, and credential-storage confirmations.
 
 ### Changed
 
@@ -27,6 +28,7 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - The disposable lab now binds every published control-plane, k3s, and Nginx UI port to host loopback, and the restore drill registers snapshot cleanup before download or validation begins.
 - Operators can delete managed routes through DEPLj. Shared domains reconcile their remaining paths first; the final route deletes the owned Nginx UI ingress before its external-resource record is released, so project cleanup no longer requires out-of-band proxy edits.
 - Protected routes now expose a structured manual-action contract in the API and UI, including the normalized target, requested groups, ordered verification steps, and a clear recovery path. Unsafe automation controls remain disabled while the route is unverified.
+- Production readiness now stays blocked until the public URL is HTTPS and an owner has confirmed all four host controls. The Settings UI persists, timestamps, attributes, and can revoke that declaration.
 
 ### Security
 
@@ -42,6 +44,7 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - A readiness job interrupted while leased was reclaimed on its second attempt and retained exactly one runtime and one deployment before cancellation cleaned the candidate.
 - Nginx UI `v3.0.3` accepted the DEPLj contract end to end: dry-run output rendered, routed traffic returned HTTP 200, updates advanced the observed generation, forced file drift was repaired, a conflicting owner was rejected, deletion removed the ingress, and no service token appeared in release, route, or audit evidence.
 - VoidAuth fallback acceptance preserved `manual_action_required` across reload, refused both ingress mutation paths, blocked release readiness, rendered without page overflow at 320 px, and removed every disposable record through the authenticated UI workflow.
+- Host-boundary acceptance proved that operator confirmations cannot override a non-HTTPS public origin, remain visible after reload, are attributed in the audit path, render at 320 px, and can be restored after the disposable check.
 
 ### Known limitations
 

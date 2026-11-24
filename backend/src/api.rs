@@ -17,7 +17,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::{Stream, future::join_all};
 use hmac::{Hmac, Mac};
 use secrecy::ExposeSecret;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -45,6 +45,7 @@ pub fn router(state: AppState) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
+        .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
         .route("/backups/database", post(database_backup))
         .route(
@@ -1100,6 +1101,13 @@ async fn diagnostics(
         db_ok && worker && dependencies.iter().all(|dependency| dependency.available);
     let host_address = state.effective_host_address().await;
     let public_url = state.effective_public_url().await;
+    let security_boundary_record = load_security_boundary(&state).await?;
+    let security_boundary = security_boundary_status(
+        &public_url,
+        state.config.demo_mode,
+        security_boundary_record,
+    );
+    let security_boundary_ready = security_boundary["ready"].as_bool().unwrap_or(false);
     let failed_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status='failed'")
         .fetch_one(&state.db)
         .await?;
@@ -1130,18 +1138,127 @@ async fn diagnostics(
     let dependency_ready = dependencies.iter().all(|dependency| dependency.available);
     let route_ready =
         public_routes == 0 || (nginx_connected > 0 && public_routes == active_public_routes);
-    let release_ready = required_ready && failed_jobs == 0 && route_ready && manual_routes == 0;
+    let release_ready = required_ready
+        && failed_jobs == 0
+        && route_ready
+        && manual_routes == 0
+        && security_boundary_ready;
     let gates = vec![
         json!({"id":"control-plane","label":"Control plane","ready":db_ok && worker,"detail":"Database migrated and durable worker heartbeat observed","required":true}),
         json!({"id":"runtime","label":"Docker runtime","ready":dependency_ready,"detail":"Docker Engine, Compose, and Git are available","required":true}),
         json!({"id":"failed-jobs","label":"Failed work","ready":failed_jobs == 0,"detail":format!("{failed_jobs} failed job(s) require review"),"required":true}),
         json!({"id":"routes","label":"Managed routes","ready":route_ready,"detail":if public_routes == 0 {"No public routes require reconciliation".to_owned()} else {format!("{active_public_routes} of {public_routes} public routes are observed active")},"required":public_routes > 0}),
         json!({"id":"voidauth","label":"Protected routes","ready":manual_routes == 0,"detail":format!("{manual_routes} protected route(s) still require guided verification"),"required":manual_routes > 0}),
+        json!({"id":"trust-boundary","label":"Host trust boundary","ready":security_boundary_ready,"detail":security_boundary["summary"],"required":!state.config.demo_mode}),
         json!({"id":"recovery","label":"Recovery snapshot","ready":last_snapshot.is_some(),"detail":last_snapshot.as_ref().map(|value|format!("Last database snapshot: {value}")).unwrap_or_else(||"No database snapshot has been downloaded from this installation".into()),"required":false}),
     ];
     Ok(axum::Json(
-        json!({"ready":required_ready,"release_ready":release_ready,"demo_mode":state.config.demo_mode,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"gates":gates,"last_database_snapshot":last_snapshot,"public_url":public_url,"host_address":host_address,"docker_bind_address":state.config.docker_bind_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
+        json!({"ready":required_ready,"release_ready":release_ready,"demo_mode":state.config.demo_mode,"database":{"available":db_ok},"worker":{"available":worker},"dependencies":dependencies,"gates":gates,"security_boundary":security_boundary,"last_database_snapshot":last_snapshot,"public_url":public_url,"host_address":host_address,"docker_bind_address":state.config.docker_bind_address,"port_range":{"start":state.config.port_start,"end":state.config.port_end}}),
     ))
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct SecurityBoundaryAttestations {
+    tls_proxy_restricted: bool,
+    managed_ports_firewalled: bool,
+    docker_authority_restricted: bool,
+    docker_config_protected: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct SecurityBoundaryRecord {
+    attestations: SecurityBoundaryAttestations,
+    confirmed_by: Option<String>,
+    confirmed_at: Option<String>,
+}
+
+async fn load_security_boundary(state: &AppState) -> ApiResult<SecurityBoundaryRecord> {
+    let stored = sqlx::query_scalar::<_, String>(
+        "SELECT value_json FROM settings WHERE key='security_boundary'",
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(stored
+        .and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or_default())
+}
+
+fn security_boundary_status(
+    public_url: &str,
+    demo_mode: bool,
+    record: SecurityBoundaryRecord,
+) -> Value {
+    let https_ready = public_url.starts_with("https://");
+    let confirmations = [
+        record.attestations.tls_proxy_restricted,
+        record.attestations.managed_ports_firewalled,
+        record.attestations.docker_authority_restricted,
+        record.attestations.docker_config_protected,
+    ];
+    let confirmed = confirmations.iter().filter(|value| **value).count();
+    let ready = demo_mode || (https_ready && confirmed == confirmations.len());
+    let summary = if demo_mode {
+        "Simulation mode does not receive host authority".to_owned()
+    } else {
+        format!(
+            "{} origin; {confirmed} of {} host controls confirmed",
+            if https_ready {
+                "HTTPS"
+            } else {
+                "HTTPS required"
+            },
+            confirmations.len()
+        )
+    };
+    json!({
+        "ready":ready,
+        "summary":summary,
+        "automatic":[{
+            "id":"public-url-tls",
+            "label":"Public origin uses HTTPS",
+            "ready":https_ready,
+            "detail":public_url
+        }],
+        "attestations":record.attestations,
+        "confirmed_by":record.confirmed_by,
+        "confirmed_at":record.confirmed_at
+    })
+}
+
+async fn update_security_boundary(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(attestations): axum::Json<SecurityBoundaryAttestations>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let now = Utc::now().to_rfc3339();
+    let record = SecurityBoundaryRecord {
+        attestations,
+        confirmed_by: Some(user.username.clone()),
+        confirmed_at: Some(now.clone()),
+    };
+    sqlx::query("INSERT INTO settings(key,value_json,updated_at) VALUES ('security_boundary',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at")
+        .bind(serde_json::to_string(&record).unwrap())
+        .bind(&now)
+        .execute(&state.db)
+        .await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "security_boundary.update",
+        "installation",
+        None,
+        "success",
+        json!({"attestations":record.attestations}),
+    )
+    .await?;
+    let public_url = state.effective_public_url().await;
+    Ok(axum::Json(security_boundary_status(
+        &public_url,
+        state.config.demo_mode,
+        record,
+    )))
 }
 
 async fn database_backup(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<Response> {
@@ -4610,6 +4727,36 @@ mod tests {
         assert_eq!(action["target"], "app.example.test/admin");
         assert_eq!(action["groups"], json!(["platform", "security"]));
         assert_eq!(action["steps"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn host_trust_boundary_requires_https_and_every_confirmation() {
+        let complete = SecurityBoundaryRecord {
+            attestations: SecurityBoundaryAttestations {
+                tls_proxy_restricted: true,
+                managed_ports_firewalled: true,
+                docker_authority_restricted: true,
+                docker_config_protected: true,
+            },
+            confirmed_by: Some("owner".into()),
+            confirmed_at: Some("2026-11-24T00:00:00Z".into()),
+        };
+        assert_eq!(
+            security_boundary_status("https://deploy.example.test", false, complete.clone())["ready"],
+            true
+        );
+        assert_eq!(
+            security_boundary_status("http://localhost:8080", false, complete)["ready"],
+            false
+        );
+        assert_eq!(
+            security_boundary_status(
+                "https://deploy.example.test",
+                false,
+                SecurityBoundaryRecord::default()
+            )["ready"],
+            false
+        );
     }
 
     #[test]

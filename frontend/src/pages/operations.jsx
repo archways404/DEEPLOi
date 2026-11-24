@@ -838,6 +838,7 @@ export function ActivityPage() {
 
 export function SettingsPage() {
   const client = useQueryClient();
+  const [boundaryDraft, setBoundaryDraft] = useState(null);
   const diagnostics = useQuery({
     queryKey: ["diagnostics"],
     queryFn: queries.diagnostics,
@@ -847,10 +848,36 @@ export function SettingsPage() {
     mutationFn: () => downloadApi("/backups/database", "deplj-control-plane.db"),
     onSuccess: () => client.invalidateQueries({ queryKey: ["diagnostics"] }),
   });
+  const storedBoundary = diagnostics.data?.security_boundary?.attestations;
+  const boundaryForm = boundaryDraft || storedBoundary || {
+    tls_proxy_restricted: false,
+    managed_ports_firewalled: false,
+    docker_authority_restricted: false,
+    docker_config_protected: false,
+  };
+  const saveBoundary = useMutation({
+    mutationFn: () => api("/security-boundary", { method: "PUT", body: boundaryForm }),
+    onSuccess: () => {
+      setBoundaryDraft(null);
+      client.invalidateQueries({ queryKey: ["diagnostics"] });
+    },
+  });
   if (diagnostics.isLoading) return <LoadingState />;
   if (diagnostics.error)
     return <ErrorState error={diagnostics.error} retry={diagnostics.refetch} />;
   const data = diagnostics.data;
+  const boundary = data.security_boundary || {
+    ready: false,
+    summary: "Host controls have not been confirmed",
+    automatic: [{ id: "public-url-tls", label: "Public origin uses HTTPS", ready: data.public_url?.startsWith("https://"), detail: data.public_url }],
+    attestations: boundaryForm,
+  };
+  const boundaryControls = [
+    ["tls_proxy_restricted", "TLS proxy access is restricted", "Only trusted users and networks can reach the authenticated control plane."],
+    ["managed_ports_firewalled", "Managed ports are firewalled", `Only the ingress layer can reach ${data.port_range.start}-${data.port_range.end}.`],
+    ["docker_authority_restricted", "Docker authority is restricted", "The socket or remote context is accessible only to the DEPLj service identity."],
+    ["docker_config_protected", "Docker credentials are protected", "Context TLS keys, SSH material, and registry credentials are excluded from ordinary backups and support bundles."],
+  ];
   const checks = [
     {
       name: "database",
@@ -886,7 +913,7 @@ export function SettingsPage() {
           <Status value={data.release_ready ? "ready" : "manual_action_required"} />
         </div>
         <div className="mt-6 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {data.gates.map((gate) => (
+          {(data.gates || []).map((gate) => (
             <div key={gate.id} className="rounded-[var(--radius-md)] border bg-surface-raised p-4">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-semibold">{gate.label}</p>
@@ -896,6 +923,62 @@ export function SettingsPage() {
               <p className="mt-3 font-mono text-[0.6875rem] uppercase tracking-[0.08em] text-muted">{gate.required ? "Required" : "Recommended evidence"}</p>
             </div>
           ))}
+        </div>
+      </Card>
+      <Card className="mt-7" id="host-trust-boundary">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-3xl">
+            <p className="font-mono text-xs font-semibold uppercase tracking-[0.12em] text-muted">Host authority</p>
+            <h2 className="mt-2 text-xl font-semibold tracking-tight">Production trust boundary</h2>
+            <p className="mt-2 text-sm leading-6 text-muted">
+              DEPLj can verify its public origin, but only the operator can confirm the surrounding firewall, proxy, socket, and credential controls. Saving this declaration is audited and can be revoked at any time.
+            </p>
+          </div>
+          <Status value={boundary.ready ? "ready" : "manual_action_required"} />
+        </div>
+        <div className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+          <div className="self-start rounded-[var(--radius-md)] border bg-surface-inset p-4">
+            <p className="text-sm font-semibold">Automatic evidence</p>
+            <div className="mt-4 grid gap-3">
+              {boundary.automatic.map((item) => (
+                <div key={item.id} className="flex items-start justify-between gap-4 rounded-[var(--radius-sm)] border bg-surface-raised p-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold">{item.label}</p>
+                    <p className="mt-1 break-all font-mono text-[0.6875rem] leading-5 text-muted">{item.detail}</p>
+                  </div>
+                  <Status value={item.ready ? "ready" : "failed"} />
+                </div>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="text-sm font-semibold">Operator confirmations</p>
+            <div className="mt-4 grid gap-3">
+              {boundaryControls.map(([name, label, detail]) => (
+                <label key={name} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-[var(--radius-md)] border bg-surface-raised p-4 hover:border-border-strong">
+                  <input
+                    className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]"
+                    type="checkbox"
+                    checked={Boolean(boundaryForm[name])}
+                    onChange={(event) => setBoundaryDraft({ ...boundaryForm, [name]: event.target.checked })}
+                  />
+                  <span>
+                    <span className="block text-sm font-semibold">{label}</span>
+                    <span className="mt-1 block text-xs leading-5 text-muted">{detail}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs leading-5 text-muted">
+                {boundary.confirmed_at ? `Last saved by ${boundary.confirmed_by || "an operator"} · ${formatTime(boundary.confirmed_at)}` : "No operator declaration has been saved."}
+              </p>
+              <Button loading={saveBoundary.isPending} onClick={() => saveBoundary.mutate()}>
+                <ShieldCheck className="size-4" aria-hidden="true" />Save boundary declaration
+              </Button>
+            </div>
+            {saveBoundary.error && <div className="mt-4"><ErrorState error={saveBoundary.error} /></div>}
+          </div>
         </div>
       </Card>
       <div className="mt-7 grid gap-5 lg:grid-cols-[1.4fr_1fr]">

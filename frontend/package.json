@@ -20,7 +20,8 @@
     "test:acceptance:compose": "node e2e/live-compose-acceptance.mjs",
     "test:acceptance:webhook": "node e2e/live-github-webhook.mjs",
     "test:acceptance:nginx-ui": "node e2e/live-nginx-ui-contract.mjs",
-    "test:acceptance:voidauth": "node e2e/live-voidauth-fallback.mjs"
+    "test:acceptance:voidauth": "node e2e/live-voidauth-fallback.mjs",
+    "test:acceptance:security-boundary": "node e2e/live-security-boundary.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",

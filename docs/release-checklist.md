@@ -48,7 +48,7 @@ This checklist is the release gate. A tag is a production release only when ever
 
 ## Operations and recovery
 
-- [ ] TLS, firewall, managed port range, and Docker socket access match the documented trust boundary.
+- [x] The production gate verifies an HTTPS public origin and requires an audited owner declaration for restricted proxy access, managed-port firewalling, Docker authority isolation, and secret-bearing Docker configuration. `deploy/lab/Invoke-SecurityBoundaryAcceptance.ps1` proves persistence, attribution, fail-closed HTTP behavior, responsive presentation, and state restoration.
 - [x] Containerized-control-plane acceptance separates the Docker bind address from the advertised probe address without widening the managed port range.
 - [x] Backup includes a consistent SQLite snapshot, the exact master key, and stack configuration; a clean-volume restore recovers the owner and decrypts a test integration credential.
 - [x] The persistent Docker configuration volume is classified as secret-bearing, including copied mTLS client keys and possible registry authentication; backup guidance requires encryption, restricted access, and exclusion from support bundles.

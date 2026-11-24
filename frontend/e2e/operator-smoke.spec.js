@@ -192,6 +192,57 @@ test('VoidAuth routes stay visibly blocked and can be removed safely', async ({ 
   await expect(page.getByRole('heading', { name: 'No routes configured' })).toBeVisible()
 })
 
+test('host trust controls remain release-gated until the owner confirms them', async ({ page }) => {
+  await mockDashboard(page)
+  let saved
+  const attestations = {
+    tls_proxy_restricted: false,
+    managed_ports_firewalled: false,
+    docker_authority_restricted: false,
+    docker_config_protected: false,
+  }
+  await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
+    ready: true,
+    release_ready: false,
+    database: { available: true },
+    worker: { available: true },
+    dependencies: [],
+    gates: [{ id: 'trust-boundary', label: 'Host trust boundary', ready: false, detail: 'HTTPS origin; 0 of 4 host controls confirmed', required: true }],
+    security_boundary: {
+      ready: false,
+      summary: 'HTTPS origin; 0 of 4 host controls confirmed',
+      automatic: [{ id: 'public-url-tls', label: 'Public origin uses HTTPS', ready: true, detail: 'https://deploy.example.test' }],
+      attestations,
+      confirmed_by: null,
+      confirmed_at: null,
+    },
+    public_url: 'https://deploy.example.test',
+    host_address: '192.0.2.10',
+    port_range: { start: 22000, end: 22999 },
+    last_database_snapshot: null,
+  } }))
+  await page.route('**/api/security-boundary', async (route) => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ready: true, attestations: saved } })
+  })
+
+  await page.goto('/settings')
+  await expect(page.getByRole('heading', { name: 'Production trust boundary' })).toBeVisible()
+  for (const label of [
+    'TLS proxy access is restricted',
+    'Managed ports are firewalled',
+    'Docker authority is restricted',
+    'Docker credentials are protected',
+  ]) await page.getByRole('checkbox', { name: new RegExp(label) }).check()
+  await page.getByRole('button', { name: 'Save boundary declaration' }).click()
+  await expect.poll(() => saved).toEqual({
+    tls_proxy_restricted: true,
+    managed_ports_firewalled: true,
+    docker_authority_restricted: true,
+    docker_config_protected: true,
+  })
+})
+
 test('a digest-pinned OCI image can be imported without a Git repository', async ({ page }) => {
   await mockDashboard(page)
   const digest = 'a'.repeat(64)

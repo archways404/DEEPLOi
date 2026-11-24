@@ -40,6 +40,7 @@ Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separat
 - A signed GitHub webhook acceptance path covering HMAC rejection, repository binding, push/manual branch policy, delivery retry deduplication, atomic release-identity idempotency before and after promotion, secret non-disclosure, and cleanup.
 - A pinned Nginx UI `v3.0.3` contract path covering scoped token authentication, preview, create/update, live routing, validation/reload, ownership conflicts, drift repair, managed deletion, and cleanup.
 - A VoidAuth `v1.19.2` fail-closed acceptance path covering structured manual actions, bounded group policy, persistent blocking state, disabled unsafe mutations, release-readiness refusal, responsive operator guidance, recovery deletion, and cleanup.
+- A production trust-boundary gate that automatically checks the configured HTTPS origin and requires audited operator confirmation of proxy access, managed-port firewalling, Docker authority, and Docker credential storage.
 
 ## Security boundary
 
@@ -175,7 +176,7 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 
 - `GET /health/live` checks that the process and event loop respond.
 - `GET /health/ready` checks that the migrated database is reachable and the worker is running.
-- Authenticated `GET /api/diagnostics` reports Docker, Compose, Git, port-pool, and integration readiness without making optional integrations part of process liveness.
+- Authenticated `GET /api/diagnostics` reports Docker, Compose, Git, port-pool, and integration readiness without making optional integrations part of process liveness. The same response exposes a fail-closed `security_boundary` object. `PUT /api/security-boundary` records the owner's four operational confirmations with actor and timestamp; release readiness remains false unless the public URL is HTTPS and every confirmation is current.
 
 ## Honest current limitations
 
