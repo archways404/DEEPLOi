@@ -39,6 +39,7 @@ Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separat
 - A deterministic exact-SHA Compose acceptance path with 16 host-authority rejection cases, a healthy two-service deployment, service-named live terminal streams, positive runtime-secret redaction evidence, and owned-resource cleanup.
 - A signed GitHub webhook acceptance path covering HMAC rejection, repository binding, push/manual branch policy, delivery retry deduplication, atomic release-identity idempotency before and after promotion, secret non-disclosure, and cleanup.
 - A pinned Nginx UI `v3.0.3` contract path covering scoped token authentication, preview, create/update, live routing, validation/reload, ownership conflicts, drift repair, managed deletion, and cleanup.
+- A VoidAuth `v1.19.2` fail-closed acceptance path covering structured manual actions, bounded group policy, persistent blocking state, disabled unsafe mutations, release-readiness refusal, responsive operator guidance, recovery deletion, and cleanup.
 
 ## Security boundary
 
@@ -133,7 +134,7 @@ The combined terminal can show all projects, one project, or one runtime source.
 
 Public routes use Nginx UI's managed-ingress API. A route selects an environment workload service, path, and TLS policy. DEPLj groups paths for the same host into one owned ingress, sends idempotent writes with `owner=deplj` and `force=false`, waits for the requested generation to become `Ready`, and only then changes the active release. A failed render, certificate, health check, `nginx -t`, reload, ownership conflict, or timeout leaves the previous traffic configuration and active deployment unchanged.
 
-The Nginx UI service token needs `api:read` for connection checks and `api:write` for previews and reconciliation. Its `AllowedBackends` setting must include `DEPLJ_HOST_ADDRESS`. Existing-certificate routes use the numeric certificate ID; ACME routes can use HTTP-01 or a configured DNS credential. VoidAuth-protected routes remain a blocking guided-manual workflow until its machine-authentication contract is verified.
+The Nginx UI service token needs `api:read` for connection checks and `api:write` for previews and reconciliation. Its `AllowedBackends` setting must include `DEPLJ_HOST_ADDRESS`. Existing-certificate routes use the numeric certificate ID; ACME routes can use HTTP-01 or a configured DNS credential. VoidAuth-protected routes remain a blocking guided-manual workflow until its machine-authentication contract is verified. The supported security baseline starts at VoidAuth `v1.19.2`; DEPLj displays the exact target and group policy, disables preview and reconciliation, and keeps release readiness blocked instead of borrowing an interactive administrator session.
 
 ## Portainer installation
 

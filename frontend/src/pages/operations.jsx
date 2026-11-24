@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Square,
   TerminalSquare,
+  Trash2,
   Waypoints,
 } from "lucide-react";
 import { api, downloadApi, queries } from "../lib/api";
@@ -389,10 +390,22 @@ export function RoutesPage({ embedded = false }) {
     dns_mode: "none",
     dns_value: "",
     protection_mode: "public",
-    allowed_groups: [],
+    allowed_groups_text: "",
   });
   const save = useMutation({
-    mutationFn: () => api("/routes", { method: "POST", body: form }),
+    mutationFn: () => {
+      const { allowed_groups_text, ...route } = form;
+      return api("/routes", {
+        method: "POST",
+        body: {
+          ...route,
+          allowed_groups: allowed_groups_text
+            .split(",")
+            .map((group) => group.trim())
+            .filter(Boolean),
+        },
+      });
+    },
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["routes"] });
       setOpen(false);
@@ -567,9 +580,24 @@ export function RoutesPage({ embedded = false }) {
               ))}
             </div>
             {form.protection_mode === "voidauth" && (
-              <p className="mt-2 text-xs leading-5 text-warning" role="status">
-                VoidAuth remains a guided manual gate. DEPLj will not move traffic until that workflow is verified.
-              </p>
+              <div className="mt-3 grid gap-3 rounded-[var(--radius-md)] border bg-warning-soft p-4" role="status">
+                <div className="flex gap-3">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+                  <div>
+                    <p className="text-sm font-semibold">This route will remain blocked</p>
+                    <p className="mt-1 text-xs leading-5 text-muted">
+                      DEPLj records the requested policy but will not write or activate a VoidAuth rule without a verified machine credential contract.
+                    </p>
+                  </div>
+                </div>
+                <Input
+                  label="Allowed VoidAuth groups"
+                  placeholder="platform, security"
+                  value={form.allowed_groups_text}
+                  onChange={(event) => setForm({ ...form, allowed_groups_text: event.target.value })}
+                  hint="Comma-separated group names. Leave blank only when the manual rule should not restrict by group."
+                />
+              </div>
             )}
           </div>
           {save.error && <ErrorState error={save.error} />}
@@ -582,6 +610,7 @@ export function RoutesPage({ embedded = false }) {
 function ManagedRouteCard({ route, focused = false }) {
   const client = useQueryClient();
   const [preview, setPreview] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const previewRoute = useMutation({
     mutationFn: () => api(`/routes/${route.id}/preview`, { method: "POST" }),
     onSuccess: (data) => setPreview(data),
@@ -590,8 +619,29 @@ function ManagedRouteCard({ route, focused = false }) {
     mutationFn: () => api(`/routes/${route.id}/reconcile`, { method: "POST" }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["routes"] }),
   });
+  const remove = useMutation({
+    mutationFn: () => api(`/routes/${route.id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      setConfirmDelete(false);
+      client.invalidateQueries({ queryKey: ["routes"] });
+      client.invalidateQueries({ queryKey: ["diagnostics"] });
+      client.invalidateQueries({ queryKey: ["issues"] });
+    },
+  });
   const observedPhase = route.observed_state?.status?.phase || route.observed_state?.phase;
   const observedMessage = route.observed_state?.message;
+  const manualAction = route.manual_action || {
+    target: `${route.domain}${route.path}`,
+    groups: route.allowed_groups || [],
+    steps: [
+      "Create or update the matching ProxyAuth rule in VoidAuth.",
+      "Apply the requested group policy and connect the rule to the Nginx route.",
+      "Verify an anonymous request is challenged and an allowed user reaches the upstream.",
+    ],
+    verification: "DEPLj keeps this route blocked until a supported machine-authentication contract can verify the result.",
+  };
+  const manual = route.status === "manual_action_required" || route.protection_mode === "voidauth";
+  const tlsLabel = route.tls_mode === "none" ? "HTTP only" : `${titleCase(route.tls_mode)} TLS`;
   return (
     <Card id={`route-${route.id}`} tabIndex={focused ? -1 : undefined} aria-current={focused ? "true" : undefined} className={`grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)_auto] lg:items-start ${focused ? "ring-2 ring-accent ring-offset-2 ring-offset-background" : ""}`}>
       <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-surface-muted">
@@ -605,13 +655,36 @@ function ManagedRouteCard({ route, focused = false }) {
           <Status value={route.status} />
         </div>
         <p className="mt-2 text-xs leading-5 text-muted">
-          {route.project_name} · {route.environment_name} · {route.service_name || "Unassigned service"} · {titleCase(route.tls_mode)} TLS · {route.protection_mode === "voidauth" ? "VoidAuth protected" : "Public"}
+          {route.project_name} · {route.environment_name} · {route.service_name || "Unassigned service"} · {tlsLabel} · {route.protection_mode === "voidauth" ? "VoidAuth protected" : "Public"}
         </p>
         {observedPhase && (
           <p className="mt-2 text-xs leading-5 text-muted">
             Observed by Nginx UI: <span className="font-medium text-foreground">{observedPhase}</span>
             {observedMessage ? ` · ${observedMessage}` : ""}
           </p>
+        )}
+        {manual && (
+          <div className="mt-4 rounded-[var(--radius-md)] border bg-warning-soft p-4" role="status" aria-label="VoidAuth action required">
+            <div className="flex gap-3">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold">Traffic remains blocked</p>
+                <p className="mt-1 break-all font-mono text-xs text-foreground">{manualAction.target}</p>
+                <p className="mt-2 text-xs leading-5 text-muted">
+                  Groups: {manualAction.groups?.length ? manualAction.groups.join(", ") : "No group restriction requested"}
+                </p>
+              </div>
+            </div>
+            <ol className="mt-4 grid gap-2 border-t pt-4 text-xs leading-5 text-muted">
+              {manualAction.steps.map((step, index) => (
+                <li key={step} className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-2">
+                  <span className="grid size-6 place-items-center rounded-full bg-surface font-mono font-semibold text-foreground" aria-hidden="true">{index + 1}</span>
+                  <span>{step}</span>
+                </li>
+              ))}
+            </ol>
+            <p className="mt-3 text-xs leading-5 text-warning">{manualAction.verification}</p>
+          </div>
         )}
         {(previewRoute.error || reconcile.error) && (
           <div className="mt-3"><ErrorState error={previewRoute.error || reconcile.error} /></div>
@@ -625,13 +698,13 @@ function ManagedRouteCard({ route, focused = false }) {
         </details>
       </div>
       <div className="flex flex-wrap gap-2 lg:justify-end">
-        <Button variant="secondary" size="sm" loading={previewRoute.isPending} onClick={() => previewRoute.mutate()}>
+        <Button variant="secondary" size="sm" disabled={manual} loading={previewRoute.isPending} onClick={() => previewRoute.mutate()}>
           <FileSearch className="size-4" aria-hidden="true" />Preview
         </Button>
-        <Button size="sm" loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
+        <Button size="sm" disabled={manual} loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
           <RefreshCw className="size-4" aria-hidden="true" />Reconcile
         </Button>
-        <a
+        {!manual && <a
           className="inline-flex min-h-[var(--control-sm)] items-center justify-center rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted"
           href={`${route.tls_mode === "none" ? "http" : "https"}://${route.domain}${route.path}`}
           target="_blank"
@@ -639,7 +712,10 @@ function ManagedRouteCard({ route, focused = false }) {
           aria-label={`Open ${route.domain}`}
         >
           <ExternalLink className="size-4" aria-hidden="true" />
-        </a>
+        </a>}
+        <Button variant="danger" size="sm" onClick={() => setConfirmDelete(true)}>
+          <Trash2 className="size-4" aria-hidden="true" />Remove
+        </Button>
       </div>
       <Dialog
         open={Boolean(preview)}
@@ -650,6 +726,26 @@ function ManagedRouteCard({ route, focused = false }) {
         actions={<Button variant="secondary" onClick={() => setPreview(null)}>Close preview</Button>}
       >
         <pre className="scroll-cue max-h-[60vh] overflow-auto rounded-[var(--radius-md)] border bg-surface-inset p-4 font-mono text-xs leading-5 text-muted">{JSON.stringify(preview, null, 2)}</pre>
+      </Dialog>
+      <Dialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title="Remove managed route"
+        description={`Remove ${route.domain}${route.path} from DEPLj. Any owned Nginx UI ingress is reconciled before the desired route is deleted.`}
+        destructive
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmDelete(false)}>Keep route</Button>
+            <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate()}>
+              <Trash2 className="size-4" aria-hidden="true" />Remove managed route
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm leading-6 text-muted">
+          This removes the route policy from the control plane. It does not delete the application or its deployment.
+        </p>
+        {remove.error && <div className="mt-4"><ErrorState error={remove.error} /></div>}
       </Dialog>
     </Card>
   );

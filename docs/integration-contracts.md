@@ -22,4 +22,6 @@ The disposable contract gate targets Nginx UI `v3.0.3`. It configures the docume
 
 ## VoidAuth manual fallback
 
-The fallback presents the normalized domain/path, selected groups, optional MFA/session policy, and the configured Nginx include. Completion requires a challenge check. Merely saving the route does not clear `manual_action_required`.
+The reviewed target is VoidAuth `v1.19.2`; older releases are outside the supported security baseline. Until VoidAuth exposes a scoped machine credential for the required ProxyAuth lifecycle, DEPLj never treats an interactive administrator session as automation authority.
+
+The fallback returns and persists a structured manual-action contract with the normalized domain/path, bounded group list, three operator steps, and an explicit blocking reason. Preview and reconciliation return conflict before active-deployment lookup, release readiness stays blocked, and merely saving or revisiting the route never clears `manual_action_required`. The operator can remove the desired route through the normal authenticated deletion path if the protected route should not proceed.

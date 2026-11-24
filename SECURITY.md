@@ -17,6 +17,7 @@ DEPLj is an administrative control plane. Access to the Docker socket is root-eq
 - use a separate high-entropy first-run setup token, rotate it after the owner claim, and retain the rotated value securely because startup validates that configuration;
 - firewall the managed host-port range;
 - verify Nginx UI and VoidAuth capabilities before enabling managed routes;
+- require VoidAuth `v1.19.2` or newer for ProxyAuth deployments; earlier releases are outside the supported baseline;
 - review project repositories as trusted build input, even though runtime and Compose authority is constrained;
 - keep the host, Docker Engine, and DEPLj image patched.
 

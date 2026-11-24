@@ -3741,8 +3741,70 @@ async fn list_routes(
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
     let rows=sqlx::query("SELECT r.id,r.environment_id,r.service_name,r.domain,r.path,r.tls_mode,r.certificate_ref,r.dns_mode,r.dns_value,r.protection_mode,r.allowed_groups_json,r.desired_state_json,r.observed_state_json,r.external_resource_id,r.status,r.content_hash,r.updated_at,p.name project_name,e.name environment_name FROM routes r JOIN environments e ON e.id=r.environment_id JOIN projects p ON p.id=e.project_id ORDER BY r.domain,r.path").fetch_all(&state.db).await?;
-    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"environment_id":r.get::<String,_>("environment_id"),"service_name":r.get::<Option<String>,_>("service_name"),"domain":r.get::<String,_>("domain"),"path":r.get::<String,_>("path"),"tls_mode":r.get::<String,_>("tls_mode"),"certificate_ref":r.get::<Option<String>,_>("certificate_ref"),"dns_mode":r.get::<String,_>("dns_mode"),"dns_value":r.get::<Option<String>,_>("dns_value"),"protection_mode":r.get::<String,_>("protection_mode"),"allowed_groups":serde_json::from_str::<Value>(r.get::<String,_>("allowed_groups_json").as_str()).unwrap_or(json!([])),"desired_state":serde_json::from_str::<Value>(r.get::<String,_>("desired_state_json").as_str()).unwrap_or(json!({})),"observed_state":serde_json::from_str::<Value>(r.get::<String,_>("observed_state_json").as_str()).unwrap_or(json!({})),"external_resource_id":r.get::<Option<String>,_>("external_resource_id"),"content_hash":r.get::<Option<String>,_>("content_hash"),"status":r.get::<String,_>("status"),"updated_at":r.get::<String,_>("updated_at"),"project_name":r.get::<String,_>("project_name"),"environment_name":r.get::<String,_>("environment_name")})).collect::<Vec<_>>();
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let domain: String = row.get("domain");
+            let path: String = row.get("path");
+            let protection_mode: String = row.get("protection_mode");
+            let allowed_groups = serde_json::from_str::<Vec<String>>(
+                row.get::<String, _>("allowed_groups_json").as_str(),
+            )
+            .unwrap_or_default();
+            let manual_action = (protection_mode == "voidauth")
+                .then(|| voidauth_manual_action(&domain, &path, &allowed_groups));
+            json!({
+                "id":row.get::<String,_>("id"),"environment_id":row.get::<String,_>("environment_id"),"service_name":row.get::<Option<String>,_>("service_name"),
+                "domain":domain,"path":path,"tls_mode":row.get::<String,_>("tls_mode"),"certificate_ref":row.get::<Option<String>,_>("certificate_ref"),
+                "dns_mode":row.get::<String,_>("dns_mode"),"dns_value":row.get::<Option<String>,_>("dns_value"),"protection_mode":protection_mode,
+                "allowed_groups":allowed_groups,"manual_action":manual_action,
+                "desired_state":serde_json::from_str::<Value>(row.get::<String,_>("desired_state_json").as_str()).unwrap_or(json!({})),
+                "observed_state":serde_json::from_str::<Value>(row.get::<String,_>("observed_state_json").as_str()).unwrap_or(json!({})),
+                "external_resource_id":row.get::<Option<String>,_>("external_resource_id"),"content_hash":row.get::<Option<String>,_>("content_hash"),
+                "status":row.get::<String,_>("status"),"updated_at":row.get::<String,_>("updated_at"),"project_name":row.get::<String,_>("project_name"),
+                "environment_name":row.get::<String,_>("environment_name")
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
+}
+
+fn normalize_allowed_groups(groups: Option<Vec<String>>) -> ApiResult<Vec<String>> {
+    let groups = groups.unwrap_or_default();
+    if groups.len() > 32 {
+        return Err(ApiError::bad_request(
+            "A route can reference at most 32 access groups",
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(groups.len());
+    for group in groups {
+        let group = group.trim();
+        if group.is_empty() || group.len() > 128 || group.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "Access group names must be 1 to 128 printable characters",
+            ));
+        }
+        if seen.insert(group.to_owned()) {
+            normalized.push(group.to_owned());
+        }
+    }
+    Ok(normalized)
+}
+
+fn voidauth_manual_action(domain: &str, path: &str, groups: &[String]) -> Value {
+    json!({
+        "workflow":"guided_manual",
+        "blocking":true,
+        "target":format!("{domain}{path}"),
+        "groups":groups,
+        "steps":[
+            "Create or update the matching ProxyAuth rule in VoidAuth.",
+            "Apply the requested group policy and connect the rule to the Nginx route.",
+            "Verify an anonymous request is challenged and an allowed user reaches the upstream."
+        ],
+        "verification":"DEPLj keeps this route blocked until a supported machine-authentication contract can verify the result."
+    })
 }
 
 async fn upsert_route(
@@ -3808,6 +3870,7 @@ async fn upsert_route(
     if !["public", "voidauth"].contains(&protection.as_str()) {
         return Err(ApiError::bad_request("Unsupported access policy"));
     }
+    let allowed_groups = normalize_allowed_groups(i.allowed_groups)?;
     let tls_mode = i.tls_mode.as_deref().unwrap_or("acme");
     if !["none", "acme", "existing", "cert"].contains(&tls_mode) {
         return Err(ApiError::bad_request("Unsupported TLS mode"));
@@ -3831,9 +3894,9 @@ async fn upsert_route(
     } else {
         "pending"
     };
-    let desired = json!({"domain":domain,"path":path,"service_name":service_name,"tls_mode":tls_mode,"certificate_ref":i.certificate_ref,"dns_mode":dns_mode,"dns_value":i.dns_value,"protection_mode":protection});
+    let desired = json!({"domain":domain,"path":path,"service_name":service_name,"tls_mode":tls_mode,"certificate_ref":i.certificate_ref,"dns_mode":dns_mode,"dns_value":i.dns_value,"protection_mode":protection,"allowed_groups":allowed_groups});
     let now = Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO routes(id,environment_id,service_name,domain,path,tls_mode,certificate_ref,dns_mode,dns_value,protection_mode,allowed_groups_json,desired_state_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET environment_id=excluded.environment_id,service_name=excluded.service_name,domain=excluded.domain,path=excluded.path,tls_mode=excluded.tls_mode,certificate_ref=excluded.certificate_ref,dns_mode=excluded.dns_mode,dns_value=excluded.dns_value,protection_mode=excluded.protection_mode,allowed_groups_json=excluded.allowed_groups_json,desired_state_json=excluded.desired_state_json,status=excluded.status,updated_at=excluded.updated_at").bind(&id).bind(&i.environment_id).bind(service_name).bind(&domain).bind(&path).bind(tls_mode).bind(&i.certificate_ref).bind(dns_mode).bind(&i.dns_value).bind(&protection).bind(serde_json::to_string(&i.allowed_groups.unwrap_or_default()).unwrap()).bind(desired.to_string()).bind(status).bind(&now).bind(&now).execute(&state.db).await?;
+    sqlx::query("INSERT INTO routes(id,environment_id,service_name,domain,path,tls_mode,certificate_ref,dns_mode,dns_value,protection_mode,allowed_groups_json,desired_state_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET environment_id=excluded.environment_id,service_name=excluded.service_name,domain=excluded.domain,path=excluded.path,tls_mode=excluded.tls_mode,certificate_ref=excluded.certificate_ref,dns_mode=excluded.dns_mode,dns_value=excluded.dns_value,protection_mode=excluded.protection_mode,allowed_groups_json=excluded.allowed_groups_json,desired_state_json=excluded.desired_state_json,status=excluded.status,updated_at=excluded.updated_at").bind(&id).bind(&i.environment_id).bind(service_name).bind(&domain).bind(&path).bind(tls_mode).bind(&i.certificate_ref).bind(dns_mode).bind(&i.dns_value).bind(&protection).bind(serde_json::to_string(&allowed_groups).unwrap()).bind(desired.to_string()).bind(status).bind(&now).bind(&now).execute(&state.db).await?;
     audit(
         &state.db,
         "user",
@@ -3848,9 +3911,23 @@ async fn upsert_route(
     Ok((
         StatusCode::CREATED,
         axum::Json(
-            json!({"id":id,"status":status,"manual_action":if status=="manual_action_required"{Some("Register the domain and groups in VoidAuth, then complete the verification check.")}else{None}}),
+            json!({"id":id,"status":status,"manual_action":if status=="manual_action_required"{Some(voidauth_manual_action(&domain,&path,&allowed_groups))}else{None}}),
         ),
     ))
+}
+
+async fn require_automatable_route(state: &AppState, route_id: &str) -> ApiResult<()> {
+    let protection: String = sqlx::query_scalar("SELECT protection_mode FROM routes WHERE id=?")
+        .bind(route_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Route not found"))?;
+    if protection != "public" {
+        return Err(ApiError::conflict(
+            "VoidAuth routes remain blocked in guided manual mode; preview and reconciliation are unavailable",
+        ));
+    }
+    Ok(())
 }
 
 async fn active_route_release(state: &AppState, route_id: &str) -> ApiResult<(String, String)> {
@@ -3866,6 +3943,7 @@ async fn preview_route(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, true).await?;
+    require_automatable_route(&state, &id).await?;
     let (environment_id, release_id) = active_route_release(&state, &id).await?;
     let previews = crate::ingress::preview_environment_routes(&state, &environment_id, &release_id)
         .await
@@ -3881,6 +3959,7 @@ async fn reconcile_route(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
+    require_automatable_route(&state, &id).await?;
     let (environment_id, release_id) = active_route_release(&state, &id).await?;
     let results =
         crate::ingress::reconcile_environment_routes(&state, &environment_id, &release_id)
@@ -4511,6 +4590,26 @@ mod tests {
         assert!(validate_credentials("owner", "short").is_err());
         assert!(validate_credentials("owner", &"x".repeat(257)).is_err());
         assert!(validate_credentials("owner", "a safe passphrase").is_ok());
+    }
+
+    #[test]
+    fn voidauth_groups_are_bounded_and_manual_actions_are_explicit() {
+        let groups = normalize_allowed_groups(Some(vec![
+            " platform ".into(),
+            "security".into(),
+            "platform".into(),
+        ]))
+        .unwrap();
+        assert_eq!(groups, vec!["platform", "security"]);
+        assert!(normalize_allowed_groups(Some(vec!["".into()])).is_err());
+        assert!(normalize_allowed_groups(Some(vec!["x".repeat(129)])).is_err());
+        assert!(normalize_allowed_groups(Some(vec!["team".into(); 33])).is_err());
+
+        let action = voidauth_manual_action("app.example.test", "/admin", &groups);
+        assert_eq!(action["blocking"], true);
+        assert_eq!(action["target"], "app.example.test/admin");
+        assert_eq!(action["groups"], json!(["platform", "security"]));
+        assert_eq!(action["steps"].as_array().unwrap().len(), 3);
     }
 
     #[test]

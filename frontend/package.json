@@ -19,7 +19,8 @@
     "test:acceptance:public-dockerfile": "node e2e/live-public-dockerfile.mjs",
     "test:acceptance:compose": "node e2e/live-compose-acceptance.mjs",
     "test:acceptance:webhook": "node e2e/live-github-webhook.mjs",
-    "test:acceptance:nginx-ui": "node e2e/live-nginx-ui-contract.mjs"
+    "test:acceptance:nginx-ui": "node e2e/live-nginx-ui-contract.mjs",
+    "test:acceptance:voidauth": "node e2e/live-voidauth-fallback.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",

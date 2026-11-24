@@ -136,6 +136,62 @@ test('issues turn failures into a prioritized recovery queue', async ({ page }) 
   await expect(page.getByText('Studio release failed')).toBeHidden()
 })
 
+test('VoidAuth routes stay visibly blocked and can be removed safely', async ({ page }) => {
+  await mockDashboard(page)
+  let removed = false
+  const protectedRoute = {
+    id: 'route-protected',
+    environment_id: 'environment-1',
+    service_name: 'app',
+    domain: 'admin.example.test',
+    path: '/console',
+    tls_mode: 'acme',
+    protection_mode: 'voidauth',
+    allowed_groups: ['platform', 'security'],
+    project_name: 'Studio',
+    environment_name: 'Production',
+    status: 'manual_action_required',
+    desired_state: {},
+    observed_state: {},
+    manual_action: {
+      workflow: 'guided_manual',
+      blocking: true,
+      target: 'admin.example.test/console',
+      groups: ['platform', 'security'],
+      steps: [
+        'Create or update the matching ProxyAuth rule in VoidAuth.',
+        'Apply the requested group policy and connect the rule to the Nginx route.',
+        'Verify an anonymous request is challenged and an allowed user reaches the upstream.',
+      ],
+      verification: 'DEPLj keeps this route blocked until a supported machine-authentication contract can verify the result.',
+    },
+  }
+  await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/routes**', (route) => {
+    if (route.request().method() === 'DELETE') {
+      removed = true
+      return route.fulfill({ json: { status: 'deleted', reconciled: null } })
+    }
+    return route.fulfill({ json: { items: removed ? [] : [protectedRoute] } })
+  })
+
+  await page.goto('/routes?focus=route-protected')
+  await expect(page.getByRole('status', { name: 'VoidAuth action required' })).toContainText('Traffic remains blocked')
+  await expect(page.getByText('Groups: platform, security')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Preview' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Reconcile' })).toBeDisabled()
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.reload()
+  const overflow = await page.locator('html').evaluate((element) => element.scrollWidth - element.clientWidth)
+  expect(overflow).toBeLessThanOrEqual(1)
+
+  await page.getByRole('button', { name: 'Remove' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Remove managed route' })
+  await expect(dialog).toContainText('admin.example.test/console')
+  await dialog.getByRole('button', { name: 'Remove managed route' }).click()
+  await expect(page.getByRole('heading', { name: 'No routes configured' })).toBeVisible()
+})
+
 test('a digest-pinned OCI image can be imported without a Git repository', async ({ page }) => {
   await mockDashboard(page)
   const digest = 'a'.repeat(64)

@@ -13,6 +13,7 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - A clean-volume backup/restore drill that validates the downloaded SQLite header and digest, restores the owner and encrypted integration record, and proves credential decryption with the exact master key before deleting the temporary snapshot.
 - A leased-job restart drill that interrupts an in-flight readiness check, waits for the abandoned lease to expire, and proves the replacement worker resumes the durable job without duplicating its runtime or deployment.
 - A pinned Nginx UI `v3.0.3` contract gate covering short-lived service-token authentication, managed-ingress preview, create/update, live routing, validation/reload, ownership conflicts, drift repair, deletion, and cleanup.
+- A VoidAuth `v1.19.2` fail-closed contract gate covering normalized group policy, durable manual-action state, blocked preview/reconciliation and release readiness, responsive operator guidance, recovery deletion, and cleanup.
 
 ### Changed
 
@@ -25,6 +26,7 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - Project cleanup now removes environment-to-secret links before deleting project-scoped secrets, allowing linked runtime credentials and their project to be removed in one consistent transaction.
 - The disposable lab now binds every published control-plane, k3s, and Nginx UI port to host loopback, and the restore drill registers snapshot cleanup before download or validation begins.
 - Operators can delete managed routes through DEPLj. Shared domains reconcile their remaining paths first; the final route deletes the owned Nginx UI ingress before its external-resource record is released, so project cleanup no longer requires out-of-band proxy edits.
+- Protected routes now expose a structured manual-action contract in the API and UI, including the normalized target, requested groups, ordered verification steps, and a clear recovery path. Unsafe automation controls remain disabled while the route is unverified.
 
 ### Security
 
@@ -39,11 +41,12 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - The daemon and registry expose no host ports, and the accepted remote runtime remained singular after recovery.
 - A readiness job interrupted while leased was reclaimed on its second attempt and retained exactly one runtime and one deployment before cancellation cleaned the candidate.
 - Nginx UI `v3.0.3` accepted the DEPLj contract end to end: dry-run output rendered, routed traffic returned HTTP 200, updates advanced the observed generation, forced file drift was repaired, a conflicting owner was rejected, deletion removed the ingress, and no service token appeared in release, route, or audit evidence.
+- VoidAuth fallback acceptance preserved `manual_action_required` across reload, refused both ingress mutation paths, blocked release readiness, rendered without page overflow at 320 px, and removed every disposable record through the authenticated UI workflow.
 
 ### Known limitations
 
 - Docker context creation and transport credential provisioning remain administrative setup outside the GUI. The acceptance daemon is a separate Linux engine but still runs as disposable nested infrastructure on the same physical workstation; a multi-host Linux distribution matrix remains a 1.0 gate.
-- VoidAuth machine-authentication support and private GitHub credential isolation remain external integration gates before 1.0.
+- VoidAuth machine-authentication remains unavailable by design; the verified `v1.19.2` fallback is safe and release-gated. Private GitHub credential isolation remains an external integration gate before 1.0.
 - RustSec currently flags `chrono` and `unsafe-libyaml` as unmaintained with no fixed upgrade. They are not known-vulnerable in this audit, but replacing them remains a 1.0 dependency-hygiene task.
 
 ## 0.8.0 - 2026-11-24
