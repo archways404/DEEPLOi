@@ -1709,7 +1709,7 @@ async fn load_cluster_overview(state: &AppState, id: &str, namespace: &str) -> A
         .expect("the Kubernetes observation semaphore is never closed");
     let mut args = vec![
         "get".to_owned(),
-        "nodes,pods,deployments,statefulsets,daemonsets,replicasets,services,ingresses,jobs,configmaps,persistentvolumeclaims".to_owned(),
+        "nodes,pods,deployments,statefulsets,daemonsets,replicasets,services,ingresses,jobs,configmaps,persistentvolumeclaims,horizontalpodautoscalers.autoscaling".to_owned(),
     ];
     if namespace == "all" {
         args.push("--all-namespaces".to_owned());
@@ -1778,7 +1778,9 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
     let mut daemonsets = 0_u64;
     let mut services = 0_u64;
     let mut jobs = 0_u64;
+    let mut horizontal_pod_autoscalers = 0_u64;
     let mut workloads = Vec::new();
+    let mut autoscalers = Vec::new();
     let mut issues = Vec::new();
     let mut namespaces: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
 
@@ -1857,6 +1859,10 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
                 aggregate.1 += 1;
             }
             "Job" => jobs += 1,
+            "HorizontalPodAutoscaler" => {
+                horizontal_pod_autoscalers += 1;
+                autoscalers.push(hpa_observation(item));
+            }
             _ => {}
         }
     }
@@ -1880,6 +1886,9 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
         })
         .collect::<Vec<_>>();
     let (cpu_percent, memory_percent, metrics_available) = parse_node_metrics(metrics);
+    for autoscaler in &mut autoscalers {
+        autoscaler["metrics_available"] = json!(metrics_available);
+    }
     let topology = build_cluster_topology(&items, namespace);
     json!({
         "namespace":namespace,
@@ -1887,14 +1896,64 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
             "nodes":{"total":nodes,"ready":ready_nodes},
             "pods":{"total":pods,"ready":ready_pods,"warning":warning_pods},
             "deployments":{"total":deployments,"ready":ready_deployments},
-            "statefulsets":statefulsets,"daemonsets":daemonsets,"services":services,"jobs":jobs
+            "statefulsets":statefulsets,"daemonsets":daemonsets,"services":services,"jobs":jobs,"horizontalpodautoscalers":horizontal_pod_autoscalers
         },
         "capacity":{"metrics_available":metrics_available,"cpu_percent":cpu_percent,"memory_percent":memory_percent,"detail":if metrics_available{"Metrics Server is reporting node use"}else{"Install Metrics Server to see live CPU and memory"}},
+        "capabilities":{"fixed_scaling":true,"resource_metrics":metrics_available,"automatic_scaling":metrics_available,"detail":if metrics_available{"Resource metrics API is available; automatic scaling can evaluate utilization targets"}else{"The Kubernetes API is healthy, but the resource metrics API is unavailable"}},
+        "autoscalers":autoscalers,
         "workloads":workloads,
         "issues":issues,
         "namespaces":namespace_items,
         "topology":topology,
         "observed_at":Utc::now().to_rfc3339()
+    })
+}
+
+fn hpa_observation(item: &Value) -> Value {
+    let target_metrics = item
+        .pointer("/spec/metrics")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let current_metrics = item
+        .pointer("/status/currentMetrics")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let metrics = target_metrics
+        .iter()
+        .filter_map(|target| {
+            if target.get("type").and_then(Value::as_str) != Some("Resource") {
+                return None;
+            }
+            let name = target.pointer("/resource/name")?.as_str()?;
+            let target_utilization = target
+                .pointer("/resource/target/averageUtilization")
+                .and_then(Value::as_u64);
+            let current_utilization = current_metrics.iter().find_map(|current| {
+                (current.pointer("/resource/name").and_then(Value::as_str) == Some(name))
+                    .then(|| {
+                        current
+                            .pointer("/resource/current/averageUtilization")
+                            .and_then(Value::as_u64)
+                    })
+                    .flatten()
+            });
+            Some(json!({"name":name,"target_utilization":target_utilization,"current_utilization":current_utilization}))
+        })
+        .collect::<Vec<_>>();
+    let scaling_active = condition_is_true(item, "ScalingActive");
+    json!({
+        "name":item.pointer("/metadata/name").and_then(Value::as_str).unwrap_or("unknown"),
+        "namespace":item.pointer("/metadata/namespace").and_then(Value::as_str).unwrap_or("default"),
+        "target":item.pointer("/spec/scaleTargetRef/name").and_then(Value::as_str).unwrap_or("unknown"),
+        "min_replicas":item.pointer("/spec/minReplicas").and_then(Value::as_u64).unwrap_or(1),
+        "max_replicas":item.pointer("/spec/maxReplicas").and_then(Value::as_u64).unwrap_or(1),
+        "current_replicas":item.pointer("/status/currentReplicas").and_then(Value::as_u64).unwrap_or(0),
+        "desired_replicas":item.pointer("/status/desiredReplicas").and_then(Value::as_u64).unwrap_or(0),
+        "scaling_active":scaling_active,
+        "status":if scaling_active{"healthy"}else{"warning"},
+        "metrics":metrics,
     })
 }
 
@@ -2477,9 +2536,11 @@ fn demo_cluster_overview(namespace: &str) -> Value {
             "nodes":{"total":3,"ready":3},
             "pods":{"total":20,"ready":19,"warning":1},
             "deployments":{"total":7,"ready":6},
-            "statefulsets":2,"daemonsets":2,"services":7,"jobs":4
+            "statefulsets":2,"daemonsets":2,"services":7,"jobs":4,"horizontalpodautoscalers":1
         },
         "capacity":{"metrics_available":true,"cpu_percent":42.0,"memory_percent":61.0,"detail":"Metrics Server is reporting node use"},
+        "capabilities":{"fixed_scaling":true,"resource_metrics":true,"automatic_scaling":true,"detail":"Resource metrics API is available; automatic scaling can evaluate utilization targets"},
+        "autoscalers":[{"name":"studio-web","namespace":"studio-prod","target":"studio-web","min_replicas":2,"max_replicas":8,"current_replicas":3,"desired_replicas":3,"scaling_active":true,"status":"healthy","metrics_available":true,"metrics":[{"name":"cpu","current_utilization":64,"target_utilization":70},{"name":"memory","current_utilization":68,"target_utilization":75}]}],
         "workloads":workloads.iter().filter(filter_namespace).cloned().collect::<Vec<_>>(),
         "issues":[
             {"severity":"warning","title":"Worker is below target","resource":"studio-worker","detail":"1 of 2 instances are ready in studio-prod. The API remains available.","action":"Inspect workload and pod logs"},
@@ -5430,7 +5491,8 @@ mod tests {
             {"kind":"Node","metadata":{"name":"edge-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
             {"kind":"Pod","metadata":{"name":"api-1","namespace":"prod"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[{"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
             {"kind":"Deployment","metadata":{"name":"api","namespace":"prod"},"spec":{"replicas":2},"status":{"readyReplicas":1}},
-            {"kind":"Service","metadata":{"name":"api","namespace":"prod"}}
+            {"kind":"Service","metadata":{"name":"api","namespace":"prod"}},
+            {"kind":"HorizontalPodAutoscaler","metadata":{"name":"api","namespace":"prod"},"spec":{"scaleTargetRef":{"apiVersion":"apps/v1","kind":"Deployment","name":"api"},"minReplicas":2,"maxReplicas":8,"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":70}}}]},"status":{"currentReplicas":3,"desiredReplicas":4,"currentMetrics":[{"type":"Resource","resource":{"name":"cpu","current":{"averageUtilization":82}}}],"conditions":[{"type":"ScalingActive","status":"True"}]}}
         ]});
         let overview = build_cluster_overview(&resources, Some("edge-1 250m 25% 1Gi 50%\n"), "all");
         assert_eq!(overview.pointer("/summary/nodes/ready"), Some(&json!(1)));
@@ -5441,6 +5503,32 @@ mod tests {
         );
         assert_eq!(overview["issues"].as_array().map(Vec::len), Some(2));
         assert_eq!(overview.pointer("/topology/counts/Pod"), Some(&json!(1)));
+        assert_eq!(
+            overview.pointer("/capabilities/automatic_scaling"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            overview.pointer("/autoscalers/0/metrics/0/current_utilization"),
+            Some(&json!(82))
+        );
+        assert_eq!(
+            overview.pointer("/autoscalers/0/metrics/0/target_utilization"),
+            Some(&json!(70))
+        );
+        assert_eq!(
+            overview.pointer("/autoscalers/0/desired_replicas"),
+            Some(&json!(4))
+        );
+
+        let without_metrics = build_cluster_overview(&resources, None, "all");
+        assert_eq!(
+            without_metrics.pointer("/capabilities/automatic_scaling"),
+            Some(&json!(false))
+        );
+        assert_eq!(
+            without_metrics.pointer("/autoscalers/0/metrics_available"),
+            Some(&json!(false))
+        );
     }
 
     #[test]

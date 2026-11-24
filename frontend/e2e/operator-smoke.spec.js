@@ -379,10 +379,12 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: {
     observed_at: new Date().toISOString(),
-    summary: { nodes: { total: 3, ready: 3 }, pods: { total: 20, ready: 19, warning: 1 }, deployments: { total: 7, ready: 6 }, statefulsets: 2, daemonsets: 2, services: 7, jobs: 4 },
+    summary: { nodes: { total: 3, ready: 3 }, pods: { total: 20, ready: 19, warning: 1 }, deployments: { total: 7, ready: 6 }, statefulsets: 2, daemonsets: 2, services: 7, jobs: 4, horizontalpodautoscalers: 1 },
     capacity: { metrics_available: true, cpu_percent: 42, memory_percent: 61 },
+    capabilities: { fixed_scaling: true, resource_metrics: true, automatic_scaling: true, detail: 'Resource metrics API is available; automatic scaling can evaluate utilization targets' },
     namespaces: [{ name: 'studio-prod', workloads: 4, services: 3, pods: 9 }],
     workloads: [{ kind: 'Deployment', name: 'studio-worker', namespace: 'studio-prod', ready: 1, desired: 2, status: 'warning' }],
+    autoscalers: [{ name: 'studio-web', namespace: 'studio-prod', target: 'studio-web', min_replicas: 2, max_replicas: 8, current_replicas: 3, desired_replicas: 4, scaling_active: true, status: 'healthy', metrics_available: true, metrics: [{ name: 'cpu', current_utilization: 82, target_utilization: 70 }] }],
     issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
   } }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'studio', namespace: 'studio-prod', manifest_hash: 'cafe1234beef5678', components: [{ name: 'web' }, { name: 'api' }, { name: 'database' }], migrations: ['studio-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
@@ -391,6 +393,9 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
   await expect(page.getByText('19 of 20 pods are ready')).toBeVisible()
   await expect(page.getByText('Worker is below target')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Automatic scaling' })).toBeVisible()
+  await expect(page.getByText('3 current · 4 desired · range 2–8')).toBeVisible()
+  await expect(page.getByText('CPU 82% / 70%')).toBeVisible()
   await expect(page.getByText('What these words mean')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
   await expect(page.getByText('studio', { exact: true })).toBeVisible()

@@ -46,7 +46,7 @@ evidence are present in the same revision.
 
 ### 3. Make Metrics Server a managed capability
 
-- [ ] Detect the Kubernetes resource metrics API separately from basic cluster
+- [x] Detect the Kubernetes resource metrics API separately from basic cluster
   health and report whether fixed scaling, utilization display, and automatic
   scaling are available.
 - [ ] In a DEPLj-managed cluster, install and lifecycle-manage a pinned,

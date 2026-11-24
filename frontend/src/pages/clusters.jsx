@@ -106,6 +106,7 @@ function ClusterWorkspace({ data, cluster }) {
 
     <aside className="grid content-start gap-4">
       <CapacityPanel capacity={data.capacity} />
+      <ScalingCapabilityPanel capabilities={data.capabilities} autoscalers={data.autoscalers || []} />
       <IssuesPanel issues={data.issues} />
       <KubernetesGuide />
     </aside>
@@ -168,6 +169,11 @@ function WorkloadTable({ workloads }) {
 
 function CapacityPanel({ capacity }) {
   return <Card tone="raised"><div className="flex items-center gap-2"><Gauge className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Cluster capacity</h2></div>{capacity.metrics_available ? <div className="mt-5 grid gap-5"><CapacityMeter icon={Cpu} label="CPU in use" value={capacity.cpu_percent} /><CapacityMeter icon={MemoryStick} label="Memory in use" value={capacity.memory_percent} /></div> : <div className="mt-5 rounded-[var(--radius-sm)] bg-surface-inset p-4"><p className="text-sm font-semibold">Usage metrics are not connected</p><p className="mt-2 text-xs leading-5 text-muted">{capacity.detail}. Workload health still works without it.</p></div>}</Card>
+}
+
+function ScalingCapabilityPanel({ capabilities, autoscalers }) {
+  const automatic = Boolean(capabilities?.automatic_scaling)
+  return <Card tone="raised"><div className="flex items-start justify-between gap-3"><div className="flex items-center gap-2"><Gauge className={cn('size-4', automatic ? 'text-success' : 'text-warning')} aria-hidden="true" /><h2 className="font-semibold">Automatic scaling</h2></div><Status value={automatic ? 'ready' : 'not_configured'} /></div><p className="mt-3 text-xs leading-5 text-muted">{capabilities?.detail || 'Resource metrics capability has not been observed yet.'}</p>{autoscalers.length > 0 ? <div className="mt-4 grid gap-2">{autoscalers.map((autoscaler) => <div key={`${autoscaler.namespace}/${autoscaler.name}`} className="rounded-[var(--radius-sm)] border bg-surface px-3 py-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate font-mono text-xs font-semibold">{autoscaler.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{autoscaler.current_replicas} current · {autoscaler.desired_replicas} desired · range {autoscaler.min_replicas}–{autoscaler.max_replicas}</p></div><Status value={autoscaler.metrics_available && autoscaler.scaling_active ? 'healthy' : 'warning'} /></div><div className="mt-3 flex flex-wrap gap-2">{autoscaler.metrics.map((metric) => <span key={metric.name} className="rounded-full bg-surface-inset px-2 py-1 font-mono text-[0.625rem] text-muted">{metric.name.toUpperCase()} {metric.current_utilization ?? 'unavailable'}% / {metric.target_utilization}%</span>)}</div></div>)}</div> : <div className="mt-4 rounded-[var(--radius-sm)] bg-surface-inset p-3"><p className="text-xs font-semibold">No automatic components observed</p><p className="mt-1 text-[0.6875rem] leading-5 text-muted">Fixed and single-instance workloads continue to operate without the metrics API.</p></div>}</Card>
 }
 
 function CapacityMeter({ icon: Icon, label, value }) {
