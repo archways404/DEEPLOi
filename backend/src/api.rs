@@ -14,7 +14,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use chrono::{Duration as ChronoDuration, Utc};
-use futures_util::Stream;
+use futures_util::{Stream, future::join_all};
 use hmac::{Hmac, Mac};
 use secrecy::ExposeSecret;
 use serde::Deserialize;
@@ -44,6 +44,7 @@ pub fn router(state: AppState) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
+        .route("/docker-capacity", get(docker_capacity))
         .route("/backups/database", post(database_backup))
         .route(
             "/docker-destinations",
@@ -2295,6 +2296,76 @@ async fn observability_snapshot(
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
     Ok(axum::Json(observability::snapshot(&state).await?))
+}
+
+async fn docker_capacity(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    if state.config.demo_mode {
+        return Ok(axum::Json(json!({
+            "items":[{
+                "id":"local",
+                "name":"Simulated Docker Engine",
+                "context_name":null,
+                "advertised_address":state.effective_host_address().await,
+                "status":"connected",
+                "metrics":{
+                    "available":true,
+                    "detail":"Simulated demo capacity",
+                    "observed_at":Utc::now().to_rfc3339(),
+                    "summary":{"container_count":3,"cpu_percent":18.6,"memory_used_bytes":872415232,"network_rx_bytes":18874368,"network_tx_bytes":7340032,"block_read_bytes":42991616,"block_write_bytes":121634816,"pids":47},
+                    "storage":[{"type":"Images","total":"7","active":"3","size":"4.8GB","size_bytes":4800000000_u64,"reclaimable":"1.2GB (25%)"}],
+                    "items":[
+                        {"name":"launchpad-web","cpu_percent":8.2,"memory":"286MiB / 1GiB","memory_used_bytes":299892736_u64,"memory_limit_bytes":1073741824_u64,"memory_percent":27.9,"network_io":"12MB / 4MB","network_rx_bytes":12000000_u64,"network_tx_bytes":4000000_u64,"block_io":"18MB / 52MB","block_read_bytes":18000000_u64,"block_write_bytes":52000000_u64,"pids":18},
+                        {"name":"orbit-api","cpu_percent":6.9,"memory":"418MiB / 1GiB","memory_used_bytes":438304768_u64,"memory_limit_bytes":1073741824_u64,"memory_percent":40.8,"network_io":"5MB / 2MB","network_rx_bytes":5000000_u64,"network_tx_bytes":2000000_u64,"block_io":"21MB / 58MB","block_read_bytes":21000000_u64,"block_write_bytes":58000000_u64,"pids":21},
+                        {"name":"orbit-worker","cpu_percent":3.5,"memory":"128MiB / 512MiB","memory_used_bytes":134217728_u64,"memory_limit_bytes":536870912_u64,"memory_percent":25.0,"network_io":"1MB / 1MB","network_rx_bytes":1000000_u64,"network_tx_bytes":1000000_u64,"block_io":"3MB / 12MB","block_read_bytes":3000000_u64,"block_write_bytes":12000000_u64,"pids":8}
+                    ]
+                }
+            }],
+            "observed_at":Utc::now().to_rfc3339()
+        })));
+    }
+
+    let rows = sqlx::query("SELECT id,name,context_name,advertised_address FROM docker_destinations WHERE status='connected' ORDER BY name")
+        .fetch_all(&state.db).await?;
+    let contexts = rows
+        .iter()
+        .map(|row| row.get::<String, _>("context_name"))
+        .collect::<Vec<_>>();
+    let mut snapshots = join_all(
+        std::iter::once(observability::docker_snapshot(&state, None)).chain(
+            contexts
+                .iter()
+                .map(|context| observability::docker_snapshot(&state, Some(context))),
+        ),
+    )
+    .await
+    .into_iter();
+    let local = snapshots
+        .next()
+        .unwrap_or_else(|| json!({"available":false}));
+    let remote = snapshots;
+    let mut items = vec![json!({
+        "id":"local",
+        "name":"This DEPLj host",
+        "context_name":null,
+        "advertised_address":state.effective_host_address().await,
+        "status":if local.get("available").and_then(Value::as_bool).unwrap_or(false){"connected"}else{"unavailable"},
+        "metrics":local
+    })];
+    items.extend(rows.into_iter().zip(remote).map(|(row, metrics)| json!({
+        "id":row.get::<String,_>("id"),
+        "name":row.get::<String,_>("name"),
+        "context_name":row.get::<String,_>("context_name"),
+        "advertised_address":row.get::<String,_>("advertised_address"),
+        "status":if metrics.get("available").and_then(Value::as_bool).unwrap_or(false){"connected"}else{"unavailable"},
+        "metrics":metrics
+    })));
+    Ok(axum::Json(
+        json!({"items":items,"observed_at":Utc::now().to_rfc3339()}),
+    ))
 }
 
 async fn traffic_snapshot(

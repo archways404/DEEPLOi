@@ -67,6 +67,7 @@ export const queries = {
   audit: () => api('/audit'),
   diagnostics: () => api('/diagnostics'),
   dockerDestinations: () => api('/docker-destinations'),
+  dockerCapacity: () => api('/docker-capacity'),
   issues: () => api('/issues'),
   clusters: () => api('/clusters'),
   clusterOverview: (id, namespace = 'all') => api(`/clusters/${id}/overview?namespace=${encodeURIComponent(namespace)}`),

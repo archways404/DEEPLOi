@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings']
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.7.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.8.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
     ready: true,
@@ -23,6 +23,7 @@ test.beforeEach(async ({ page }) => {
   } }))
   await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Launchpad', environment_name: 'production', status: 'active', active: true, commit_sha: '0123456789abcdef', engine: 'docker', service_count: 2 }] } }))
   await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/docker-capacity', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{ id: 'local', name: 'This DEPLj host', context_name: null, advertised_address: '192.0.2.10', status: 'connected', metrics: { available: true, summary: { container_count: 2, cpu_percent: 18.6, memory_used_bytes: 536_870_912, network_rx_bytes: 12_000_000, network_tx_bytes: 4_000_000, block_read_bytes: 8_000_000, block_write_bytes: 24_000_000, pids: 31 }, storage: [{ type: 'Images', size_bytes: 2_400_000_000 }], items: [{ name: 'launchpad-web', cpu_percent: 8.2, memory_percent: 28 }] } }] } }))
   await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/issues', (route) => route.fulfill({ json: { generated_at: new Date().toISOString(), score: 72, counts: { critical: 1, warning: 1, total: 2 }, items: [
     { id: 'release:one', severity: 'critical', kind: 'release', title: 'Launchpad release failed', summary: 'The candidate did not pass readiness.', context: 'Production environment', suggestion: 'Inspect the release timeline and runtime output before retrying.', status: 'failed', occurred_at: new Date().toISOString(), href: '/projects/project-1/releases/release-1' },

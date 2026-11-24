@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { ArrowRight, Boxes, CheckCircle2, CloudCog, Container, Cpu, Network, Package, Plus, Server, ShieldCheck, Workflow } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Activity, ArrowRight, Boxes, CheckCircle2, CloudCog, Container, Cpu, HardDrive, MemoryStick, Network, Package, Plus, Server, ShieldCheck, Workflow } from 'lucide-react'
 import { Link } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, ErrorState, Input, LoadingState, Status } from '../components/ui'
@@ -11,16 +11,27 @@ export function DestinationsPage() {
   const auth = useAuth()
   const client = useQueryClient()
   const [serverOpen, setServerOpen] = useState(false)
+  const [capacityHistory, setCapacityHistory] = useState({})
   const [serverForm, setServerForm] = useState({ name: 'Edge server', context_name: 'deplj-edge', advertised_address: '192.168.1.20', bind_address: '0.0.0.0' })
   const demoMode = Boolean(auth.bootstrap?.demo_mode)
-  const [diagnostics, deployments, clusters, dockerDestinations] = useQueries({ queries: [
+  const [diagnostics, deployments, clusters, dockerDestinations, dockerCapacity] = useQueries({ queries: [
     { queryKey: ['diagnostics'], queryFn: queries.diagnostics, refetchInterval: 15_000 },
     { queryKey: ['deployments'], queryFn: queries.deployments, refetchInterval: 10_000 },
     { queryKey: ['clusters'], queryFn: queries.clusters, refetchInterval: 15_000 },
     { queryKey: ['docker-destinations'], queryFn: queries.dockerDestinations, refetchInterval: 15_000 },
+    { queryKey: ['docker-capacity'], queryFn: queries.dockerCapacity, refetchInterval: 8_000 },
   ] })
   const createServer = useMutation({ mutationFn: () => api('/docker-destinations', { body: serverForm }), onSuccess: () => { client.invalidateQueries({ queryKey: ['docker-destinations'] }); setServerOpen(false) } })
   const testServer = useMutation({ mutationFn: (id) => api(`/docker-destinations/${id}/test`, { method: 'POST' }), onSuccess: () => client.invalidateQueries({ queryKey: ['docker-destinations'] }) })
+  useEffect(() => {
+    if (!dockerCapacity.data?.items) return
+    const update = window.setTimeout(() => setCapacityHistory((current) => Object.fromEntries(dockerCapacity.data.items.map((item) => {
+        const sample = { at: dockerCapacity.data.observed_at, cpu: Number(item.metrics?.summary?.cpu_percent || 0), memory: Number(item.metrics?.summary?.memory_used_bytes || 0) }
+        const previous = current[item.id] || []
+        return [item.id, [...previous.filter((entry) => entry.at !== sample.at), sample].slice(-24)]
+      }))), 0)
+    return () => window.clearTimeout(update)
+  }, [dockerCapacity.data, dockerCapacity.dataUpdatedAt])
   if ([diagnostics, deployments, clusters, dockerDestinations].some((query) => query.isLoading)) return <LoadingState label="Loading deployment destinations" />
   const failed = [diagnostics, deployments, clusters, dockerDestinations].find((query) => query.error)
   if (failed) return <ErrorState error={failed.error} retry={() => failed.refetch()} />
@@ -81,6 +92,11 @@ export function DestinationsPage() {
       {serverItems.length ? <div className="grid gap-3 lg:grid-cols-2">{serverItems.map((server) => <Card key={server.id} className="p-5"><div className="flex items-start justify-between gap-4"><span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent"><Server className="size-5" aria-hidden="true" /></span><Status value={server.status} /></div><h3 className="mt-5 text-lg font-semibold">{server.name}</h3><p className="mt-2 font-mono text-xs text-muted">{server.advertised_address} · context {server.context_name}</p><div className="mt-5 grid grid-cols-3 gap-3 border-t pt-4"><Fact label="Docker" value={server.docker_version || 'Unknown'} /><Fact label="Bind" value={server.bind_address} /><Fact label="Checked" value={server.last_checked_at ? formatTime(server.last_checked_at) : 'Never'} /></div>{server.last_error && <p className="mt-4 rounded-[var(--radius-sm)] border border-danger/30 bg-danger-soft p-3 text-xs leading-5 text-danger">{server.last_error}</p>}<Button className="mt-4" size="sm" variant="secondary" loading={testServer.isPending && testServer.variables === server.id} onClick={() => testServer.mutate(server.id)}>Test connection</Button></Card>)}</div> : <Card tone="inset"><div className="flex flex-wrap items-center justify-between gap-5"><div className="flex items-start gap-3"><Server className="mt-0.5 size-5 text-muted" aria-hidden="true" /><div><h3 className="font-semibold">Add any Docker Engine</h3><p className="mt-1 max-w-[62ch] text-sm leading-6 text-muted">DEPLj uses an isolated Docker context for each server, including contexts backed by SSH or mutual TLS. Releases, rollbacks, cleanup, and logs stay pinned to the selected engine.</p></div></div><Button variant="secondary" onClick={() => setServerOpen(true)}>Connect a server</Button></div></Card>}
     </section>
 
+    <section aria-labelledby="fleet-capacity-heading">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-3"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Live fleet signal</p><h2 id="fleet-capacity-heading" className="mt-2 text-2xl font-semibold tracking-tight">Docker capacity</h2><p className="mt-2 max-w-[68ch] text-sm leading-6 text-muted">CPU, memory, network, block I/O, storage, and container pressure across the local engine and every connected Docker context.</p></div><span className="flex items-center gap-2 font-mono text-xs text-muted"><span className="size-2 animate-pulse rounded-full bg-success motion-reduce:animate-none" />8s sampling</span></div>
+      {dockerCapacity.isLoading ? <LoadingState label="Sampling Docker engines" /> : dockerCapacity.error ? <Card tone="inset"><div className="flex items-start gap-3"><Activity className="mt-0.5 size-5 text-warning" /><div><h3 className="font-semibold">Capacity sampling is unavailable</h3><p className="mt-1 text-sm text-muted">{dockerCapacity.error.message}</p></div></div></Card> : <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,32rem),1fr))]">{dockerCapacity.data.items.map((item) => <DockerCapacityCard key={item.id} engine={item} history={capacityHistory[item.id] || []} />)}</div>}
+    </section>
+
     <section aria-labelledby="local-docker-heading">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Standalone runtime</p><h2 id="local-docker-heading" className="mt-2 text-2xl font-semibold tracking-tight">This DEPLj host</h2></div><span className="font-mono text-xs text-muted">{local.host_address}</span></div>
       <Card className="overflow-hidden p-0">
@@ -122,3 +138,22 @@ function Metric({ icon: Icon, value, label }) { return <div className="rounded-[
 function Policy({ children }) { return <li className="flex items-center gap-2"><CheckCircle2 className="size-3.5 shrink-0 text-success" aria-hidden="true" />{children}</li> }
 function Fact({ label, value }) { return <div className="min-w-0"><p className="text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-muted">{label}</p><p className="mt-1 truncate font-mono text-xs font-semibold">{value}</p></div> }
 function LinkButton({ to, children, secondary = false, compact = false }) { return <Link to={to} className={`${compact ? 'min-h-[var(--control-sm)] px-3 text-xs' : 'min-h-[var(--control-md)] px-4 text-sm'} inline-flex items-center justify-center gap-2 rounded-[var(--radius-sm)] border font-semibold transition-[background-color,border-color,color,transform] duration-[var(--duration-fast)] active:translate-y-px motion-reduce:transition-none ${secondary ? 'border-border-strong bg-surface-raised text-foreground hover:border-foreground/40 hover:bg-surface-muted' : 'border-accent bg-accent text-accent-ink hover:border-accent-strong hover:bg-accent-strong'}`}>{children}</Link> }
+
+function DockerCapacityCard({ engine, history }) {
+  const metrics = engine.metrics || {}
+  const summary = metrics.summary || {}
+  const imageStorage = (metrics.storage || []).find((item) => item.type === 'Images')?.size_bytes || 0
+  return <Card className="overflow-hidden p-0"><div className="flex items-start justify-between gap-4 border-b p-5"><div className="flex min-w-0 items-start gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent"><Server className="size-5" /></span><div className="min-w-0"><h3 className="truncate font-semibold">{engine.name}</h3><p className="mt-1 truncate font-mono text-[0.6875rem] text-muted">{engine.context_name || 'local context'} · {engine.advertised_address}</p></div></div><Status value={engine.status} /></div>{metrics.available ? <><div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-4"><CapacityFact icon={Cpu} label="Workload CPU" value={`${Number(summary.cpu_percent || 0).toFixed(1)}%`} /><CapacityFact icon={MemoryStick} label="Memory" value={formatCapacityBytes(summary.memory_used_bytes)} /><CapacityFact icon={HardDrive} label="Block writes" value={formatCapacityBytes(summary.block_write_bytes)} /><CapacityFact icon={Network} label="Network I/O" value={`${formatCompactBytes(summary.network_rx_bytes)} / ${formatCompactBytes(summary.network_tx_bytes)}`} /></div><div className="grid gap-5 p-5 md:grid-cols-[minmax(0,1.1fr)_minmax(12rem,0.9fr)]"><div><div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold">CPU sample history</p><span className="font-mono text-[0.625rem] text-muted">{history.length} / 24 samples</span></div><CapacitySparkline samples={history} /><div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 font-mono text-[0.6875rem] text-muted"><span>{summary.container_count || 0} containers</span><span>{summary.pids || 0} PIDs</span><span>{formatCompactBytes(imageStorage)} images</span></div></div><div><p className="text-xs font-semibold">Container pressure</p><div className="mt-3 grid gap-3">{(metrics.items || []).slice(0, 4).map((container) => <div key={container.name}><div className="flex items-center justify-between gap-3 text-[0.6875rem]"><span className="truncate font-mono font-semibold">{container.name}</span><span className="shrink-0 text-muted">{Number(container.cpu_percent || 0).toFixed(1)}% CPU · {Number(container.memory_percent || 0).toFixed(0)}% MEM</span></div><div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-inset"><span className="block h-full rounded-full bg-accent transition-[width] duration-[var(--duration-chart)] motion-reduce:transition-none" style={{ width: `${Math.max(2, Math.min(100, Number(container.memory_percent || 0)))}%` }} /></div></div>)}</div></div></div></> : <div className="p-5"><p className="text-sm font-semibold">Engine metrics unavailable</p><p className="mt-2 text-xs leading-5 text-muted">{metrics.detail || 'The Docker context did not return a resource snapshot.'}</p></div>}</Card>
+}
+
+function CapacityFact({ icon: Icon, label, value }) { return <div className="bg-surface p-4"><Icon className="size-3.5 text-muted" /><p className="mt-3 font-mono text-lg font-semibold tracking-tight">{value}</p><p className="mt-1 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-muted">{label}</p></div> }
+
+function CapacitySparkline({ samples }) {
+  const values = samples.map((sample) => sample.cpu)
+  const ceiling = Math.max(100, ...values)
+  const points = values.length === 1 ? `4,${42 - (values[0] / ceiling) * 34} 156,${42 - (values[0] / ceiling) * 34}` : values.map((value, index) => `${4 + index * (152 / Math.max(1, values.length - 1))},${42 - (value / ceiling) * 34}`).join(' ')
+  return <svg className="mt-3 h-24 w-full overflow-visible rounded-[var(--radius-sm)] bg-surface-inset" viewBox="0 0 160 48" preserveAspectRatio="none" role="img" aria-label={values.length ? `CPU history from ${values[0].toFixed(1)} to ${values.at(-1).toFixed(1)} percent` : 'Waiting for CPU history'}><defs><linearGradient id="capacity-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="var(--accent)" stopOpacity="0.26" /><stop offset="1" stopColor="var(--accent)" stopOpacity="0" /></linearGradient></defs><path d="M4 42H156" stroke="var(--border)" strokeWidth="0.7" strokeDasharray="3 3" />{values.length ? <><polygon points={`4,44 ${points} 156,44`} fill="url(#capacity-fill)" /><polyline points={points} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" /></> : null}</svg>
+}
+
+function formatCapacityBytes(value) { const amount = Number(value || 0); return amount >= 1024 ** 3 ? `${(amount / 1024 ** 3).toFixed(2)} GiB` : `${(amount / 1024 ** 2).toFixed(0)} MiB` }
+function formatCompactBytes(value) { const amount = Number(value || 0); if (amount >= 1_000_000_000) return `${(amount / 1_000_000_000).toFixed(1)} GB`; if (amount >= 1_000_000) return `${(amount / 1_000_000).toFixed(1)} MB`; if (amount >= 1_000) return `${(amount / 1_000).toFixed(1)} kB`; return `${amount} B` }

@@ -2,6 +2,33 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.8.0 - 2026-11-24
+
+### Added
+
+- Authenticated multi-engine Docker capacity snapshots for the local runtime and every connected Docker context, with bounded parallel collection of container CPU, memory, PIDs, network I/O, block I/O, and Docker storage usage.
+- A live capacity workspace inside Destinations with per-engine summaries, container-pressure meters, short CPU-history sparklines, explicit unavailable states, and responsive layouts from mobile through wide desktop screens.
+- Clearly simulated capacity samples in demo mode so the fleet visualization can be evaluated without mounting a Docker socket or connecting infrastructure.
+
+### Changed
+
+- Docker statistics are normalized into numeric byte and percentage fields while retaining the raw Docker values for operator inspection.
+- Capacity sampling is isolated from placement readiness: an unavailable metrics snapshot is disclosed in its own card and does not hide otherwise usable destinations.
+
+### Security
+
+- Capacity collection uses the explicitly selected Docker context, no additional child environment values, a 15-second command timeout, bounded error output, and read-only Docker CLI inspection commands.
+
+### Verified
+
+- A disposable non-demo control plane sampled the real Docker Desktop 29.8 daemon through both its local engine path and a non-default loopback context. Both returned normalized metrics for seven live containers plus image, container, volume, and build-cache storage rows.
+- The v0.8 sources pass 37 Rust tests, 9 frontend model/component tests, 30 Chromium operator/accessibility checks, strict linting, the production image build, and all four shipped Compose schema validations.
+
+### Known limitations
+
+- The 24-point sparkline history is intentionally browser-local and resets on refresh; durable metrics storage and alerting are not included in this milestone.
+- Workload CPU is the sum of container percentages and can exceed 100% on multi-core engines. Memory is container usage, not total physical host memory; node-level host metrics still require a host exporter or Kubernetes Metrics Server.
+
 ## 0.7.0 - 2026-11-24
 
 ### Added

@@ -1,16 +1,16 @@
-use std::{fs, time::Instant};
+use std::{collections::BTreeMap, fs, time::Instant};
 
 use anyhow::Result;
 use serde_json::{Value, json};
 use sqlx::Row;
 use sysinfo::{Disks, ProcessesToUpdate, System, get_current_pid};
 
-use crate::AppState;
+use crate::{AppState, adapters};
 
 pub async fn snapshot(state: &AppState) -> Result<Value> {
     let host = tokio::task::spawn_blocking(host_snapshot).await??;
     let database = database_snapshot(state).await?;
-    let containers = container_snapshot().await;
+    let containers = docker_snapshot(state, None).await;
     let traffic = serde_json::to_value(state.telemetry.snapshot(100).await)?;
     Ok(json!({
         "host":host,
@@ -96,33 +96,179 @@ async fn database_snapshot(state: &AppState) -> Result<Value> {
     }))
 }
 
-async fn container_snapshot() -> Value {
-    let output = tokio::process::Command::new("docker")
-        .args(["stats", "--no-stream", "--format", "{{json .}}"])
-        .output()
-        .await;
-    let Ok(output) = output else {
-        return json!({"available":false,"detail":"Docker CLI is not available.","items":[]});
+pub async fn docker_snapshot(state: &AppState, context: Option<&str>) -> Value {
+    let context_args = context
+        .map(|name| vec!["--context".to_owned(), name.to_owned()])
+        .unwrap_or_default();
+    let mut stats_args = context_args.clone();
+    stats_args.extend([
+        "stats".into(),
+        "--no-stream".into(),
+        "--format".into(),
+        "{{json .}}".into(),
+    ]);
+    let mut storage_args = context_args;
+    storage_args.extend([
+        "system".into(),
+        "df".into(),
+        "--format".into(),
+        "{{json .}}".into(),
+    ]);
+    let env = BTreeMap::new();
+    let (stats, storage) = tokio::join!(
+        adapters::run_safe(
+            "docker",
+            &stats_args,
+            &state.config.data_dir,
+            &env,
+            std::time::Duration::from_secs(15),
+        ),
+        adapters::run_safe(
+            "docker",
+            &storage_args,
+            &state.config.data_dir,
+            &env,
+            std::time::Duration::from_secs(15),
+        )
+    );
+    let Ok(stats) = stats else {
+        return json!({"available":false,"detail":"Docker CLI is unavailable or the engine probe timed out.","items":[],"summary":empty_docker_summary(),"storage":[]});
     };
-    if !output.status.success() {
-        return json!({"available":false,"detail":String::from_utf8_lossy(&output.stderr).trim(),"items":[]});
+    if !stats.success {
+        return json!({"available":false,"detail":bounded_detail(&stats.stderr),"items":[],"summary":empty_docker_summary(),"storage":[]});
     }
-    let items = String::from_utf8_lossy(&output.stdout)
+    let items = stats
+        .stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .map(|value| json!({
-            "name":value.get("Name").and_then(Value::as_str),
-            "cpu_percent":value.get("CPUPerc").and_then(Value::as_str).and_then(parse_percent),
-            "memory":value.get("MemUsage").and_then(Value::as_str),
-            "memory_percent":value.get("MemPerc").and_then(Value::as_str).and_then(parse_percent),
-            "network_io":value.get("NetIO").and_then(Value::as_str),
-            "block_io":value.get("BlockIO").and_then(Value::as_str),
-            "pids":value.get("PIDs").and_then(Value::as_str)
-        }))
+        .map(normalize_container_stats)
         .collect::<Vec<_>>();
-    json!({"available":true,"detail":null,"items":items})
+    let storage = storage
+        .ok()
+        .filter(|output| output.success)
+        .map(|output| {
+            output
+                .stdout
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .map(|item| {
+                    json!({
+                        "type":item.get("Type").and_then(Value::as_str),
+                        "total":item.get("TotalCount").and_then(Value::as_str),
+                        "active":item.get("Active").and_then(Value::as_str),
+                        "size":item.get("Size").and_then(Value::as_str),
+                        "size_bytes":item.get("Size").and_then(Value::as_str).and_then(parse_byte_amount),
+                        "reclaimable":item.get("Reclaimable").and_then(Value::as_str),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let summary = summarize_containers(&items);
+    json!({"available":true,"detail":null,"items":items,"summary":summary,"storage":storage,"observed_at":chrono::Utc::now().to_rfc3339()})
 }
 
 fn parse_percent(value: &str) -> Option<f64> {
     value.trim_end_matches('%').trim().parse().ok()
+}
+
+fn normalize_container_stats(value: Value) -> Value {
+    let memory = value.get("MemUsage").and_then(Value::as_str);
+    let (memory_used_bytes, memory_limit_bytes) = memory.map(parse_io_pair).unwrap_or_default();
+    let network = value.get("NetIO").and_then(Value::as_str);
+    let (network_rx_bytes, network_tx_bytes) = network.map(parse_io_pair).unwrap_or_default();
+    let block = value.get("BlockIO").and_then(Value::as_str);
+    let (block_read_bytes, block_write_bytes) = block.map(parse_io_pair).unwrap_or_default();
+    json!({
+        "name":value.get("Name").and_then(Value::as_str),
+        "cpu_percent":value.get("CPUPerc").and_then(Value::as_str).and_then(parse_percent),
+        "memory":memory,
+        "memory_used_bytes":memory_used_bytes,
+        "memory_limit_bytes":memory_limit_bytes,
+        "memory_percent":value.get("MemPerc").and_then(Value::as_str).and_then(parse_percent),
+        "network_io":network,
+        "network_rx_bytes":network_rx_bytes,
+        "network_tx_bytes":network_tx_bytes,
+        "block_io":block,
+        "block_read_bytes":block_read_bytes,
+        "block_write_bytes":block_write_bytes,
+        "pids":value.get("PIDs").and_then(Value::as_str).and_then(|value|value.parse::<u64>().ok())
+    })
+}
+
+fn summarize_containers(items: &[Value]) -> Value {
+    let sum = |field: &str| {
+        items
+            .iter()
+            .filter_map(|item| item.get(field).and_then(Value::as_u64))
+            .sum::<u64>()
+    };
+    let cpu_percent = items
+        .iter()
+        .filter_map(|item| item.get("cpu_percent").and_then(Value::as_f64))
+        .sum::<f64>();
+    json!({
+        "container_count":items.len(),
+        "cpu_percent":cpu_percent,
+        "memory_used_bytes":sum("memory_used_bytes"),
+        "network_rx_bytes":sum("network_rx_bytes"),
+        "network_tx_bytes":sum("network_tx_bytes"),
+        "block_read_bytes":sum("block_read_bytes"),
+        "block_write_bytes":sum("block_write_bytes"),
+        "pids":sum("pids")
+    })
+}
+
+fn empty_docker_summary() -> Value {
+    json!({"container_count":0,"cpu_percent":0.0,"memory_used_bytes":0,"network_rx_bytes":0,"network_tx_bytes":0,"block_read_bytes":0,"block_write_bytes":0,"pids":0})
+}
+
+fn parse_io_pair(value: &str) -> (Option<u64>, Option<u64>) {
+    let mut sides = value.split('/').map(str::trim);
+    (
+        sides.next().and_then(parse_byte_amount),
+        sides.next().and_then(parse_byte_amount),
+    )
+}
+
+fn parse_byte_amount(value: &str) -> Option<u64> {
+    let value = value.split_whitespace().next()?;
+    let split = value
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .unwrap_or(value.len());
+    let amount = value[..split].parse::<f64>().ok()?;
+    let unit = value[split..].to_ascii_lowercase();
+    let multiplier = match unit.as_str() {
+        "" | "b" => 1_f64,
+        "kb" => 1_000_f64,
+        "mb" => 1_000_000_f64,
+        "gb" => 1_000_000_000_f64,
+        "tb" => 1_000_000_000_000_f64,
+        "kib" => 1_024_f64,
+        "mib" => 1_048_576_f64,
+        "gib" => 1_073_741_824_f64,
+        "tib" => 1_099_511_627_776_f64,
+        _ => return None,
+    };
+    Some((amount * multiplier).round() as u64)
+}
+
+fn bounded_detail(value: &str) -> String {
+    value.trim().chars().take(2048).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_units_and_io_pairs_are_normalized() {
+        assert_eq!(parse_byte_amount("1.5GiB"), Some(1_610_612_736));
+        assert_eq!(parse_byte_amount("42.1MB (20%)"), Some(42_100_000));
+        assert_eq!(
+            parse_io_pair("12.4MB / 8KiB"),
+            (Some(12_400_000), Some(8_192))
+        );
+        assert_eq!(parse_byte_amount("--"), None);
+    }
 }

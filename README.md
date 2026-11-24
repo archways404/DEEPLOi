@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and Kubernetes environments. It turns Git repositories, Compose applications, reviewed Kubernetes manifests, and immutable OCI images into observable releases while keeping development and production policies distinct and external infrastructure explicitly verified.
 
-Version 0.7.0 adds first-class standalone Docker server destinations through isolated Docker contexts. Each environment can stay on the local engine, target an SSH- or mutual-TLS-backed remote engine, or use Kubernetes; every release snapshots that choice through build, readiness, promotion, logs, rollback, retention, and cleanup.
+Version 0.8.0 adds live multi-engine capacity visibility to the standalone Docker placement model. Operators can compare local and remote context workload CPU, memory, network, block I/O, process count, container pressure, and Docker storage without leaving the destination workspace; every release still snapshots its selected engine through build, readiness, promotion, logs, rollback, retention, and cleanup.
 
 ## What is implemented
 
@@ -24,6 +24,7 @@ Version 0.7.0 adds first-class standalone Docker server destinations through iso
 - Unified application inventory across direct Docker/Compose deployments and managed Kubernetes applications, with runtime filtering, real request-latency visualization, traffic ownership, application flow, and working deploy-path shortcuts.
 - A destination command center that presents local Docker and connected clusters as explicit placement targets with capacity, ownership, security policy, service, port, and traffic-flow context.
 - Connected standalone Docker servers with capability probing, explicit advertised/bind addresses, per-environment placement, immutable release destination snapshots, and context-pinned operational commands.
+- Live multi-engine Docker capacity cards with normalized CPU, memory, network, block I/O, PID, container-pressure, storage, and short browser-local trend signals.
 - A prioritized operational Issues queue that converts release, runtime, route, cluster, and job failures into ranked, contextual recovery actions.
 - A global `Ctrl`/`Cmd`+`K` command center with searchable navigation and direct entry into real deployment workflows.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.

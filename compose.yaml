@@ -1,6 +1,6 @@
 services:
   deplj:
-    image: ghcr.io/deplj/deplj:0.7.0
+    image: ghcr.io/deplj/deplj:0.8.0
     container_name: deplj
     restart: unless-stopped
     ports:

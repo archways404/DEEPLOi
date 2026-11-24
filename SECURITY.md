@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest tagged release. The current 0.7.0 line is a release candidate until the release checklist is complete.
+Security fixes are provided for the latest tagged release. The current 0.8.0 line is a release candidate until the release checklist is complete.
 
 ## Reporting a vulnerability
 

@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.7.0',
+  version: '0.8.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
@@ -16,6 +16,7 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, database: { available: true }, worker: { available: true }, dependencies: [], public_url: bootstrap.public_url, host_address: bootstrap.defaults.host_address, port_range: { start: 22000, end: 22999 } } }))
   await page.route('**/api/events', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/docker-capacity', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{ id: 'local', name: demoMode ? 'Simulated Docker Engine' : 'This DEPLj host', context_name: null, advertised_address: '192.0.2.10', status: 'connected', metrics: { available: true, summary: { container_count: 3, cpu_percent: 18.6, memory_used_bytes: 872_415_232, network_rx_bytes: 18_874_368, network_tx_bytes: 7_340_032, block_read_bytes: 42_991_616, block_write_bytes: 121_634_816, pids: 47 }, storage: [{ type: 'Images', size_bytes: 4_800_000_000 }], items: [{ name: 'studio-api', cpu_percent: 8.2, memory_percent: 28 }] } }] } }))
 }
 
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
@@ -24,7 +25,7 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Applications')
-  await expect(navigation.getByText('v0.7.0')).toBeVisible()
+  await expect(navigation.getByText('v0.8.0')).toBeVisible()
 })
 
 test('the command center navigates and starts real workflows from the keyboard', async ({ page }) => {
@@ -75,9 +76,11 @@ test('destinations keep direct Docker placement first-class', async ({ page }) =
 
   await page.goto('/destinations')
   await expect(page.getByRole('heading', { name: 'Deployment destinations' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'This DEPLj host' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'This DEPLj host', level: 2 })).toBeVisible()
   await expect(page.getByText('Docker 29.1.1')).toBeVisible()
   await expect(page.getByText('Edge k3s')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Docker capacity' })).toBeVisible()
+  await expect(page.getByText('18.6%')).toBeVisible()
 })
 
 test('a Docker context can be connected as a standalone server destination', async ({ page }) => {
@@ -113,7 +116,7 @@ test('demo destinations disclose simulated Docker without reporting a false outa
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
 
   await page.goto('/destinations')
-  await expect(page.getByText('Simulated Docker Engine')).toBeVisible()
+  await expect(page.getByText('Simulated Docker Engine').last()).toBeVisible()
   await expect(page.getByText('Demo inventory · host socket intentionally disconnected')).toBeVisible()
   await expect(page.getByText('1 ready destination')).toBeVisible()
 })

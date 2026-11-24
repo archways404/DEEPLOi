@@ -1,4 +1,4 @@
-# 0.7.0 release checklist
+# 0.8.0 release checklist
 
 This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
 
@@ -22,6 +22,7 @@ This checklist is the release gate. A tag is a production release only when ever
 - [ ] Issues ranks release, runtime, route, cluster, and job failures consistently and every recovery link opens a real operator workspace.
 - [ ] The command center opens from the pointer and `Ctrl`/`Cmd`+`K`, filters commands, supports arrow and Enter keys, and starts the deployment chooser without a dead-end action.
 - [x] A disposable non-default loopback Docker context passes connection probing, environment placement, digest-pinned pull, hardened staging, readiness, automatic promotion, immutable destination reporting, and live log retrieval.
+- [x] Local and non-default Docker contexts return bounded capacity snapshots; unavailable engines degrade independently; demo samples, CPU sparklines, pressure meters, and mobile reflow remain accessible.
 - [ ] A disposable non-default Docker context passes connection probing, environment placement, build, stage, readiness, promotion, log streaming, rollback, retention, and cleanup without changing the CLI default context.
 
 - [ ] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
