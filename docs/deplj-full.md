@@ -35,6 +35,8 @@ Protocol `deplj.host.v1` accepts one newline-delimited JSON request no larger th
 
 The control plane now provides that receiver at `POST /api/managed-host/register`. It validates a registration confirmation bound to the same three identities, requests the credential over the fixed Unix socket, removes and validates the kubeconfig server/context/token profile, encrypts it through `SecretVault`, and zeroizes its plaintext buffer. The database first persists the encrypted secret, an external/not-tested cluster, and an installing lifecycle record. Only then does the control plane invoke idempotent `complete_registration`; after the host journal reaches `succeeded`, a database transaction promotes ownership and lifecycle state to managed/connected/healthy. An interrupted API call can retry from the matching encrypted installing record, while mismatched identities and ordinary external edit/disconnect operations fail closed.
 
+The Kubernetes UI now drives this contract as a five-stage setup rail: host evidence, reviewed content-addressed plan, explicitly confirmed service installation, disposable acceptance, and encrypted registration. Its authenticated API surface is a typed proxy over the helper socket rather than host command execution. The UI displays the exact pinned version, digest, and file/service actions, refuses installation until `install:<plan-id>` is typed, and does not claim success before the acceptance and registration responses complete. An unavailable helper is presented as a recoverable packaging/configuration state while Connect mode remains usable.
+
 Every future privileged operation must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;
@@ -65,4 +67,4 @@ The database has a separate `managed_cluster_installations` record for helper-ow
 
 ## Remaining acceptance
 
-The helper bootstrap does not complete DEPLj Full. A guided installer UI, explicit project-namespace bindings, credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The helper bootstrap and guided UI do not complete DEPLj Full. Explicit project-namespace bindings, credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

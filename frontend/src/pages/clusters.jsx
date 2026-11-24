@@ -15,6 +15,7 @@ export function ClustersPage() {
   const [selectedClusterId, setSelectedClusterId] = useState(() => searchParams.get('focus'))
   const [namespace, setNamespace] = useState('all')
   const [connectOpen, setConnectOpen] = useState(() => searchParams.get('connect') === 'true')
+  const [fullOpen, setFullOpen] = useState(() => searchParams.get('install') === 'true')
   const [blueprintOpen, setBlueprintOpen] = useState(() => searchParams.get('plan') === 'true')
   const [metricsPlanOpen, setMetricsPlanOpen] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
@@ -49,7 +50,7 @@ export function ClustersPage() {
         <h1 className="text-4xl font-semibold tracking-[-0.045em] sm:text-5xl">Kubernetes</h1>
         <p className="mt-3 max-w-[65ch] text-sm leading-6 text-muted">See what is healthy, what needs attention, and where each application is running. Kubernetes detail stays available without making it the starting point.</p>
       </div>
-      <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setBlueprintOpen(true)}><FileCode2 className="size-4" aria-hidden="true" />Plan application</Button><Button onClick={() => setConnectOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect cluster</Button></div>
+      <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setBlueprintOpen(true)}><FileCode2 className="size-4" aria-hidden="true" />Plan application</Button><Button variant="secondary" onClick={() => setFullOpen(true)}><Workflow className="size-4" aria-hidden="true" />Install local k3s</Button><Button onClick={() => setConnectOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect cluster</Button></div>
     </header>
 
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
@@ -61,6 +62,7 @@ export function ClustersPage() {
     </>}
 
     <ConnectClusterDialog open={connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
+    {fullOpen && <ManagedHostDialog open onClose={() => setFullOpen(false)} onRegistered={async (clusterId) => { await client.invalidateQueries({ queryKey: ['clusters'] }); setSelectedClusterId(clusterId) }} />}
     <MetricsServerPlanDialog open={metricsPlanOpen} onClose={() => setMetricsPlanOpen(false)} query={metricsPlan} />
     <Dialog open={disconnectOpen} onClose={() => setDisconnectOpen(false)} title="Disconnect external cluster" description={`Remove ${selectedCluster?.name || 'this cluster'} from DEPLj without changing the Kubernetes control plane.`} destructive actions={<><Button variant="secondary" onClick={() => setDisconnectOpen(false)}>Keep connection</Button><Button variant="danger" loading={disconnect.isPending} onClick={() => disconnect.mutate(selectedId)}><Unplug className="size-4" aria-hidden="true" />Disconnect cluster</Button></>}>
       <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><p className="text-sm font-semibold">Workloads remain running</p><p className="mt-2 text-xs leading-5 text-muted">DEPLj removes the encrypted kubeconfig and its local application inventory. It does not delete namespaces, workloads, services, volumes, nodes, or the cluster itself.</p></div>{disconnect.error && <ErrorState error={disconnect.error} />}</div>
@@ -243,6 +245,59 @@ function KubernetesGuide() {
 
 function GuideTerm({ term, detail }) {
   return <div><dt className="font-mono font-semibold text-foreground">{term}</dt><dd className="mt-1 leading-5 text-muted">{detail}</dd></div>
+}
+
+function ManagedHostDialog({ open, onClose, onRegistered }) {
+  const status = useQuery({ queryKey: ['managed-host-status'], queryFn: queries.managedHostStatus, enabled: open, retry: false })
+  const [form, setForm] = useState({ name: 'Home k3s', node_name: 'deplj-home', advertise_address: '192.168.1.30' })
+  const [clusterId] = useState(() => crypto.randomUUID())
+  const [installConfirmation, setInstallConfirmation] = useState('')
+  const prepare = useMutation({
+    mutationFn: async () => {
+      const preflight = await queries.managedHostPreflight()
+      if (!preflight.ready) return { preflight, plan: null }
+      const plan = await api('/managed-host/plan', { method: 'POST', body: { node_name: form.node_name, advertise_address: form.advertise_address } })
+      return { preflight, plan }
+    },
+    onSuccess: () => { setInstallConfirmation(''); install.reset(); verify.reset(); register.reset() },
+  })
+  const install = useMutation({ mutationFn: () => api('/managed-host/execute', { method: 'POST', body: { node_name: form.node_name, advertise_address: form.advertise_address, plan_id: prepare.data.plan.plan_id, confirmation: installConfirmation } }) })
+  const verify = useMutation({ mutationFn: () => api('/managed-host/verify', { method: 'POST', body: { operation_id: install.data.operation_id, plan_id: prepare.data.plan.plan_id, confirmation: `verify:${install.data.operation_id}:${prepare.data.plan.plan_id}` } }) })
+  const register = useMutation({
+    mutationFn: () => api('/managed-host/register', { method: 'POST', body: { cluster_id: clusterId, name: form.name, operation_id: install.data.operation_id, plan_id: prepare.data.plan.plan_id, advertise_address: form.advertise_address, confirmation: `register:${install.data.operation_id}:${prepare.data.plan.plan_id}:${clusterId}` } }),
+    onSuccess: (data) => onRegistered(data.id),
+  })
+  const plan = prepare.data?.plan
+  const expectedConfirmation = plan ? `install:${plan.plan_id}` : ''
+  const steps = [
+    { label: 'Host check', detail: prepare.data ? prepare.data.preflight.ready ? 'Ready' : 'Blocked' : 'Not run', done: Boolean(prepare.data?.preflight.ready) },
+    { label: 'Reviewed plan', detail: plan ? plan.plan_id.slice(0, 10) : 'Pending', done: Boolean(plan) },
+    { label: 'Install service', detail: install.data?.phase || 'Pending', done: Boolean(install.data) },
+    { label: 'Acceptance', detail: verify.data?.phase || 'Pending', done: Boolean(verify.data) },
+    { label: 'Registration', detail: register.data ? 'Managed and healthy' : 'Pending', done: Boolean(register.data) },
+  ]
+  const error = prepare.error || install.error || verify.error || register.error
+
+  return <Dialog open={open} onClose={onClose} title="Install a DEPLj-managed local cluster" description="Review each host change, verify the running cluster with a disposable workload, then encrypt and register scoped credentials." size="xl" actions={<Button variant="secondary" onClick={onClose}>{register.data ? 'Done' : 'Close'}</Button>}>
+    <div className="grid gap-5">
+      <ol className="grid gap-2 sm:grid-cols-5" aria-label="Managed cluster setup progress">{steps.map((step, index) => <li key={step.label} className={cn('rounded-[var(--radius-sm)] border p-3 transition-colors', step.done ? 'bg-success-soft text-success' : index === steps.findIndex((item) => !item.done) ? 'border-accent bg-accent-soft text-accent-strong' : 'bg-surface-inset text-muted')} aria-current={!step.done && index === steps.findIndex((item) => !item.done) ? 'step' : undefined}><div className="flex items-center gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full border font-mono text-[0.625rem] font-semibold">{step.done ? <Check className="size-3" aria-hidden="true" /> : index + 1}</span><span className="text-xs font-semibold">{step.label}</span></div><p className="mt-2 truncate font-mono text-[0.625rem] opacity-80">{step.detail}</p></li>)}</ol>
+
+      {status.isLoading ? <LoadingState label="Checking the host helper" /> : status.error ? <ErrorState error={status.error} retry={status.refetch} /> : !status.data?.available ? <div className="rounded-[var(--radius-md)] border bg-warning-soft p-5 text-warning" role="status"><div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 size-5 shrink-0" aria-hidden="true" /><div><h3 className="font-semibold">DEPLj Full is not attached to this control plane</h3><p className="mt-2 text-sm leading-6">{status.data?.detail}</p><p className="mt-2 text-xs leading-5">You can still connect an existing cluster. Installing local k3s requires the root-owned helper socket and an authorized unprivileged DEPLj worker UID.</p></div></div></div> : <>
+        <div className="grid gap-4 rounded-[var(--radius-md)] border bg-surface-inset p-4 lg:grid-cols-3"><Input label="Cluster name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} disabled={Boolean(install.data)} /><Input label="Node name" value={form.node_name} onChange={(event) => setForm({ ...form, node_name: event.target.value })} hint="Lowercase DNS label" disabled={Boolean(install.data)} /><Input label="Advertise IPv4 address" value={form.advertise_address} onChange={(event) => setForm({ ...form, advertise_address: event.target.value })} hint="Reachable from the control plane" disabled={Boolean(install.data)} /></div>
+
+        {!plan && <Card tone="raised" className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="flex items-center gap-2"><ShieldCheck className="size-5 text-accent" aria-hidden="true" /><h3 className="font-semibold">Start with evidence</h3></div><p className="mt-2 max-w-[68ch] text-sm leading-6 text-muted">DEPLj checks the operating system, cgroups, CPU, memory, disk, DNS, required commands, occupied ports, and conflicting Kubernetes installations before producing a plan.</p></div><Button loading={prepare.isPending} disabled={!form.name || !form.node_name || !form.advertise_address} onClick={() => prepare.mutate()}>{prepare.data ? 'Check host again' : 'Check host and build plan'}</Button></Card>}
+
+        {prepare.data && <div className="grid gap-4 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]"><Card className="p-0 overflow-hidden"><div className="border-b px-4 py-3"><h3 className="text-sm font-semibold">Preflight evidence</h3><p className="mt-1 text-xs text-muted">{prepare.data.preflight.checks.length} checks from the target host</p></div><ul className="max-h-80 divide-y overflow-auto">{prepare.data.preflight.checks.map((check) => <li key={check.id} className="flex items-start gap-3 px-4 py-3"><span className={cn('mt-1 size-2 shrink-0 rounded-full', check.status === 'pass' ? 'bg-success' : check.status === 'warning' ? 'bg-warning' : 'bg-danger')} aria-hidden="true" /><div><p className="text-xs font-semibold">{check.label}</p><p className="mt-1 text-[0.6875rem] leading-5 text-muted">{check.detail}</p>{check.remediation && <p className="mt-1 text-[0.6875rem] leading-5 text-warning">{check.remediation}</p>}</div></li>)}</ul></Card>{plan ? <Card tone="raised"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.1em] text-accent">Pinned target</p><h3 className="mt-2 text-xl font-semibold">k3s {plan.target.version}</h3><p className="mt-1 break-all font-mono text-[0.6875rem] text-muted">{plan.target.sha256}</p></div><Status value={plan.ready ? 'ready' : 'blocked'} /></div><div className="mt-5 grid gap-2">{plan.actions.map((action, index) => <div key={`${action.type}-${index}`} className="flex min-w-0 items-center justify-between gap-3 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2.5"><span className="shrink-0 font-mono text-[0.6875rem] font-semibold">{titleCase(action.type)}</span><span className="min-w-0 truncate text-right text-[0.6875rem] text-muted">{action.destination || action.path || action.unit}</span></div>)}</div>{!install.data && <div className="mt-5 border-t pt-5"><Input label="Type the exact install confirmation" value={installConfirmation} onChange={(event) => setInstallConfirmation(event.target.value)} hint={expectedConfirmation} /><Button className="mt-3 w-full" loading={install.isPending} disabled={!plan.ready || installConfirmation !== expectedConfirmation} onClick={() => install.mutate()}><TerminalSquare className="size-4" aria-hidden="true" />Install the reviewed service</Button></div>}</Card> : <Card tone="inset"><AlertTriangle className="size-5 text-warning" aria-hidden="true" /><h3 className="mt-3 font-semibold">Host changes are blocked</h3><p className="mt-2 text-sm leading-6 text-muted">Required checks did not pass. Resolve the highlighted evidence, then run the host check again. No install plan was produced and nothing was changed.</p></Card>}</div>}
+
+        {install.data && !verify.data && <Card tone="raised" className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="flex items-center gap-2"><Workflow className="size-5 text-accent" aria-hidden="true" /><h3 className="font-semibold">K3s service started</h3></div><p className="mt-2 text-sm leading-6 text-muted">Operation <span className="font-mono text-foreground">{install.data.operation_id}</span> is journaled. The next probe creates and removes a disposable namespace to verify API, node, DNS, storage, scheduling, and resource metrics.</p></div><Button loading={verify.isPending} onClick={() => verify.mutate()}>Run acceptance probes</Button></Card>}
+
+        {verify.data && !register.data && <Card tone="raised" className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="flex items-center gap-2"><CheckCircle2 className="size-5 text-success" aria-hidden="true" /><h3 className="font-semibold">Cluster contract verified</h3></div><p className="mt-2 text-sm leading-6 text-muted">{verify.data.checks.length} checks passed. DEPLj will now issue scoped credentials, encrypt them in the vault, close the host journal, and claim managed ownership.</p><div className="mt-3 flex flex-wrap gap-2">{verify.data.checks.map((check) => <span key={check} className="rounded-full bg-success-soft px-2 py-1 font-mono text-[0.625rem] text-success">{titleCase(check)}</span>)}</div></div><Button loading={register.isPending} onClick={() => register.mutate()}>Encrypt and register</Button></Card>}
+
+        {register.data && <div className="rounded-[var(--radius-md)] border bg-success-soft p-5 text-success" role="status"><div className="flex items-start gap-3"><CheckCircle2 className="mt-0.5 size-5 shrink-0" aria-hidden="true" /><div><h3 className="font-semibold">Managed cluster is ready</h3><p className="mt-2 text-sm leading-6">{form.name} is registered with encrypted scoped credentials. Project namespaces still require an explicit grant before application placement.</p><p className="mt-2 font-mono text-xs">{register.data.id}</p></div></div></div>}
+      </>}
+      {error && <ErrorState error={error} />}
+    </div>
+  </Dialog>
 }
 
 function ConnectClusterDialog({ open, onClose, method, setMethod, form, setForm, save }) {

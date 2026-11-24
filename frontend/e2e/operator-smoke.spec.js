@@ -715,6 +715,106 @@ test('managed cluster ownership cannot fall through the external disconnect path
   await expect(page.getByRole('button', { name: 'Disconnect' })).toBeDisabled()
 })
 
+test('managed local k3s installation is reviewed, confirmed, verified, and registered', async ({ page }) => {
+  await mockDashboard(page)
+  const planId = 'a'.repeat(64)
+  const operationId = '018fa7e4-7b2a-7cc0-8b3e-9b98d2cc1f4a'
+  let registeredClusterId
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/managed-host/status', (route) => route.fulfill({ json: { available: true, helper: { schema_version: 1, status: 'ready', instance_id: 'helper-1' } } }))
+  await page.route('**/api/managed-host/preflight', (route) => route.fulfill({ json: {
+    schema_version: 1,
+    ready: true,
+    mode: 'preflight',
+    mutating: false,
+    checks: [
+      { id: 'platform', label: 'Linux host', status: 'pass', required: true, detail: 'Detected linux' },
+      { id: 'storage', label: 'Durable storage capacity', status: 'pass', required: true, detail: '84 GiB available' },
+      { id: 'ports', label: 'Required local ports are free', status: 'pass', required: true, detail: '6443, 6444, 10250, 2379, and 2380 are free' },
+    ],
+  } }))
+  await page.route('**/api/managed-host/plan', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ node_name: 'deplj-home', advertise_address: '192.168.1.30' })
+    await route.fulfill({ json: {
+      schema_version: 1,
+      mode: 'install_plan',
+      mutating: false,
+      ready: true,
+      plan_id: planId,
+      target: { distribution: 'k3s', version: 'v1.37.2+k3s1', architecture: 'linux-amd64', sha256: '265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda' },
+      actions: [
+        { type: 'download_artifact', destination: '/var/lib/deplj-host/artifacts/k3s', sha256: '265b3e' },
+        { type: 'write_file', destination: '/etc/rancher/k3s/config.yaml' },
+        { type: 'manage_service', unit: 'k3s.service', action: 'daemon_reload_enable_start' },
+      ],
+      blockers: [],
+    } })
+  })
+  await page.route('**/api/managed-host/execute', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      node_name: 'deplj-home',
+      advertise_address: '192.168.1.30',
+      plan_id: planId,
+      confirmation: `install:${planId}`,
+    })
+    await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'service_started', complete: false } })
+  })
+  await page.route('**/api/managed-host/verify', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      operation_id: operationId,
+      plan_id: planId,
+      confirmation: `verify:${operationId}:${planId}`,
+    })
+    await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'acceptance_verified', complete: false, checks: ['service_active', 'server_version', 'node_ready', 'pod_scheduled', 'cluster_dns', 'persistent_volume_replacement', 'resource_metrics', 'acceptance_cleanup'] } })
+  })
+  await page.route('**/api/managed-host/register', async (route) => {
+    const body = route.request().postDataJSON()
+    registeredClusterId = body.cluster_id
+    expect(body).toEqual({
+      cluster_id: registeredClusterId,
+      name: 'Home k3s',
+      operation_id: operationId,
+      plan_id: planId,
+      advertise_address: '192.168.1.30',
+      confirmation: `register:${operationId}:${planId}:${registeredClusterId}`,
+    })
+    await route.fulfill({ status: 201, json: { id: registeredClusterId, ownership_class: 'managed', lifecycle_status: 'healthy', status: 'connected' } })
+  })
+
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.goto('/clusters?install=true')
+  const dialog = page.getByRole('dialog', { name: 'Install a DEPLj-managed local cluster' })
+  await expect(dialog).toContainText('Review each host change')
+  await expect(dialog.getByRole('list', { name: 'Managed cluster setup progress' })).toContainText('Host check')
+  await dialog.getByRole('button', { name: 'Check host and build plan' }).click()
+  await expect(dialog.getByText('3 checks from the target host')).toBeVisible()
+  await expect(dialog.getByText('k3s v1.37.2+k3s1')).toBeVisible()
+  await expect(dialog.getByText('/etc/rancher/k3s/config.yaml')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+  await expect(dialog.getByRole('button', { name: 'Install the reviewed service' })).toBeDisabled()
+  await dialog.getByLabel('Type the exact install confirmation').fill(`install:${planId}`)
+  await dialog.getByRole('button', { name: 'Install the reviewed service' }).click()
+  await expect(dialog.getByRole('heading', { name: 'K3s service started' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Run acceptance probes' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Cluster contract verified' })).toBeVisible()
+  await expect(dialog.getByText('Persistent Volume Replacement')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Encrypt and register' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Managed cluster is ready' })).toBeVisible()
+  await expect(dialog).toContainText('encrypted scoped credentials')
+  expect(registeredClusterId).toMatch(/^[0-9a-f-]{36}$/)
+})
+
+test('managed local installation explains when the privileged helper is unavailable', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/managed-host/status', (route) => route.fulfill({ json: { available: false, detail: 'The DEPLj Full host helper is not reachable. Connect mode remains available.' } }))
+
+  await page.goto('/clusters?install=true')
+  const dialog = page.getByRole('dialog', { name: 'Install a DEPLj-managed local cluster' })
+  await expect(dialog.getByRole('heading', { name: 'DEPLj Full is not attached to this control plane' })).toBeVisible()
+  await expect(dialog).toContainText('Installing local k3s requires the root-owned helper socket')
+})
+
 test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { demo_mode: true, items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))

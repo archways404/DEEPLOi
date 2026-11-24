@@ -30,8 +30,11 @@ use crate::{
     AppState, adapters, application_manifest,
     db::audit,
     domain::{SourceStrategy, image_digest, normalize_domain, validate_slug},
+    host_acceptance::VerifyInstallInput,
     host_client,
     host_credentials::{CompleteRegistrationInput, ProvisionCredentialsInput},
+    host_executor::ExecuteInstallInput,
+    host_install::InstallPlanInput,
     host_protocol::HostOperation,
     jobs, kubernetes, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
@@ -65,6 +68,11 @@ pub fn router(state: AppState) -> Router {
             delete(delete_docker_destination),
         )
         .route("/clusters", get(list_clusters).post(upsert_cluster))
+        .route("/managed-host/status", get(managed_host_status))
+        .route("/managed-host/preflight", get(managed_host_preflight))
+        .route("/managed-host/plan", post(managed_host_plan))
+        .route("/managed-host/execute", post(managed_host_execute))
+        .route("/managed-host/verify", post(managed_host_verify))
         .route("/managed-host/register", post(register_managed_cluster))
         .route("/clusters/{id}", delete(disconnect_cluster))
         .route("/clusters/{id}/test", post(test_cluster))
@@ -1328,6 +1336,65 @@ async fn database_backup(headers: HeaderMap, State(state): State<AppState>) -> A
         .headers_mut()
         .insert(header::CONTENT_DISPOSITION, disposition);
     Ok(response)
+}
+
+async fn managed_host_status(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    Ok(axum::Json(
+        match host_client::request(HostOperation::Status).await {
+            Ok(result) => json!({"available":true,"helper":result}),
+            Err(_) => json!({
+                "available":false,
+                "detail":"The DEPLj Full host helper is not reachable. Connect mode remains available."
+            }),
+        },
+    ))
+}
+
+async fn managed_host_preflight(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    Ok(axum::Json(
+        host_client::request(HostOperation::Preflight).await?,
+    ))
+}
+
+async fn managed_host_plan(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<InstallPlanInput>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    Ok(axum::Json(
+        host_client::request(HostOperation::PlanInstall(input)).await?,
+    ))
+}
+
+async fn managed_host_execute(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ExecuteInstallInput>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    Ok(axum::Json(
+        host_client::request(HostOperation::ExecuteInstall(input)).await?,
+    ))
+}
+
+async fn managed_host_verify(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<VerifyInstallInput>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    Ok(axum::Json(
+        host_client::request(HostOperation::VerifyInstall(input)).await?,
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -72,6 +72,8 @@ export const queries = {
   dockerCapacity: () => api('/docker-capacity'),
   issues: () => api('/issues'),
   clusters: () => api('/clusters'),
+  managedHostStatus: () => api('/managed-host/status'),
+  managedHostPreflight: () => api('/managed-host/preflight'),
   clusterOverview: (id, namespace = 'all') => api(`/clusters/${id}/overview?namespace=${encodeURIComponent(namespace)}`),
   clusterPodLogs: (id, namespace, pod, tail = 300) => api(`/clusters/${encodeURIComponent(id)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(pod)}/logs?tail=${tail}`),
   metricsServerPlan: (id) => api(`/clusters/${id}/metrics-server/plan`),

@@ -61,24 +61,24 @@ evidence are present in the same revision.
 
 - [ ] Add a **DEPLj Full** installer for a supported clean Linux host. A user of
   this mode must not have to install k3s or manually paste a local kubeconfig.
-- [ ] Pin and verify the supported k3s binary/version. Run k3s as a separate
+- [x] Pin and verify the supported k3s binary/version. Run k3s as a separate
   host service with durable state; do not run it inside the DEPLj application
   container and do not make the DEPLj web process privileged.
-- [ ] Keep the DEPLj control plane outside the k3s cluster it manages so the UI,
+- [x] Keep the DEPLj control plane outside the k3s cluster it manages so the UI,
   diagnostics, backup, and recovery workflow remain available when the local
   cluster is unhealthy or being upgraded.
-- [ ] Add a narrowly scoped, authenticated host installer/helper boundary for
+- [x] Add a narrowly scoped, authenticated host installer/helper boundary for
   privileged lifecycle operations. Document its exact commands, files,
   sockets, credentials, and authorization model; the general web worker must
   not receive unrestricted root command execution.
 - [ ] Have the installer preflight the supported OS, architecture, kernel,
   cgroups, ports, DNS, storage, memory, CPU, and conflicting Kubernetes
   installations before changing the host.
-- [ ] Install the local cluster, generate least-privilege DEPLj credentials,
+- [x] Install the local cluster, generate least-privilege DEPLj credentials,
   encrypt them through the existing vault path, register the cluster as a
   managed destination, and verify API, scheduling, DNS, storage, and metrics
   before declaring setup complete.
-- [ ] Record managed-cluster ownership, installed versions, configuration,
+- [x] Record managed-cluster ownership, installed versions, configuration,
   health, upgrade availability, and last successful backup. Distinguish
   DEPLj-managed infrastructure from connected external infrastructure in both
   the API and UI.
