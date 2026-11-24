@@ -1,0 +1,77 @@
+name: deplj-acceptance
+
+services:
+  deplj:
+    build:
+      context: ../..
+    image: deplj:0.3.0-lab
+    restart: unless-stopped
+    ports:
+      - "8084:8080"
+    environment:
+      DEPLJ_PUBLIC_URL: "http://localhost:8084"
+      DEPLJ_HOST_ADDRESS: "127.0.0.1"
+      DEPLJ_PORT_RANGE: "23000-23100"
+      DEPLJ_MASTER_KEY: "${DEPLJ_MASTER_KEY:?Run Start-DepljLab.ps1 first}"
+      DEPLJ_SETUP_TOKEN: "${DEPLJ_SETUP_TOKEN:?Run Start-DepljLab.ps1 first}"
+      RUST_LOG: "deplj=info,tower_http=info"
+    volumes:
+      - deplj_lab_data:/var/lib/deplj
+      - /var/run/docker.sock:/var/run/docker.sock
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://127.0.0.1:8080/health/live"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
+
+  k3s:
+    image: rancher/k3s:v1.37.2-k3s1
+    hostname: deplj-lab-k3s
+    privileged: true
+    restart: unless-stopped
+    command:
+      - server
+      - --disable=traefik
+      - --node-name=deplj-lab-k3s
+      - --tls-san=k3s
+      - --tls-san=host.docker.internal
+      - --write-kubeconfig-mode=644
+    ports:
+      - "6445:6443"
+    volumes:
+      - k3s_lab_data:/var/lib/rancher/k3s
+      - k3s_lab_config:/etc/rancher/k3s
+    healthcheck:
+      test: ["CMD-SHELL", "kubectl get --raw=/readyz >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+
+  nginx-ui:
+    image: uozi/nginx-ui:v3.0.3
+    restart: unless-stopped
+    ports:
+      - "8085:9000"
+      - "8086:80"
+      - "8445:443"
+    volumes:
+      - nginx_lab_config:/etc/nginx
+      - nginx_ui_lab_data:/etc/nginx-ui
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 15s
+
+volumes:
+  deplj_lab_data:
+  k3s_lab_data:
+  k3s_lab_config:
+  nginx_lab_config:
+  nginx_ui_lab_data:

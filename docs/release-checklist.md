@@ -1,4 +1,4 @@
-# 0.2.0 release checklist
+# 0.3.0 release checklist
 
 This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
 
@@ -13,6 +13,11 @@ This checklist is the release gate. A tag is a production release only when ever
 - [ ] Both Compose definitions pass `docker compose config` with release values supplied.
 
 ## Disposable Linux Docker acceptance
+
+- [ ] `deploy/lab/Start-DepljLab.ps1` creates only the `deplj-acceptance` Compose project, reports generated setup material, seeds `lab-studio`, and writes working in-network and host kubeconfigs.
+- [ ] `deploy/lab/Stop-DepljLab.ps1` removes only lab containers, network, and named volumes; existing DEPLj, k3s, and Nginx UI environments remain unchanged.
+- [ ] Topology shows Ingress → Service → Deployment → Pod relationships plus ConfigMap and PVC dependencies for the seeded fixture.
+- [ ] Search, kind filtering, namespace filtering, relationship focus, grouping, zoom, and list view remain keyboard operable at 320 px through wide desktop layouts.
 
 - [ ] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
 - [ ] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, and emits redacted events.

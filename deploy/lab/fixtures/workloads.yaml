@@ -1,0 +1,197 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lab-studio
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: studio-runtime
+  namespace: lab-studio
+data:
+  APP_ENV: acceptance
+  API_ORIGIN: http://studio-api:8080
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: studio-data
+  namespace: lab-studio
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: studio-web
+  namespace: lab-studio
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: studio-web
+  template:
+    metadata:
+      labels:
+        app: studio-web
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.29-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          volumeMounts:
+            - name: runtime
+              mountPath: /etc/studio
+      volumes:
+        - name: runtime
+          configMap:
+            name: studio-runtime
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: studio-web
+  namespace: lab-studio
+spec:
+  selector:
+    app: studio-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: studio-api
+  namespace: lab-studio
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: studio-api
+  template:
+    metadata:
+      labels:
+        app: studio-api
+    spec:
+      containers:
+        - name: api
+          image: nginx:1.29-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: studio-api
+  namespace: lab-studio
+spec:
+  selector:
+    app: studio-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: studio-cache
+  namespace: lab-studio
+spec:
+  serviceName: studio-cache
+  replicas: 1
+  selector:
+    matchLabels:
+      app: studio-cache
+  template:
+    metadata:
+      labels:
+        app: studio-cache
+    spec:
+      containers:
+        - name: cache
+          image: redis:8.2-alpine
+          ports:
+            - name: redis
+              containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: studio-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: studio-cache
+  namespace: lab-studio
+spec:
+  clusterIP: None
+  selector:
+    app: studio-cache
+  ports:
+    - name: redis
+      port: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: studio-worker
+  namespace: lab-studio
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: studio-worker
+  template:
+    metadata:
+      labels:
+        app: studio-worker
+    spec:
+      containers:
+        - name: worker
+          image: busybox:1.37
+          command: ["sh", "-c", "echo 'simulated worker fault' && exit 1"]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: studio
+  namespace: lab-studio
+spec:
+  rules:
+    - host: studio.lab.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: studio-web
+                port:
+                  number: 80
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: studio-api
+                port:
+                  number: 8080

@@ -13,3 +13,6 @@ coverage/
 playwright-report/
 test-results/
 *.log
+# Disposable acceptance-lab secrets and generated kubeconfigs.
+deploy/lab/.lab.env
+deploy/lab/artifacts/

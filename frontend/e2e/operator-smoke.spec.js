@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.2.0',
+  version: '0.3.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
@@ -22,7 +22,7 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Projects')
-  await expect(navigation.getByText('v0.2.0')).toBeVisible()
+  await expect(navigation.getByText('v0.3.0')).toBeVisible()
 })
 
 test('first-run setup accepts a valid origin and deployment address', async ({ page }) => {
@@ -84,6 +84,41 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(page.getByText('What these words mean')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
   await expect(page.getByText('studio', { exact: true })).toBeVisible()
+})
+
+test('topology follows a request path and keeps a list alternative', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.37.2+k3s1', node_count: 1, server_url: 'https://k3s:6443' }] } }))
+  await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: {
+    observed_at: new Date().toISOString(),
+    namespaces: [{ name: 'studio-prod', workloads: 2, services: 1, pods: 2 }],
+    topology: {
+      counts: { Ingress: 1, Service: 1, Deployment: 1, Pod: 2 },
+      nodes: [
+        { id: 'studio-prod/Ingress/studio', kind: 'Ingress', name: 'studio.example.test', namespace: 'studio-prod', status: 'healthy', detail: 'TLS · 1 path', lane: 'entry' },
+        { id: 'studio-prod/Service/web', kind: 'Service', name: 'web', namespace: 'studio-prod', status: 'healthy', detail: 'ClusterIP :80', lane: 'network' },
+        { id: 'studio-prod/Deployment/web', kind: 'Deployment', name: 'web', namespace: 'studio-prod', status: 'healthy', detail: '2/2 ready', lane: 'workload' },
+        { id: 'studio-prod/Pod/web-good', kind: 'Pod', name: 'web-good', namespace: 'studio-prod', status: 'healthy', detail: 'Running', lane: 'runtime' },
+        { id: 'studio-prod/Pod/web-bad', kind: 'Pod', name: 'web-bad', namespace: 'studio-prod', status: 'warning', detail: 'CrashLoopBackOff', lane: 'runtime' },
+      ],
+      edges: [
+        { id: 'e1', source: 'studio-prod/Ingress/studio', target: 'studio-prod/Service/web', relationship: 'routes' },
+        { id: 'e2', source: 'studio-prod/Service/web', target: 'studio-prod/Deployment/web', relationship: 'routes' },
+        { id: 'e3', source: 'studio-prod/Deployment/web', target: 'studio-prod/Pod/web-good', relationship: 'owns' },
+        { id: 'e4', source: 'studio-prod/Deployment/web', target: 'studio-prod/Pod/web-bad', relationship: 'owns' },
+      ],
+    },
+  } }))
+
+  await page.goto('/topology')
+  await expect(page.getByRole('heading', { name: 'Topology' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Pod web-bad/ })).toBeVisible()
+  await page.getByRole('button', { name: /Pod web-bad/ }).click()
+  await expect(page.getByLabel('web-bad resource details')).toContainText('CrashLoopBackOff')
+  await page.getByRole('button', { name: 'List' }).click()
+  await expect(page.getByRole('table')).toContainText('studio.example.test')
+  await page.getByRole('button', { name: 'Pods' }).click()
+  await expect(page.getByRole('table').getByRole('row')).toHaveCount(3)
 })
 
 test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) => {

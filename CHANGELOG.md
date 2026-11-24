@@ -2,6 +2,26 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.3.0 - 2026-11-24
+
+### Added
+
+- Dedicated live Kubernetes topology workspace with resource-type filters, text search, flow and namespace grouping, zoom controls, relationship focus, a plain-language resource inspector, and a keyboard-accessible list view.
+- Topology derivation for Ingress-to-Service routing, Service selector matches, workload ownership through ReplicaSets, pod configuration mounts, and persistent-volume claims.
+- Demo topology data with realistic ingress, services, deployments, StatefulSets, pods, configuration, durable storage, and an intentionally degraded worker path.
+- Disposable acceptance lab that runs the current DEPLj source beside pinned k3s and Nginx UI versions, generates local credentials and kubeconfigs, and seeds a representative Kubernetes application.
+
+### Changed
+
+- The Kubernetes API snapshot now includes Ingresses, ReplicaSets, ConfigMaps, and PersistentVolumeClaims so the operator view can explain full request and data paths.
+- Topology is a first-class infrastructure destination while the Kubernetes overview retains a compact resource-flow preview.
+
+### Known limitations
+
+- Large clusters are capped at 180 rendered resources and 320 relationships per snapshot; the UI discloses truncation and namespace filtering can reduce scope.
+- The disposable lab still requires the operator to complete DEPLj and Nginx UI first-run setup and paste the generated kubeconfig before contract acceptance can run.
+- Git-triggered Kubernetes releases, registry pull-secret automation, per-pod log association, and Nginx traffic promotion for Kubernetes workloads remain future release gates.
+
 ## 0.2.0 - 2026-11-24
 
 ### Added

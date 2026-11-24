@@ -1180,7 +1180,7 @@ async fn cluster_overview(
 
     let mut args = vec![
         "get".to_owned(),
-        "nodes,pods,deployments,statefulsets,daemonsets,services,jobs".to_owned(),
+        "nodes,pods,deployments,statefulsets,daemonsets,replicasets,services,ingresses,jobs,configmaps,persistentvolumeclaims".to_owned(),
     ];
     if namespace == "all" {
         args.push("--all-namespaces".to_owned());
@@ -1351,6 +1351,7 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
         })
         .collect::<Vec<_>>();
     let (cpu_percent, memory_percent, metrics_available) = parse_node_metrics(metrics);
+    let topology = build_cluster_topology(&items, namespace);
     json!({
         "namespace":namespace,
         "summary":{
@@ -1363,8 +1364,370 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
         "workloads":workloads,
         "issues":issues,
         "namespaces":namespace_items,
+        "topology":topology,
         "observed_at":Utc::now().to_rfc3339()
     })
+}
+
+fn build_cluster_topology(items: &[Value], namespace: &str) -> Value {
+    let visible = items
+        .iter()
+        .filter(|item| {
+            let item_namespace = item.pointer("/metadata/namespace").and_then(Value::as_str);
+            namespace == "all" || item_namespace.is_none() || item_namespace == Some(namespace)
+        })
+        .collect::<Vec<_>>();
+    let replica_set_owners = visible
+        .iter()
+        .filter(|item| item.get("kind").and_then(Value::as_str) == Some("ReplicaSet"))
+        .filter_map(|item| {
+            let namespace = item.pointer("/metadata/namespace")?.as_str()?;
+            let name = item.pointer("/metadata/name")?.as_str()?;
+            let owner = item
+                .pointer("/metadata/ownerReferences")?
+                .as_array()?
+                .iter()
+                .find(|owner| owner.get("kind").and_then(Value::as_str) == Some("Deployment"))?;
+            Some((
+                (namespace.to_owned(), name.to_owned()),
+                owner.get("name")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect::<HashMap<_, _>>();
+    let workload_labels = visible
+        .iter()
+        .filter_map(|item| {
+            let kind = item.get("kind").and_then(Value::as_str)?;
+            if !matches!(kind, "Deployment" | "StatefulSet" | "DaemonSet" | "Job") {
+                return None;
+            }
+            let namespace = item.pointer("/metadata/namespace")?.as_str()?;
+            let name = item.pointer("/metadata/name")?.as_str()?;
+            Some((
+                (namespace.to_owned(), name.to_owned(), kind.to_owned()),
+                labels_at(item, "/spec/template/metadata/labels"),
+            ))
+        })
+        .collect::<Vec<_>>();
+
+    let mut nodes = Vec::new();
+    let mut node_ids = std::collections::HashSet::new();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for item in &visible {
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        if kind == "ReplicaSet"
+            || !matches!(
+                kind,
+                "Node"
+                    | "Pod"
+                    | "Deployment"
+                    | "StatefulSet"
+                    | "DaemonSet"
+                    | "Service"
+                    | "Ingress"
+                    | "Job"
+                    | "ConfigMap"
+                    | "PersistentVolumeClaim"
+            )
+        {
+            continue;
+        }
+        let name = item
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let item_namespace = item
+            .pointer("/metadata/namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("cluster");
+        let id = topology_id(item_namespace, kind, name);
+        let (status, detail) = topology_node_state(item, kind);
+        *counts.entry(kind.to_owned()).or_default() += 1;
+        node_ids.insert(id.clone());
+        nodes.push(json!({"id":id,"kind":kind,"name":name,"namespace":item_namespace,"status":status,"detail":detail,"lane":topology_lane(kind)}));
+    }
+
+    let mut edges = Vec::new();
+    let mut edge_ids = std::collections::HashSet::new();
+    let mut add_edge = |source: String, target: String, relationship: &str| {
+        if source == target || !node_ids.contains(&source) || !node_ids.contains(&target) {
+            return;
+        }
+        let key = format!("{source}>{target}>{relationship}");
+        if edge_ids.insert(key.clone()) {
+            edges.push(
+                json!({"id":key,"source":source,"target":target,"relationship":relationship}),
+            );
+        }
+    };
+    for item in &visible {
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        let name = item
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let item_namespace = item
+            .pointer("/metadata/namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("cluster");
+        match kind {
+            "Pod" => {
+                if let Some(owners) = item
+                    .pointer("/metadata/ownerReferences")
+                    .and_then(Value::as_array)
+                {
+                    for owner in owners {
+                        let owner_kind = owner.get("kind").and_then(Value::as_str).unwrap_or("");
+                        let owner_name = owner.get("name").and_then(Value::as_str).unwrap_or("");
+                        let (owner_kind, owner_name) = if owner_kind == "ReplicaSet" {
+                            (
+                                "Deployment",
+                                replica_set_owners
+                                    .get(&(item_namespace.to_owned(), owner_name.to_owned()))
+                                    .map(String::as_str)
+                                    .unwrap_or(owner_name),
+                            )
+                        } else {
+                            (owner_kind, owner_name)
+                        };
+                        add_edge(
+                            topology_id(item_namespace, owner_kind, owner_name),
+                            topology_id(item_namespace, "Pod", name),
+                            "owns",
+                        );
+                    }
+                }
+                for volume in item
+                    .pointer("/spec/volumes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(config_name) =
+                        volume.pointer("/configMap/name").and_then(Value::as_str)
+                    {
+                        add_edge(
+                            topology_id(item_namespace, "ConfigMap", config_name),
+                            topology_id(item_namespace, "Pod", name),
+                            "configures",
+                        );
+                    }
+                    if let Some(claim_name) = volume
+                        .pointer("/persistentVolumeClaim/claimName")
+                        .and_then(Value::as_str)
+                    {
+                        add_edge(
+                            topology_id(item_namespace, "PersistentVolumeClaim", claim_name),
+                            topology_id(item_namespace, "Pod", name),
+                            "mounts",
+                        );
+                    }
+                }
+            }
+            "Service" => {
+                let selector = labels_at(item, "/spec/selector");
+                if !selector.is_empty() {
+                    for ((workload_namespace, workload_name, workload_kind), labels) in
+                        &workload_labels
+                    {
+                        if workload_namespace == item_namespace && labels_match(&selector, labels) {
+                            add_edge(
+                                topology_id(item_namespace, "Service", name),
+                                topology_id(item_namespace, workload_kind, workload_name),
+                                "routes",
+                            );
+                        }
+                    }
+                }
+            }
+            "Ingress" => {
+                for rule in item
+                    .pointer("/spec/rules")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    for path in rule
+                        .pointer("/http/paths")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(service) = path
+                            .pointer("/backend/service/name")
+                            .and_then(Value::as_str)
+                        {
+                            add_edge(
+                                topology_id(item_namespace, "Ingress", name),
+                                topology_id(item_namespace, "Service", service),
+                                "routes",
+                            );
+                        }
+                    }
+                }
+                if let Some(service) = item
+                    .pointer("/spec/defaultBackend/service/name")
+                    .and_then(Value::as_str)
+                {
+                    add_edge(
+                        topology_id(item_namespace, "Ingress", name),
+                        topology_id(item_namespace, "Service", service),
+                        "routes",
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    nodes.truncate(180);
+    let retained_ids = nodes
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .collect::<std::collections::HashSet<_>>();
+    edges.retain(|edge| {
+        retained_ids.contains(edge["source"].as_str().unwrap_or_default())
+            && retained_ids.contains(edge["target"].as_str().unwrap_or_default())
+    });
+    edges.truncate(320);
+    json!({"nodes":nodes,"edges":edges,"counts":counts,"truncated":visible.len() > 180})
+}
+
+fn labels_at(item: &Value, pointer: &str) -> HashMap<String, String> {
+    item.pointer(pointer)
+        .and_then(Value::as_object)
+        .map(|labels| {
+            labels
+                .iter()
+                .filter_map(|(key, value)| {
+                    value.as_str().map(|value| (key.clone(), value.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn labels_match(selector: &HashMap<String, String>, labels: &HashMap<String, String>) -> bool {
+    selector
+        .iter()
+        .all(|(key, value)| labels.get(key) == Some(value))
+}
+
+fn topology_id(namespace: &str, kind: &str, name: &str) -> String {
+    format!("{namespace}/{kind}/{name}")
+}
+
+fn topology_lane(kind: &str) -> &str {
+    match kind {
+        "Ingress" => "entry",
+        "Service" => "network",
+        "Deployment" | "StatefulSet" | "DaemonSet" | "Job" => "workload",
+        "Pod" => "runtime",
+        "ConfigMap" | "PersistentVolumeClaim" => "data",
+        _ => "infrastructure",
+    }
+}
+
+fn topology_node_state(item: &Value, kind: &str) -> (&'static str, String) {
+    match kind {
+        "Node" => (
+            if condition_is_true(item, "Ready") {
+                "healthy"
+            } else {
+                "critical"
+            },
+            if condition_is_true(item, "Ready") {
+                "Ready for workloads"
+            } else {
+                "Node is not ready"
+            }
+            .to_owned(),
+        ),
+        "Pod" => {
+            let phase = item
+                .pointer("/status/phase")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown");
+            let healthy = condition_is_true(item, "Ready") || phase == "Succeeded";
+            (
+                if healthy { "healthy" } else { "warning" },
+                pod_problem_reason(item).unwrap_or_else(|| phase.to_owned()),
+            )
+        }
+        "Deployment" | "StatefulSet" | "DaemonSet" => {
+            let desired = desired_replicas(item, kind);
+            let ready = ready_replicas(item, kind);
+            (
+                if desired > 0 && ready >= desired {
+                    "healthy"
+                } else {
+                    "warning"
+                },
+                format!("{ready}/{desired} ready"),
+            )
+        }
+        "Job" => {
+            let complete = item
+                .pointer("/status/succeeded")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let failed = item
+                .pointer("/status/failed")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            (
+                if failed > 0 { "warning" } else { "healthy" },
+                if complete > 0 {
+                    "Completed".to_owned()
+                } else {
+                    "Running or queued".to_owned()
+                },
+            )
+        }
+        "PersistentVolumeClaim" => {
+            let phase = item
+                .pointer("/status/phase")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown");
+            (
+                if phase == "Bound" {
+                    "healthy"
+                } else {
+                    "warning"
+                },
+                phase.to_owned(),
+            )
+        }
+        "Ingress" => (
+            "healthy",
+            item.pointer("/spec/rules/0/host")
+                .and_then(Value::as_str)
+                .unwrap_or("Cluster ingress")
+                .to_owned(),
+        ),
+        "Service" => (
+            "healthy",
+            item.pointer("/spec/type")
+                .and_then(Value::as_str)
+                .unwrap_or("ClusterIP")
+                .to_owned(),
+        ),
+        "ConfigMap" => (
+            "healthy",
+            format!(
+                "{} keys",
+                item.get("data")
+                    .and_then(Value::as_object)
+                    .map_or(0, serde_json::Map::len)
+            ),
+        ),
+        _ => ("healthy", "Observed".to_owned()),
+    }
 }
 
 fn condition_is_true(item: &Value, condition_type: &str) -> bool {
@@ -1473,6 +1836,7 @@ fn demo_cluster_overview(namespace: &str) -> Value {
             || value.get("namespace").and_then(Value::as_str) == Some(namespace)
             || value.get("name").and_then(Value::as_str) == Some(namespace)
     };
+    let topology = demo_cluster_topology(namespace);
     json!({
         "namespace":namespace,
         "summary":{
@@ -1488,8 +1852,67 @@ fn demo_cluster_overview(namespace: &str) -> Value {
             {"severity":"info","title":"Image update is available","resource":"orbit-api","detail":"A newer immutable image is staged but has not been promoted.","action":"Review the release candidate"}
         ],
         "namespaces":namespaces.iter().filter(filter_namespace).cloned().collect::<Vec<_>>(),
+        "topology":topology,
         "observed_at":Utc::now().to_rfc3339()
     })
+}
+
+fn demo_cluster_topology(namespace: &str) -> Value {
+    let mut nodes = vec![
+        json!({"id":"studio-prod/Ingress/studio","kind":"Ingress","name":"studio.example.test","namespace":"studio-prod","status":"healthy","detail":"TLS · 2 paths","lane":"entry"}),
+        json!({"id":"studio-prod/Service/studio-web","kind":"Service","name":"studio-web","namespace":"studio-prod","status":"healthy","detail":"ClusterIP :80","lane":"network"}),
+        json!({"id":"studio-prod/Service/studio-api","kind":"Service","name":"studio-api","namespace":"studio-prod","status":"healthy","detail":"ClusterIP :8080","lane":"network"}),
+        json!({"id":"studio-prod/Deployment/studio-web","kind":"Deployment","name":"studio-web","namespace":"studio-prod","status":"healthy","detail":"3/3 ready","lane":"workload"}),
+        json!({"id":"studio-prod/Deployment/studio-api","kind":"Deployment","name":"studio-api","namespace":"studio-prod","status":"healthy","detail":"4/4 ready","lane":"workload"}),
+        json!({"id":"studio-prod/Deployment/studio-worker","kind":"Deployment","name":"studio-worker","namespace":"studio-prod","status":"warning","detail":"1/2 ready","lane":"workload"}),
+        json!({"id":"studio-prod/StatefulSet/studio-postgres","kind":"StatefulSet","name":"studio-postgres","namespace":"studio-prod","status":"healthy","detail":"1/1 ready","lane":"workload"}),
+        json!({"id":"studio-prod/Pod/studio-web-74d9","kind":"Pod","name":"studio-web-74d9","namespace":"studio-prod","status":"healthy","detail":"Running · 2m","lane":"runtime"}),
+        json!({"id":"studio-prod/Pod/studio-api-68bc","kind":"Pod","name":"studio-api-68bc","namespace":"studio-prod","status":"healthy","detail":"Running · 18m","lane":"runtime"}),
+        json!({"id":"studio-prod/Pod/studio-worker-5cc8","kind":"Pod","name":"studio-worker-5cc8","namespace":"studio-prod","status":"warning","detail":"CrashLoopBackOff","lane":"runtime"}),
+        json!({"id":"studio-prod/Pod/studio-postgres-0","kind":"Pod","name":"studio-postgres-0","namespace":"studio-prod","status":"healthy","detail":"Running · 3d","lane":"runtime"}),
+        json!({"id":"studio-prod/ConfigMap/studio-runtime","kind":"ConfigMap","name":"studio-runtime","namespace":"studio-prod","status":"healthy","detail":"8 keys","lane":"data"}),
+        json!({"id":"studio-prod/PersistentVolumeClaim/studio-postgres","kind":"PersistentVolumeClaim","name":"studio-postgres","namespace":"studio-prod","status":"healthy","detail":"20Gi · Bound","lane":"data"}),
+        json!({"id":"orbit-prod/Ingress/orbit","kind":"Ingress","name":"orbit.example.test","namespace":"orbit-prod","status":"healthy","detail":"TLS · 1 path","lane":"entry"}),
+        json!({"id":"orbit-prod/Service/orbit-api","kind":"Service","name":"orbit-api","namespace":"orbit-prod","status":"healthy","detail":"ClusterIP :8080","lane":"network"}),
+        json!({"id":"orbit-prod/Deployment/orbit-api","kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","status":"healthy","detail":"3/3 ready","lane":"workload"}),
+        json!({"id":"orbit-prod/Pod/orbit-api-779b","kind":"Pod","name":"orbit-api-779b","namespace":"orbit-prod","status":"healthy","detail":"Running · 5h","lane":"runtime"}),
+        json!({"id":"orbit-prod/StatefulSet/orbit-redis","kind":"StatefulSet","name":"orbit-redis","namespace":"orbit-prod","status":"healthy","detail":"1/1 ready","lane":"workload"}),
+        json!({"id":"orbit-prod/PersistentVolumeClaim/orbit-redis","kind":"PersistentVolumeClaim","name":"orbit-redis","namespace":"orbit-prod","status":"healthy","detail":"5Gi · Bound","lane":"data"}),
+    ];
+    let mut edges = vec![
+        json!({"id":"s1","source":"studio-prod/Ingress/studio","target":"studio-prod/Service/studio-web","relationship":"routes"}),
+        json!({"id":"s2","source":"studio-prod/Ingress/studio","target":"studio-prod/Service/studio-api","relationship":"routes"}),
+        json!({"id":"s3","source":"studio-prod/Service/studio-web","target":"studio-prod/Deployment/studio-web","relationship":"routes"}),
+        json!({"id":"s4","source":"studio-prod/Service/studio-api","target":"studio-prod/Deployment/studio-api","relationship":"routes"}),
+        json!({"id":"s5","source":"studio-prod/Deployment/studio-web","target":"studio-prod/Pod/studio-web-74d9","relationship":"owns"}),
+        json!({"id":"s6","source":"studio-prod/Deployment/studio-api","target":"studio-prod/Pod/studio-api-68bc","relationship":"owns"}),
+        json!({"id":"s7","source":"studio-prod/Deployment/studio-worker","target":"studio-prod/Pod/studio-worker-5cc8","relationship":"owns"}),
+        json!({"id":"s8","source":"studio-prod/StatefulSet/studio-postgres","target":"studio-prod/Pod/studio-postgres-0","relationship":"owns"}),
+        json!({"id":"s9","source":"studio-prod/ConfigMap/studio-runtime","target":"studio-prod/Pod/studio-api-68bc","relationship":"configures"}),
+        json!({"id":"s10","source":"studio-prod/PersistentVolumeClaim/studio-postgres","target":"studio-prod/Pod/studio-postgres-0","relationship":"mounts"}),
+        json!({"id":"o1","source":"orbit-prod/Ingress/orbit","target":"orbit-prod/Service/orbit-api","relationship":"routes"}),
+        json!({"id":"o2","source":"orbit-prod/Service/orbit-api","target":"orbit-prod/Deployment/orbit-api","relationship":"routes"}),
+        json!({"id":"o3","source":"orbit-prod/Deployment/orbit-api","target":"orbit-prod/Pod/orbit-api-779b","relationship":"owns"}),
+        json!({"id":"o4","source":"orbit-prod/PersistentVolumeClaim/orbit-redis","target":"orbit-prod/StatefulSet/orbit-redis","relationship":"mounts"}),
+    ];
+    if namespace != "all" {
+        nodes.retain(|node| node["namespace"] == namespace);
+        let ids = nodes
+            .iter()
+            .filter_map(|node| node["id"].as_str())
+            .collect::<std::collections::HashSet<_>>();
+        edges.retain(|edge| {
+            ids.contains(edge["source"].as_str().unwrap_or_default())
+                && ids.contains(edge["target"].as_str().unwrap_or_default())
+        });
+    }
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for node in &nodes {
+        if let Some(kind) = node["kind"].as_str() {
+            *counts.entry(kind.to_owned()).or_default() += 1;
+        }
+    }
+    json!({"nodes":nodes,"edges":edges,"counts":counts,"truncated":false})
 }
 
 async fn events(
@@ -3348,6 +3771,36 @@ mod tests {
             Some(&json!(25.0))
         );
         assert_eq!(overview["issues"].as_array().map(Vec::len), Some(2));
+        assert_eq!(overview.pointer("/topology/counts/Pod"), Some(&json!(1)));
+    }
+
+    #[test]
+    fn cluster_topology_connects_ingress_service_workload_and_pod() {
+        let resources = json!({"items":[
+            {"kind":"Ingress","metadata":{"name":"web","namespace":"prod"},"spec":{"rules":[{"http":{"paths":[{"backend":{"service":{"name":"web"}}}]}}]}},
+            {"kind":"Service","metadata":{"name":"web","namespace":"prod"},"spec":{"selector":{"app":"web"}}},
+            {"kind":"Deployment","metadata":{"name":"web","namespace":"prod"},"spec":{"replicas":1,"template":{"metadata":{"labels":{"app":"web"}}}},"status":{"readyReplicas":1}},
+            {"kind":"ReplicaSet","metadata":{"name":"web-abc","namespace":"prod","ownerReferences":[{"kind":"Deployment","name":"web"}]}},
+            {"kind":"Pod","metadata":{"name":"web-abc-1","namespace":"prod","ownerReferences":[{"kind":"ReplicaSet","name":"web-abc"}]},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}
+        ]});
+        let overview = build_cluster_overview(&resources, None, "all");
+        let edges = overview
+            .pointer("/topology/edges")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert!(edges.iter().any(
+            |edge| edge["source"] == "prod/Ingress/web" && edge["target"] == "prod/Service/web"
+        ));
+        assert!(
+            edges.iter().any(|edge| edge["source"] == "prod/Service/web"
+                && edge["target"] == "prod/Deployment/web")
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|edge| edge["source"] == "prod/Deployment/web"
+                    && edge["target"] == "prod/Pod/web-abc-1")
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Workflow } from 'lucide-react'
 import { api, queries } from '../lib/api'
@@ -133,7 +134,7 @@ function ResourceStrip({ summary }) {
 
 function TopologyPanel({ data, cluster }) {
   return <Card className="p-0 overflow-hidden">
-    <div className="flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Workflow className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Resource flow</h2></div><p className="mt-1 text-xs text-muted">A plain-language map of how traffic reaches running application units.</p></div><span className="font-mono text-[0.6875rem] text-muted">{cluster?.name}</span></div>
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Workflow className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Resource flow</h2></div><p className="mt-1 text-xs text-muted">A plain-language map of how traffic reaches running application units.</p></div><div className="flex items-center gap-3"><span className="font-mono text-[0.6875rem] text-muted">{cluster?.name}</span><Link to="/topology" className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted">Open topology</Link></div></div>
     <div className="scroll-cue overflow-x-auto p-5">
       <div className="grid min-w-[42rem] grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] items-center gap-3">
         <FlowStage icon={Network} label="Incoming traffic" detail="Routes and gateways" />

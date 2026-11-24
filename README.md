@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and emerging Kubernetes environments. It turns a GitHub repository into immutable releases, keeps development and production policies distinct, stages production candidates before promotion, and models external infrastructure as authorities whose state must be verified.
 
-Version 0.2.0 adds guarded Kubernetes application apply on top of the v0.1.0 route and release-operations foundation. Operators can validate a constrained application manifest, inspect the generated resources, queue a durable server-side apply, and follow rollout state from the GUI. Docker/Compose remains the default project release engine while Kubernetes applications use their own explicitly reviewed lifecycle.
+Version 0.3.0 adds a live Kubernetes topology explorer and a disposable acceptance lab on top of the guarded application apply foundation. Operators can search and filter resources, follow ingress, service, workload, pod, configuration, and storage relationships, inspect degraded paths, and switch to an accessible list without needing to understand every Kubernetes object first. Docker/Compose remains the default project release engine while Kubernetes applications use their own explicitly reviewed lifecycle.
 
 ## What is implemented
 
@@ -23,9 +23,11 @@ Version 0.2.0 adds guarded Kubernetes application apply on top of the v0.1.0 rou
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
 - Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
+- A dedicated topology workspace derived from Kubernetes ownership, service selectors, ingress backends, configuration references, and persistent-volume mounts, with flow/namespace grouping, zoom, filters, health focus, keyboard navigation, and a list alternative.
 - Strict `deplj.yaml` parsing and Kubernetes plan generation for multi-component applications, with independently scalable stateless workloads, singleton stateful/database workloads, stable PVC identity, and one-shot migration jobs.
 - An observability workspace with live request metadata, a streaming syntax-highlighted terminal for combined or per-deployment output, route topology, host/process CPU, memory and disk I/O, Docker container samples, and SQLite pressure signals.
 - One multi-stage production image, a Portainer stack, health endpoints, CI, and backup/restore documentation.
+- A disposable Docker Compose acceptance lab with isolated DEPLj, k3s, Nginx UI, generated credentials, host and in-network kubeconfigs, and seeded healthy/degraded workloads.
 
 ## Security boundary
 

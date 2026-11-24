@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/clusters', '/deployments', '/settings']
+const routes = ['/clusters', '/topology', '/deployments', '/settings']
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.2.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.3.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
     ready: true,
@@ -33,6 +33,20 @@ test.beforeEach(async ({ page }) => {
     namespaces: [{ name: 'launchpad-prod', workloads: 3, services: 2, pods: 6 }],
     workloads: [{ kind: 'Deployment', name: 'launchpad-web', namespace: 'launchpad-prod', ready: 2, desired: 2, status: 'healthy' }],
     issues: [],
+    topology: {
+      counts: { Ingress: 1, Service: 1, Deployment: 1, Pod: 1 },
+      nodes: [
+        { id: 'launchpad-prod/Ingress/app', kind: 'Ingress', name: 'app.example.test', namespace: 'launchpad-prod', status: 'healthy', detail: 'TLS · 1 path', lane: 'entry' },
+        { id: 'launchpad-prod/Service/web', kind: 'Service', name: 'web', namespace: 'launchpad-prod', status: 'healthy', detail: 'ClusterIP :80', lane: 'network' },
+        { id: 'launchpad-prod/Deployment/web', kind: 'Deployment', name: 'web', namespace: 'launchpad-prod', status: 'healthy', detail: '2/2 ready', lane: 'workload' },
+        { id: 'launchpad-prod/Pod/web-abc', kind: 'Pod', name: 'web-abc', namespace: 'launchpad-prod', status: 'healthy', detail: 'Running', lane: 'runtime' },
+      ],
+      edges: [
+        { id: 'e1', source: 'launchpad-prod/Ingress/app', target: 'launchpad-prod/Service/web', relationship: 'routes' },
+        { id: 'e2', source: 'launchpad-prod/Service/web', target: 'launchpad-prod/Deployment/web', relationship: 'routes' },
+        { id: 'e3', source: 'launchpad-prod/Deployment/web', target: 'launchpad-prod/Pod/web-abc', relationship: 'owns' },
+      ],
+    },
   } }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'launchpad', namespace: 'launchpad-prod', manifest_hash: 'abc123def456', components: [{ name: 'web' }, { name: 'api' }], migrations: ['launchpad-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
 })

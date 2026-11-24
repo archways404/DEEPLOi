@@ -10,6 +10,7 @@ const pages = {
   operations: () => import('../pages/operations'),
   projects: () => import('../pages/projects'),
   states: () => import('../pages/states'),
+  topology: () => import('../pages/topology'),
 }
 
 const page = (load, name, props) => async () => {
@@ -49,6 +50,7 @@ export const router = createBrowserRouter([
           },
           { path: '/deployments', lazy: page(pages.operations, 'DeploymentsPage') },
           { path: '/clusters', lazy: page(pages.clusters, 'ClustersPage') },
+          { path: '/topology', lazy: page(pages.topology, 'TopologyPage') },
           { path: '/observability', lazy: page(pages.observability, 'ObservabilityPage') },
           { path: '/integrations', lazy: page(pages.operations, 'IntegrationsPage') },
           { path: '/routes', lazy: page(pages.operations, 'RoutesPage') },
