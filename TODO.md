@@ -85,7 +85,7 @@ evidence are present in the same revision.
 - [ ] Implement reviewed upgrade, rollback, backup, restore, repair, and
   uninstall flows. Never delete application data or an external cluster merely
   because DEPLj is removed.
-- [ ] Keep the existing Docker/Portainer distribution as a **DEPLj Connect**
+- [x] Keep the existing Docker/Portainer distribution as a **DEPLj Connect**
   mode. It may manage Docker and connect existing clusters, but it must not
   silently elevate itself or pretend that a Portainer stack installed a safe
   host-level k3s service.
@@ -100,7 +100,7 @@ evidence are present in the same revision.
   dedicated non-system namespace. Multiple applications may share a cluster,
   while applications requiring a harder failure/security boundary may select
   separate clusters.
-- [ ] Keep **managed k3s** and **external Kubernetes** as lifecycle/ownership
+- [x] Keep **managed k3s** and **external Kubernetes** as lifecycle/ownership
   classes, with discovered distribution metadata (for example k3s, RKE2, k0s,
   kubeadm, MicroK8s, Talos, EKS, AKS, GKE, or generic) rather than separate
   workload engines.
