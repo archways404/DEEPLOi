@@ -235,6 +235,7 @@ export function IntegrationsPage() {
   });
   const client = useQueryClient();
   const [editing, setEditing] = useState(null);
+  const [removing, setRemoving] = useState(null);
   const [form, setForm] = useState({
     kind: "github",
     name: "GitHub",
@@ -251,6 +252,13 @@ export function IntegrationsPage() {
   const test = useMutation({
     mutationFn: (id) => api(`/integrations/${id}/test`, { method: "POST" }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["integrations"] }),
+  });
+  const remove = useMutation({
+    mutationFn: (id) => api(`/integrations/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      setRemoving(null);
+      client.invalidateQueries({ queryKey: ["integrations"] });
+    },
   });
   if (query.isLoading) return <LoadingState />;
   return (
@@ -309,6 +317,11 @@ export function IntegrationsPage() {
                     Test
                   </Button>
                 )}
+                {item && (
+                  <Button variant="danger" size="sm" onClick={() => setRemoving(item)}>
+                    <Trash2 className="size-4" aria-hidden="true" />Remove
+                  </Button>
+                )}
               </div>
             </Card>
           );
@@ -365,6 +378,24 @@ export function IntegrationsPage() {
           />
           {save.error && <ErrorState error={save.error} />}
         </div>
+      </Dialog>
+      <Dialog
+        open={Boolean(removing)}
+        onClose={() => setRemoving(null)}
+        title="Remove integration"
+        description={`Remove ${removing?.name || "this connection"} and its encrypted credential from DEPLj.`}
+        destructive
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setRemoving(null)}>Keep connection</Button>
+            <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate(removing.id)}>
+              <Trash2 className="size-4" aria-hidden="true" />Remove integration
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm leading-6 text-muted">Connections still referenced by a project or managed external resource must be detached before they can be removed.</p>
+        {remove.error && <div className="mt-4"><ErrorState error={remove.error} /></div>}
       </Dialog>
     </div>
   );

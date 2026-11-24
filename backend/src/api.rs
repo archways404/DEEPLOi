@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
             "/integrations",
             get(list_integrations).post(upsert_integration),
         )
+        .route("/integrations/{id}", delete(delete_integration))
         .route("/integrations/{id}/test", post(test_integration))
         .route("/routes", get(list_routes).post(upsert_route))
         .route("/routes/{id}", delete(delete_route))
@@ -3734,6 +3735,60 @@ async fn upsert_integration(
     )
     .await?;
     Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+async fn delete_integration(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let mut tx = state.db.begin().await?;
+    let references: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM repositories WHERE integration_id=?) + (SELECT COUNT(*) FROM external_resources WHERE integration_id=?)",
+    )
+    .bind(&id)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if references > 0 {
+        return Err(ApiError::conflict(
+            "Integration is still referenced by a project or managed resource",
+        ));
+    }
+    let secret_ids = sqlx::query_scalar::<_, String>(
+        "SELECT secret_id FROM integration_secrets WHERE integration_id=?",
+    )
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let changed = sqlx::query("DELETE FROM integrations WHERE id=?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::not_found("Integration not found"));
+    }
+    for secret_id in secret_ids {
+        sqlx::query("DELETE FROM secrets WHERE id=?")
+            .bind(secret_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "integration.delete",
+        "integration",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn validate_integration_url(kind: &str, value: Option<&str>) -> ApiResult<String> {

@@ -41,6 +41,7 @@ Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separat
 - A pinned Nginx UI `v3.0.3` contract path covering scoped token authentication, preview, create/update, live routing, validation/reload, ownership conflicts, drift repair, managed deletion, and cleanup.
 - A VoidAuth `v1.19.2` fail-closed acceptance path covering structured manual actions, bounded group policy, persistent blocking state, disabled unsafe mutations, release-readiness refusal, responsive operator guidance, recovery deletion, and cleanup.
 - A production trust-boundary gate that automatically checks the configured HTTPS origin and requires audited operator confirmation of proxy access, managed-port firewalling, Docker authority, and Docker credential storage.
+- A real private-GitHub release gate that keeps PAT authentication transient, checks out an exact commit, deploys it to the separate mTLS Docker destination, scans every observable surface for credential disclosure, and removes the encrypted integration secret after cleanup.
 
 ## Security boundary
 

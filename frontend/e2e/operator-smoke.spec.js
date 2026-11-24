@@ -243,6 +243,25 @@ test('host trust controls remain release-gated until the owner confirms them', a
   })
 })
 
+test('unused encrypted integrations can be removed through the GUI', async ({ page }) => {
+  await mockDashboard(page)
+  let removed = false
+  await page.route('**/api/integrations**', (route) => {
+    if (route.request().method() === 'DELETE') {
+      removed = true
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: { items: removed ? [] : [{ id: 'github-private', kind: 'github', name: 'Private GitHub', base_url: 'https://api.github.com', status: 'connected' }] } })
+  })
+  await page.goto('/integrations')
+  await page.getByRole('button', { name: 'Remove' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Remove integration' })
+  await expect(dialog).toContainText('encrypted credential')
+  await dialog.getByRole('button', { name: 'Remove integration' }).click()
+  await expect.poll(() => removed).toBe(true)
+  await expect(page.getByText('not configured', { exact: false }).first()).toBeVisible()
+})
+
 test('a digest-pinned OCI image can be imported without a Git repository', async ({ page }) => {
   await mockDashboard(page)
   const digest = 'a'.repeat(64)

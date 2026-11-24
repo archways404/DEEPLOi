@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use regex::Regex;
 use serde_json::json;
@@ -123,14 +124,9 @@ pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) 
     {
         let token = state.vault.decrypt(row.get("nonce"), row.get("ciphertext"))?;
         let token = String::from_utf8(token.to_vec()).context("GitHub credential is not UTF-8")?;
-        redactions.push(token.clone());
-        env.insert("GIT_CONFIG_COUNT".into(), "1".into());
-        env.insert(
-            "GIT_CONFIG_KEY_0".into(),
-            "http.https://github.com/.extraHeader".into(),
-        );
-        env.insert("GIT_CONFIG_VALUE_0".into(), format!("Authorization: Bearer {token}"));
-        env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+        let (auth_env, auth_redactions) = github_git_auth(&token);
+        env.extend(auth_env);
+        redactions.extend(auth_redactions);
     }
     if ctx.source_dir.join(".git").exists() {
         run_checked(
@@ -194,6 +190,23 @@ pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) 
         bail!("checked-out commit does not match the immutable release SHA");
     }
     Ok(())
+}
+
+fn github_git_auth(token: &str) -> (BTreeMap<String, String>, Vec<String>) {
+    let encoded = STANDARD.encode(format!("x-access-token:{token}"));
+    let header = format!("Authorization: Basic {encoded}");
+    (
+        BTreeMap::from([
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            (
+                "GIT_CONFIG_KEY_0".into(),
+                "http.https://github.com/.extraHeader".into(),
+            ),
+            ("GIT_CONFIG_VALUE_0".into(), header.clone()),
+            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ]),
+        vec![token.to_owned(), encoded, header],
+    )
 }
 
 pub async fn validate_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Result<()> {
@@ -1549,4 +1562,22 @@ mod tests {
         let mutable = json!({"services":{"db":{"image":"postgres:18"}}});
         assert!(validate_compose_images(&mutable, &[]).is_err());
     }
+}
+#[test]
+fn github_credentials_are_transient_and_fully_redacted() {
+    let token = "github_pat_acceptance_secret";
+    let (env, redactions) = github_git_auth(token);
+    assert_eq!(env["GIT_CONFIG_COUNT"], "1");
+    assert_eq!(
+        env["GIT_CONFIG_KEY_0"],
+        "http.https://github.com/.extraHeader"
+    );
+    assert!(env["GIT_CONFIG_VALUE_0"].starts_with("Authorization: Basic "));
+    assert!(!env["GIT_CONFIG_VALUE_0"].contains(token));
+    assert!(redactions.iter().any(|value| value == token));
+    assert!(
+        redactions
+            .iter()
+            .any(|value| value == &env["GIT_CONFIG_VALUE_0"])
+    );
 }
