@@ -8,7 +8,7 @@ This checklist is the release gate. A tag is a production release only when ever
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `cargo test --workspace`
 - [x] `npm ci`, `npm run lint`, `npm test`, `npm run test:e2e`, and `npm run build`
-- [ ] Production image builds from a clean checkout.
+- [x] Production image builds from a clean checkout. Detached commit `0699909` produced `deplj:0.9.0-clean-0699909` with local manifest-list digest `sha256:ad0ca0c2021ed8a955271612e64073d0ad44163235c56b8787bae09b49b4f1d8`.
 - [x] Dependency audit and repository security scan have no unresolved release-blocking finding. The release evidence records the two unmaintained/no-fix RustSec warnings separately.
 - [x] All four shipped Compose definitions pass `docker compose config` with release values supplied.
 
