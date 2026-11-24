@@ -38,6 +38,25 @@ if ($LASTEXITCODE -ne 0) { throw 'The lab containers did not start.' }
 
 $deadline = (Get-Date).AddMinutes(5)
 do {
+    Start-Sleep -Seconds 3
+    docker @($composeArgs + @('exec', '-T', 'remote-docker', 'docker', 'info')) 2>$null | Out-Null
+    $remoteDockerReady = $LASTEXITCODE -eq 0
+} until ($remoteDockerReady -or (Get-Date) -gt $deadline)
+if (-not $remoteDockerReady) { throw 'The separate Docker daemon did not become ready within five minutes. Run docker compose logs remote-docker.' }
+
+docker @($composeArgs + @('exec', '-T', 'deplj', 'docker', 'context', 'inspect', 'deplj-lab-remote')) 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    docker @($composeArgs + @(
+        'exec', '-T', 'deplj', 'docker', 'context', 'create', 'deplj-lab-remote',
+        '--docker', 'host=tcp://docker:2376,ca=/certs/remote-client/ca.pem,cert=/certs/remote-client/cert.pem,key=/certs/remote-client/key.pem'
+    ))
+    if ($LASTEXITCODE -ne 0) { throw 'The separate Docker context could not be created inside DEPLj.' }
+}
+docker @($composeArgs + @('exec', '-T', 'deplj', 'docker', '--context', 'deplj-lab-remote', 'version', '--format', '{{.Server.Version}}')) | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'DEPLj could not negotiate TLS with the separate Docker daemon.' }
+
+$deadline = (Get-Date).AddMinutes(5)
+do {
     Start-Sleep -Seconds 4
     docker @($composeArgs + @('exec', '-T', 'k3s', 'kubectl', 'get', '--raw=/readyz')) 2>$null | Out-Null
     $ready = $LASTEXITCODE -eq 0
@@ -58,6 +77,9 @@ Write-Host ''
 Write-Host 'Disposable DEPLj acceptance lab is ready.' -ForegroundColor Green
 Write-Host 'DEPLj:    http://localhost:8084'
 Write-Host 'Nginx UI: http://localhost:8085'
+Write-Host 'Remote Docker: private mTLS context deplj-lab-remote (no host port)'
+Write-Host 'Docker context volume: secret-bearing and disposable; it contains a copied mTLS client key'
 Write-Host "Setup token: $($settings.DEPLJ_SETUP_TOKEN)"
 Write-Host "Kubeconfig to paste into DEPLj: $artifactDir\kubeconfig-for-deplj.yaml"
+Write-Host 'Remote Docker acceptance: .\deploy\lab\Invoke-RemoteDockerAcceptance.ps1'
 Write-Host 'Nginx UI install secret: docker compose -f deploy/lab/compose.yaml exec nginx-ui cat /etc/nginx-ui/.install_secret'

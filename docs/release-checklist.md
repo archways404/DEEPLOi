@@ -1,28 +1,30 @@
-# 0.8.0 release checklist
+# 0.9.0 release checklist
 
 This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
 
 ## Automated gates
 
-- [ ] `cargo fmt --all -- --check`
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `cargo test --workspace`
-- [ ] `npm ci`, `npm run lint`, `npm test`, `npm run test:e2e`, and `npm run build`
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `npm ci`, `npm run lint`, `npm test`, `npm run test:e2e`, and `npm run build`
 - [ ] Production image builds from a clean checkout.
-- [ ] Dependency audit and repository security scan have no unresolved release-blocking finding.
-- [ ] Both Compose definitions pass `docker compose config` with release values supplied.
+- [x] Dependency audit and repository security scan have no unresolved release-blocking finding. The release evidence records the two unmaintained/no-fix RustSec warnings separately.
+- [x] All four shipped Compose definitions pass `docker compose config` with release values supplied.
 
 ## Disposable Linux Docker acceptance
 
-- [ ] `deploy/lab/Start-DepljLab.ps1` creates only the `deplj-acceptance` Compose project, reports generated setup material, seeds `lab-studio`, and writes working in-network and host kubeconfigs.
-- [ ] `deploy/lab/Stop-DepljLab.ps1` removes only lab containers, network, and named volumes; existing DEPLj, k3s, and Nginx UI environments remain unchanged.
+- [x] `deploy/lab/Start-DepljLab.ps1` creates only the `deplj-acceptance` Compose project, reports generated setup material, seeds `lab-studio`, and writes working in-network and host kubeconfigs.
+- [x] `deploy/lab/Stop-DepljLab.ps1` removes only lab containers, network, and named volumes; existing DEPLj, k3s, and Nginx UI environments remain unchanged.
 - [ ] Topology shows Ingress → Service → Deployment → Pod relationships plus ConfigMap and PVC dependencies for the seeded fixture.
 - [ ] Search, kind filtering, namespace filtering, relationship focus, grouping, zoom, and list view remain keyboard operable at 320 px through wide desktop layouts.
 - [ ] Applications combines Docker/Compose and Kubernetes inventory, retains route ownership, opens every deployment path, and remains keyboard operable at 320 px through wide desktop layouts.
 - [ ] Issues ranks release, runtime, route, cluster, and job failures consistently and every recovery link opens a real operator workspace.
-- [ ] The command center opens from the pointer and `Ctrl`/`Cmd`+`K`, filters commands, supports arrow and Enter keys, and starts the deployment chooser without a dead-end action.
+- [x] The command center opens from the pointer and `Ctrl`/`Cmd`+`K`, filters commands, supports arrow and Enter keys, and starts the deployment chooser without a dead-end action.
 - [x] A disposable non-default loopback Docker context passes connection probing, environment placement, digest-pinned pull, hardened staging, readiness, automatic promotion, immutable destination reporting, and live log retrieval.
 - [x] Local and non-default Docker contexts return bounded capacity snapshots; unavailable engines degrade independently; demo samples, CPU sparklines, pressure meters, and mobile reflow remain accessible.
+- [x] A private, mutually authenticated Linux Docker daemon accepts a digest-pinned registry image through the complete release lifecycle without publishing its API or registry to the host.
+- [x] Restarting only the DEPLj control plane preserves its remote-context metadata and transport path, then recovers the active release, logs, remote capacity, worker readiness, and database readiness without duplicating the workload.
 - [ ] A disposable non-default Docker context passes connection probing, environment placement, build, stage, readiness, promotion, log streaming, rollback, retention, and cleanup without changing the CLI default context.
 
 - [ ] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
@@ -49,8 +51,9 @@ This checklist is the release gate. A tag is a production release only when ever
 - [ ] TLS, firewall, managed port range, and Docker socket access match the documented trust boundary.
 - [x] Containerized-control-plane acceptance separates the Docker bind address from the advertised probe address without widening the managed port range.
 - [ ] Backup includes a consistent SQLite copy, the exact master key, and stack configuration; a clean restore can decrypt a test secret.
-- [ ] `/health/live`, `/health/ready`, Settings diagnostics, job recovery, and log redaction are verified after restart.
+- [x] The persistent Docker configuration volume is classified as secret-bearing, including copied mTLS client keys and possible registry authentication; backup guidance requires encryption, restricted access, and exclusion from support bundles.
+- [ ] `/health/live`, Settings diagnostics, leased-job recovery, and log redaction are verified after restart. `/health/ready`, active remote release recovery, log access, and remote capacity recovery are verified by the disposable lab.
 - [ ] Image is pulled by immutable version tag or digest; `latest` is not used.
-- [ ] `CHANGELOG.md`, version fields, Compose image tags, and release notes agree.
+- [x] `CHANGELOG.md`, version fields, Compose image tags, and release notes agree.
 
 Record the Linux distribution, Docker Engine and Compose versions, Nginx UI version, VoidAuth version, commit SHA, image digest, test date, and operator with the release evidence.

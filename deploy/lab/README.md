@@ -1,6 +1,6 @@
 # Disposable acceptance lab
 
-This lab creates a separate DEPLj instance, a single-node k3s cluster, Nginx UI, and a seeded application with ingress, services, deployments, a StatefulSet, a ConfigMap, persistent storage, healthy pods, and one deliberately crashing worker. It does not connect to or modify an existing cluster or Nginx UI installation.
+This lab creates a separate DEPLj instance, a mutually authenticated Docker-in-Docker daemon, a private OCI registry, a single-node k3s cluster, Nginx UI, and a seeded application with ingress, services, deployments, a StatefulSet, a ConfigMap, persistent storage, healthy pods, and one deliberately crashing worker. It does not connect to or modify an existing cluster or Nginx UI installation.
 
 ## Start
 
@@ -10,7 +10,7 @@ From the repository root in PowerShell:
 .\deploy\lab\Start-DepljLab.ps1
 ```
 
-The script generates disposable DEPLj secrets in `.lab.env`, builds the current source, waits for k3s, applies the fixture, and writes two kubeconfigs under `deploy/lab/artifacts/`.
+The script generates disposable DEPLj secrets in `.lab.env`, builds the current source, waits for the separate Docker daemon and k3s, creates a persistent mTLS Docker context inside the lab control plane, applies the Kubernetes fixture, and writes two kubeconfigs under `deploy/lab/artifacts/`.
 
 1. Open `http://localhost:8084` and claim DEPLj with the printed setup token.
 2. Open Kubernetes, choose **Connect cluster**, and paste `artifacts/kubeconfig-for-deplj.yaml`.
@@ -23,10 +23,22 @@ The script generates disposable DEPLj secrets in `.lab.env`, builds the current 
 
 The host kubeconfig uses `https://127.0.0.1:6445` and is available as `artifacts/kubeconfig-for-host.yaml` for direct `kubectl` checks.
 
+## Separate Docker daemon acceptance
+
+After the lab is ready, run:
+
+```powershell
+.\deploy\lab\Invoke-RemoteDockerAcceptance.ps1
+```
+
+The verifier builds the non-root fixture on the separate Linux daemon, pushes it to the private lab registry, imports the immutable digest into DEPLj, places the environment on the `deplj-lab-remote` context, waits for readiness and automatic promotion, verifies logs and capacity, restarts the DEPLj control plane, then verifies that the context, active deployment, live logs, and remote metrics survive the restart. Neither the daemon nor registry publishes a host port. Docker copies the disposable mTLS client key into the lab's `deplj_docker_config` volume; treat that volume as secret-bearing while the lab exists. The stop script removes it with the other named lab volumes.
+
+The separate daemon and k3s use privileged containers because they run nested kernel-facing infrastructure. Use this lab only as disposable local acceptance infrastructure; never copy those privileges to the DEPLj application container.
+
 ## Remove
 
 ```powershell
 .\deploy\lab\Stop-DepljLab.ps1
 ```
 
-The stop script targets only the `deplj-acceptance` Compose project and removes its containers, network, and named volumes. Generated `.lab.env` and kubeconfig artifacts remain local so you can audit or reuse them; delete those two ignored paths when you no longer need them.
+The stop script targets only the `deplj-acceptance` Compose project and removes its control plane, nested daemon, registry, cluster, proxy, network, and named volumes. Generated `.lab.env` and kubeconfig artifacts remain local so you can audit or reuse them; delete those two ignored paths when you no longer need them.

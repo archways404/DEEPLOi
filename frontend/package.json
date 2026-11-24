@@ -1,7 +1,7 @@
 {
   "name": "deplj-frontend",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "test:acceptance:remote": "node e2e/live-remote-destination.mjs"
+    "test:acceptance:remote": "node e2e/live-remote-destination.mjs",
+    "test:acceptance:recovery": "node e2e/live-recovery.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",

@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and Kubernetes environments. It turns Git repositories, Compose applications, reviewed Kubernetes manifests, and immutable OCI images into observable releases while keeping development and production policies distinct and external infrastructure explicitly verified.
 
-Version 0.8.0 adds live multi-engine capacity visibility to the standalone Docker placement model. Operators can compare local and remote context workload CPU, memory, network, block I/O, process count, container pressure, and Docker storage without leaving the destination workspace; every release still snapshots its selected engine through build, readiness, promotion, logs, rollback, retention, and cleanup.
+Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separate Linux Docker daemon gate. The lab provisions a private mTLS context and private registry, completes a digest-pinned release on that daemon, restarts only the DEPLj control plane, then proves the destination, active workload, logs, capacity, database, and worker all recover without duplicating the service.
 
 ## What is implemented
 
@@ -33,7 +33,7 @@ Version 0.8.0 adds live multi-engine capacity visibility to the standalone Docke
 - Strict `deplj.yaml` parsing and Kubernetes plan generation for multi-component applications, with independently scalable stateless workloads, singleton stateful/database workloads, stable PVC identity, and one-shot migration jobs.
 - An observability workspace with live request metadata, a streaming syntax-highlighted terminal for combined or per-deployment output, route topology, host/process CPU, memory and disk I/O, Docker container samples, and SQLite pressure signals.
 - One multi-stage production image, a Portainer stack, health endpoints, CI, and backup/restore documentation.
-- A disposable Docker Compose acceptance lab with isolated DEPLj, k3s, Nginx UI, generated credentials, host and in-network kubeconfigs, and seeded healthy/degraded workloads.
+- A disposable Docker Compose acceptance lab with isolated DEPLj, a private mTLS Linux Docker daemon, private OCI registry, k3s, Nginx UI, generated credentials, host and in-network kubeconfigs, and seeded healthy/degraded workloads.
 
 ## Security boundary
 
@@ -110,7 +110,7 @@ docker context create deplj-edge --docker host=ssh://deplj@edge.example
 docker --context deplj-edge version
 ```
 
-For a containerized control plane, mount only the deliberately provisioned Docker context and the SSH or mutual-TLS material it needs; do not expose an unauthenticated TCP daemon. The destination form records the context name, an IPv4 address reachable by DEPLj and the ingress layer, and the workload bind address. Environment placement is snapshotted into every release, so later edits cannot silently move an in-flight deployment, rollback, or cleanup operation to another engine.
+For a containerized control plane, mount only the deliberately provisioned Docker context and the SSH or mutual-TLS material it needs; do not expose an unauthenticated TCP daemon. The shipped Compose definitions persist the entire Docker CLI configuration in `deplj_docker_config`. Treat this volume as secret-bearing: Docker copies mutual-TLS client keys and certificates into `contexts/tls`, and `config.json` can contain registry authentication. Encrypt its backups, restrict them to the same administrative trust boundary as the live control plane, rotate credentials after suspected disclosure, and never attach the volume to an ordinary diagnostics or support bundle. The destination form records the context name, an IPv4 address reachable by DEPLj and the ingress layer, and the workload bind address. Environment placement is snapshotted into every release, so later edits cannot silently move an in-flight deployment, rollback, or cleanup operation to another engine.
 
 The disposable context-placement gate is implemented in `frontend/e2e/live-remote-destination.mjs` and exposed as `npm run test:acceptance:remote`. It requires a fresh acceptance control plane, a pre-created non-default context, and a digest-pinned fixture image through the `DEPLJ_ACCEPTANCE_*` environment variables declared by the script.
 
@@ -144,6 +144,8 @@ A usable control-plane backup contains all three items from the same installatio
 1. `/var/lib/deplj/deplj.db` using SQLite's online backup mechanism or after stopping DEPLj;
 2. `/run/secrets/deplj_master_key` or the exact `DEPLJ_MASTER_KEY` value;
 3. the stack configuration and environment values.
+
+When standalone Docker destinations are configured, back up the secret-bearing `deplj_docker_config` volume with encryption and access controls equivalent to the master key. Docker may have copied mutual-TLS private keys into this volume, and registry credentials may also be present. Back up any separately mounted SSH or TLS material under the same controls. A restored database can describe a destination, but cannot reconnect without the matching Docker configuration and transport material.
 
 The database may be copied consistently while stopped:
 

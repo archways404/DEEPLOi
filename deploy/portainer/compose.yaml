@@ -1,6 +1,6 @@
 services:
   deplj:
-    image: ghcr.io/deplj/deplj:0.8.0
+    image: ghcr.io/deplj/deplj:0.9.0
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -13,6 +13,8 @@ services:
       RUST_LOG: "deplj=info,tower_http=info"
     volumes:
       - deplj_data:/var/lib/deplj
+      # Secret-bearing: Docker copies context TLS keys here and may store registry auth.
+      - deplj_docker_config:/root/.docker
       - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://127.0.0.1:8080/health/ready"]
@@ -23,3 +25,4 @@ services:
 
 volumes:
   deplj_data:
+  deplj_docker_config:

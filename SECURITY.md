@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest tagged release. The current 0.8.0 line is a release candidate until the release checklist is complete.
+Security fixes are provided for the latest tagged release. The current 0.9.0 line is a release candidate until the release checklist is complete.
 
 ## Reporting a vulnerability
 
@@ -19,6 +19,8 @@ DEPLj is an administrative control plane. Access to the Docker socket is root-eq
 - verify Nginx UI and VoidAuth capabilities before enabling managed routes;
 - review project repositories as trusted build input, even though runtime and Compose authority is constrained;
 - keep the host, Docker Engine, and DEPLj image patched.
+
+Remote standalone destinations must use pre-provisioned SSH or mutual-TLS Docker contexts. The persisted Docker configuration volume is secret-bearing: Docker copies mutual-TLS client keys into its context store and may retain registry authentication in `config.json`. Encrypt and access-control its backups like the master key, exclude it from normal diagnostics and support bundles, restrict credentials to the control-plane identity, and never expose an unauthenticated Docker TCP endpoint. Back up separately mounted SSH or TLS material under the same controls. The disposable acceptance lab's privileged nested Docker daemon and k3s node are test infrastructure only; the DEPLj service itself remains unprivileged and neither nested API is published to the host.
 
 The observability boundary is intentionally metadata-only. Request telemetry stores method, normalized path, response status, duration, and timestamp in a bounded in-memory ring; it does not capture headers, cookies, bodies, or query values. Runtime console output is bounded and redacted before it reaches the API. Operators should still treat the console as sensitive administrative data and restrict it behind the same TLS and network controls as the rest of DEPLj.
 

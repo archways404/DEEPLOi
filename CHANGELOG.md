@@ -2,6 +2,37 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.9.0 - 2026-11-24
+
+### Added
+
+- A disposable, separately networked Linux Docker daemon protected by mutual TLS and a private OCI registry with neither service published to the host.
+- An end-to-end acceptance runner that builds the non-root fixture on the separate daemon, pushes it to the private registry, imports its immutable digest, places and promotes the workload through DEPLj, and verifies remote logs and capacity.
+- An independent post-restart recovery verifier for destination metadata, active-release ownership, runtime identity, live logs, remote CPU/memory/network/block/PID metrics, database readiness, and worker readiness.
+
+### Changed
+
+- Shipped control-plane Compose definitions now persist the Docker CLI configuration in a dedicated volume so restart and restore behavior is explicit. The volume is classified as secret-bearing because Docker copies mutual-TLS client keys into its context store and may retain registry authentication.
+- Disposable acceptance dependencies are pinned by digest. The lab creates and probes its mTLS context from inside the DEPLj container before Kubernetes fixture setup proceeds.
+
+### Security
+
+- The remote daemon and registry exist only on the disposable lab network. The daemon requires generated client certificates, while the registry's intentionally plain HTTP transport is trusted only by that isolated daemon.
+- Privileged containers are limited to the nested Docker and k3s test infrastructure. DEPLj retains `no-new-privileges`, does not receive the remote daemon's server key, and connects with a read-only client-certificate mount.
+- Docker configuration backups require master-key-equivalent encryption and access controls and must be excluded from ordinary diagnostics and support bundles.
+- Cookie handling is patched to 0.18.3, SQLx is upgraded to 0.9.1 with only the required SQLite feature set, SQLite bindings are pinned in the patched 0.40 line, and the unused RSA dependency path is removed from the lockfile.
+
+### Verified
+
+- A real digest-pinned OCI fixture reached `active` on the separate Linux daemon. After restarting only DEPLj, the independent verifier recovered the same destination and runtime, read live logs, returned capacity for the single remote container, and reported both database and worker ready.
+- The daemon and registry expose no host ports, and the accepted remote runtime remained singular after recovery.
+
+### Known limitations
+
+- Docker context creation and transport credential provisioning remain administrative setup outside the GUI. The acceptance daemon is a separate Linux engine but still runs as disposable nested infrastructure on the same physical workstation; a multi-host Linux distribution matrix remains a 1.0 gate.
+- The new gate proves build, pull, stage, readiness, promotion, logs, capacity, and control-plane recovery. Remote rollback, retention pruning, cancellation, and destructive cleanup still need their combined acceptance matrix before 1.0.
+- RustSec currently flags `chrono` and `unsafe-libyaml` as unmaintained with no fixed upgrade. They are not known-vulnerable in this audit, but replacing them remains a 1.0 dependency-hygiene task.
+
 ## 0.8.0 - 2026-11-24
 
 ### Added

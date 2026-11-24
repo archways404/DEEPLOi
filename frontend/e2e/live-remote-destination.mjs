@@ -17,6 +17,8 @@ const setupToken = process.env.DEPLJ_ACCEPTANCE_SETUP_TOKEN
 const contextName = process.env.DEPLJ_ACCEPTANCE_CONTEXT
 const advertisedAddress = process.env.DEPLJ_ACCEPTANCE_ADDRESS
 const image = process.env.DEPLJ_ACCEPTANCE_IMAGE
+const username = process.env.DEPLJ_ACCEPTANCE_USERNAME || 'acceptance-owner'
+const password = process.env.DEPLJ_ACCEPTANCE_PASSWORD || 'acceptance-only correct horse battery staple'
 const digest = image.match(/@sha256:([a-f0-9]{64})$/i)?.[1]
 if (!digest) throw new Error('DEPLJ_ACCEPTANCE_IMAGE must be pinned by a full sha256 digest')
 
@@ -43,8 +45,8 @@ async function api(path, { method = 'GET', body, csrf } = {}) {
 try {
   await page.goto('/setup')
   await page.getByLabel('First-run setup token').fill(setupToken)
-  await page.getByLabel('Owner username').fill('acceptance-owner')
-  await page.getByLabel('Owner password').fill('acceptance-only correct horse battery staple')
+  await page.getByLabel('Owner username').fill(username)
+  await page.getByLabel('Owner password').fill(password)
   await page.getByLabel('Deployment host address').fill(advertisedAddress)
   await page.getByRole('button', { name: 'Create owner and continue' }).click()
   await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()

@@ -4,7 +4,7 @@ services:
   deplj:
     build:
       context: ../..
-    image: deplj:0.8.0-lab
+    image: deplj:0.9.0-lab
     restart: unless-stopped
     ports:
       - "8084:8080"
@@ -17,6 +17,10 @@ services:
       RUST_LOG: "deplj=info,tower_http=info"
     volumes:
       - deplj_lab_data:/var/lib/deplj
+      # Disposable secret-bearing context store; removed with the lab volumes.
+      - deplj_docker_config:/root/.docker
+      - remote_docker_certs:/certs/remote-client:ro
+      - ./oci-fixture:/opt/deplj/acceptance-fixture:ro
       - /var/run/docker.sock:/var/run/docker.sock
     security_opt:
       - no-new-privileges:true
@@ -26,6 +30,35 @@ services:
       timeout: 4s
       retries: 12
       start_period: 10s
+
+  remote-docker:
+    image: docker@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    hostname: remote-docker
+    privileged: true
+    restart: unless-stopped
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+    command:
+      - --insecure-registry=registry:5000
+    networks:
+      default:
+        aliases:
+          - docker
+    volumes:
+      - remote_docker_data:/var/lib/docker
+      - remote_docker_certs:/certs/client
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
+  registry:
+    image: registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+    restart: unless-stopped
+    volumes:
+      - registry_lab_data:/var/lib/registry
 
   k3s:
     image: rancher/k3s:v1.37.2-k3s1
@@ -71,6 +104,10 @@ services:
 
 volumes:
   deplj_lab_data:
+  deplj_docker_config:
+  remote_docker_data:
+  remote_docker_certs:
+  registry_lab_data:
   k3s_lab_data:
   k3s_lab_config:
   nginx_lab_config:
