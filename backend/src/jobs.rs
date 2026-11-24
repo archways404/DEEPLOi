@@ -446,7 +446,7 @@ async fn apply_cluster_application(
         &cluster_id,
         &[
             "get".to_owned(),
-            "deployments,statefulsets,services,jobs,horizontalpodautoscalers.autoscaling"
+            "deployments,statefulsets,services,jobs,horizontalpodautoscalers.autoscaling,serviceaccounts,roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io,resourcequotas,limitranges,networkpolicies.networking.k8s.io"
                 .to_owned(),
             "--namespace".to_owned(),
             namespace.clone(),

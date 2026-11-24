@@ -111,7 +111,7 @@ evidence are present in the same revision.
 - [x] Ensure cluster deletion in DEPLj removes only the stored connection and
   DEPLj-owned bookkeeping unless the operator separately invokes an explicit,
   reviewed managed-cluster destruction workflow.
-- [ ] Add namespace-scoped service accounts/RBAC, secrets, resource quotas,
+- [x] Add namespace-scoped service accounts/RBAC, secrets, resource quotas,
   limit ranges, and network-policy planning so applications sharing a cluster
   have explicit resource and communication boundaries.
 

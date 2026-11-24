@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -156,11 +156,44 @@ pub struct ApplicationPlan {
     pub application: String,
     pub namespace: String,
     pub production_ready: bool,
+    pub isolation: IsolationPlan,
     pub components: Vec<ComponentPlan>,
     pub migrations: Vec<String>,
     pub warnings: Vec<String>,
     pub resources: Vec<ManagedResourcePlan>,
     pub manifest_yaml: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IsolationPlan {
+    pub service_account: String,
+    pub automount_service_account_token: bool,
+    pub rbac: &'static str,
+    pub resource_quota: BTreeMap<String, u32>,
+    pub container_defaults: ContainerDefaultsPlan,
+    pub network_policy: NetworkPolicyPlan,
+    pub secret_dependencies: Vec<SecretDependencyPlan>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContainerDefaultsPlan {
+    pub cpu_request: &'static str,
+    pub memory_request: &'static str,
+    pub cpu_limit: &'static str,
+    pub memory_limit: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NetworkPolicyPlan {
+    pub ingress: &'static str,
+    pub egress: &'static str,
+    pub public_components: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SecretDependencyPlan {
+    pub name: String,
+    pub keys: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -255,6 +288,9 @@ fn validate(manifest: &ApplicationManifest) -> Result<()> {
     }
     validate_name(&manifest.metadata.name, "application name")?;
     validate_name(&manifest.metadata.namespace, "namespace")?;
+    if is_protected_namespace(&manifest.metadata.namespace) {
+        bail!("applications require an explicit dedicated non-system namespace");
+    }
     if manifest.spec.services.is_empty() {
         bail!("at least one service is required");
     }
@@ -346,6 +382,13 @@ fn validate_name(value: &str, label: &str) -> Result<()> {
         bail!("{label} must be a Kubernetes DNS label");
     }
     Ok(())
+}
+
+fn is_protected_namespace(namespace: &str) -> bool {
+    matches!(
+        namespace,
+        "default" | "kube-system" | "kube-public" | "kube-node-lease" | "deplj-system"
+    ) || namespace.starts_with("kube-")
 }
 
 fn validate_image(value: &str) -> Result<()> {
@@ -555,9 +598,109 @@ fn validate_resources(service: &ServiceSpec, scaling: ResolvedScaling) -> Result
 fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
     let app = manifest.metadata.name;
     let namespace = manifest.metadata.namespace;
-    let mut resources = vec![json!({
-        "apiVersion":"v1","kind":"Namespace","metadata":{"name":namespace,"labels":{"app.kubernetes.io/managed-by":"deplj"}}
-    })];
+    let service_account = format!("{app}-runtime");
+    let deployment_count = manifest
+        .spec
+        .services
+        .iter()
+        .filter(|service| service.role == ServiceRole::Stateless)
+        .count() as u32;
+    let stateful_count = manifest.spec.services.len() as u32 - deployment_count;
+    let service_count = manifest
+        .spec
+        .services
+        .iter()
+        .filter(|service| !service.ports.is_empty())
+        .count() as u32;
+    let migration_count = manifest.spec.migrations.len() as u32;
+    let mut pod_budget = migration_count + stateful_count;
+    for service in &manifest.spec.services {
+        if service.role == ServiceRole::Stateless {
+            pod_budget += u32::from(resolve_scaling(service)?.max_replicas) + 1;
+        }
+    }
+    pod_budget = pod_budget.max(4);
+    let mut resource_quota = BTreeMap::new();
+    resource_quota.insert("pods".into(), pod_budget);
+    resource_quota.insert("count/deployments.apps".into(), deployment_count.max(1));
+    resource_quota.insert("count/statefulsets.apps".into(), stateful_count.max(1));
+    resource_quota.insert("count/services".into(), service_count.max(1));
+    resource_quota.insert("count/jobs.batch".into(), migration_count.max(1));
+    resource_quota.insert("persistentvolumeclaims".into(), stateful_count.max(1));
+    let public_components = manifest
+        .spec
+        .services
+        .iter()
+        .filter(|service| service.ports.iter().any(|port| port.public))
+        .map(|service| service.name.clone())
+        .collect::<Vec<_>>();
+    let mut secret_dependencies = BTreeMap::<String, BTreeSet<String>>::new();
+    for secret in manifest
+        .spec
+        .services
+        .iter()
+        .flat_map(|service| service.secrets.iter())
+        .chain(
+            manifest
+                .spec
+                .migrations
+                .iter()
+                .flat_map(|migration| migration.secrets.iter()),
+        )
+    {
+        secret_dependencies
+            .entry(secret.secret.clone())
+            .or_default()
+            .insert(secret.key.clone());
+    }
+    let secret_dependencies = secret_dependencies
+        .into_iter()
+        .map(|(name, keys)| SecretDependencyPlan {
+            name,
+            keys: keys.into_iter().collect(),
+        })
+        .collect::<Vec<_>>();
+    let isolation = IsolationPlan {
+        service_account: service_account.clone(),
+        automount_service_account_token: false,
+        rbac: "No Kubernetes API permissions",
+        resource_quota: resource_quota.clone(),
+        container_defaults: ContainerDefaultsPlan {
+            cpu_request: "100m",
+            memory_request: "128Mi",
+            cpu_limit: "2",
+            memory_limit: "1Gi",
+        },
+        network_policy: NetworkPolicyPlan {
+            ingress: "Same application; declared public ports accept routed traffic",
+            egress: "Unrestricted for external databases, caches, object storage, and APIs",
+            public_components: public_components.clone(),
+        },
+        secret_dependencies,
+    };
+    let mut resources = vec![
+        json!({
+            "apiVersion":"v1","kind":"Namespace","metadata":{"name":namespace,"labels":{"app.kubernetes.io/managed-by":"deplj"}}
+        }),
+        json!({
+            "apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":service_account,"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/managed-by":"deplj"}},"automountServiceAccountToken":false
+        }),
+        json!({
+            "apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"name":format!("{app}-no-api-access"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/managed-by":"deplj"}},"rules":[]
+        }),
+        json!({
+            "apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding","metadata":{"name":format!("{app}-no-api-access"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/managed-by":"deplj"}},"subjects":[{"kind":"ServiceAccount","name":service_account,"namespace":namespace}],"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":format!("{app}-no-api-access")}
+        }),
+        json!({
+            "apiVersion":"v1","kind":"ResourceQuota","metadata":{"name":format!("{app}-quota"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/managed-by":"deplj"}},"spec":{"hard":resource_quota.iter().map(|(key,value)|(key.clone(),Value::String(value.to_string()))).collect::<serde_json::Map<_,_>>()}
+        }),
+        json!({
+            "apiVersion":"v1","kind":"LimitRange","metadata":{"name":format!("{app}-container-defaults"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/managed-by":"deplj"}},"spec":{"limits":[{"type":"Container","defaultRequest":{"cpu":"100m","memory":"128Mi"},"default":{"cpu":"2","memory":"1Gi"}}]}
+        }),
+        json!({
+            "apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":format!("{app}-same-application-ingress"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/managed-by":"deplj"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/name":app}},"policyTypes":["Ingress"],"ingress":[{"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":app}}}]}]}
+        }),
+    ];
     let mut components = Vec::new();
     let mut warnings = Vec::new();
 
@@ -598,7 +741,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         }
         let (workload, update_behavior) = match service.role {
             ServiceRole::Stateless => {
-                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":scaling.desired_replicas,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"containers":[container]}}}}));
+                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":scaling.desired_replicas,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"serviceAccountName":service_account,"automountServiceAccountToken":false,"containers":[container]}}}}));
                 if scaling.mode == ScalingMode::Automatic {
                     let mut metrics = Vec::new();
                     if let Some(target) = scaling.cpu_utilization {
@@ -621,7 +764,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
                 if let Some(class) = &storage.storage_class {
                     claim["spec"]["storageClassName"] = json!(class);
                 }
-                resources.push(json!({"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":1,"serviceName":resource_name,"updateStrategy":{"type":"OnDelete"},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"terminationGracePeriodSeconds":30,"containers":[container]}},"volumeClaimTemplates":[claim]}}));
+                resources.push(json!({"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":1,"serviceName":resource_name,"updateStrategy":{"type":"OnDelete"},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"serviceAccountName":service_account,"automountServiceAccountToken":false,"terminationGracePeriodSeconds":30,"containers":[container]}},"volumeClaimTemplates":[claim]}}));
                 (
                     "StatefulSet",
                     "stable identity and PVC; replacement requires explicit pod deletion",
@@ -630,6 +773,15 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         };
         if !service.ports.is_empty() {
             resources.push(json!({"apiVersion":"v1","kind":"Service","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"type":"ClusterIP","selector":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name},"ports":service.ports.iter().map(|port|json!({"name":port.name,"port":port.container_port,"targetPort":port.name})).collect::<Vec<_>>()}}));
+        }
+        let public_ports = service
+            .ports
+            .iter()
+            .filter(|port| port.public)
+            .map(|port| json!({"protocol":"TCP","port":port.container_port}))
+            .collect::<Vec<_>>();
+        if !public_ports.is_empty() {
+            resources.push(json!({"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":format!("{resource_name}-public-ingress"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name,"app.kubernetes.io/managed-by":"deplj"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"policyTypes":["Ingress"],"ingress":[{"ports":public_ports}]}}));
         }
         components.push(ComponentPlan {
             name: service.name,
@@ -662,7 +814,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
             format!("{}{:?}", migration.image, migration.command).as_bytes(),
         ));
         let name = format!("{app}-{}-{}", migration.name, &fingerprint[..8]);
-        resources.push(json!({"apiVersion":"batch/v1","kind":"Job","metadata":{"name":name,"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":"migration","app.kubernetes.io/managed-by":"deplj"}},"spec":{"backoffLimit":1,"ttlSecondsAfterFinished":86400,"template":{"metadata":{"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":"migration"}},"spec":{"restartPolicy":"Never","containers":[{"name":migration.name,"image":migration.image,"command":migration.command,"env":render_env(&migration.environment,&migration.secrets),"securityContext":{"allowPrivilegeEscalation":false,"runAsNonRoot":true,"capabilities":{"drop":["ALL"]}}}]}}}}));
+        resources.push(json!({"apiVersion":"batch/v1","kind":"Job","metadata":{"name":name,"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":"migration","app.kubernetes.io/managed-by":"deplj"}},"spec":{"backoffLimit":1,"ttlSecondsAfterFinished":86400,"template":{"metadata":{"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":"migration","app.kubernetes.io/managed-by":"deplj"}},"spec":{"serviceAccountName":service_account,"automountServiceAccountToken":false,"restartPolicy":"Never","containers":[{"name":migration.name,"image":migration.image,"command":migration.command,"env":render_env(&migration.environment,&migration.secrets),"securityContext":{"allowPrivilegeEscalation":false,"runAsNonRoot":true,"capabilities":{"drop":["ALL"]}}}]}}}}));
         migration_names.push(name);
     }
     let managed_resources = resources
@@ -678,6 +830,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         application: app,
         namespace,
         production_ready: warnings.is_empty(),
+        isolation,
         components,
         migrations: migration_names,
         warnings,
@@ -771,6 +924,81 @@ spec:
         assert!(plan.manifest_yaml.contains("kind: StatefulSet"));
         assert!(plan.manifest_yaml.contains("kind: Deployment"));
         assert!(plan.manifest_yaml.contains("kind: Job"));
+    }
+
+    #[test]
+    fn every_plan_renders_a_reviewable_namespace_isolation_boundary() {
+        let plan = parse_and_plan(EXAMPLE).unwrap();
+        let kinds = plan
+            .resources
+            .iter()
+            .map(|resource| resource.kind.as_str())
+            .collect::<Vec<_>>();
+
+        for kind in [
+            "ServiceAccount",
+            "Role",
+            "RoleBinding",
+            "ResourceQuota",
+            "LimitRange",
+            "NetworkPolicy",
+        ] {
+            assert!(kinds.contains(&kind), "missing {kind}");
+        }
+        assert_eq!(plan.isolation.service_account, "studio-runtime");
+        assert!(!plan.isolation.automount_service_account_token);
+        assert_eq!(plan.isolation.rbac, "No Kubernetes API permissions");
+        assert_eq!(plan.isolation.resource_quota["pods"], 9);
+        assert_eq!(plan.isolation.network_policy.public_components, vec!["web"]);
+        assert!(
+            plan.manifest_yaml
+                .contains("serviceAccountName: studio-runtime")
+        );
+        assert!(
+            plan.manifest_yaml
+                .contains("automountServiceAccountToken: false")
+        );
+        assert!(plan.manifest_yaml.contains("kind: ResourceQuota"));
+        assert!(plan.manifest_yaml.contains("kind: LimitRange"));
+        assert!(plan.manifest_yaml.contains("studio-web-public-ingress"));
+    }
+
+    #[test]
+    fn secret_dependencies_are_deduplicated_without_materializing_values() {
+        let with_secrets = EXAMPLE
+            .replace(
+                "      replicas: 2\n      dependencies: [api]",
+                "      replicas: 2\n      secrets:\n        - env: DATABASE_URL\n          secret: studio-runtime\n          key: database-url\n        - env: API_TOKEN\n          secret: studio-runtime\n          key: api-token\n      dependencies: [api]",
+            )
+            .replace(
+                "      command: [\"/app/migrate\", \"up\"]",
+                "      command: [\"/app/migrate\", \"up\"]\n      secrets:\n        - env: DATABASE_URL\n          secret: studio-runtime\n          key: database-url",
+            );
+        let plan = parse_and_plan(&with_secrets).unwrap();
+
+        assert_eq!(plan.isolation.secret_dependencies.len(), 1);
+        assert_eq!(plan.isolation.secret_dependencies[0].name, "studio-runtime");
+        assert_eq!(
+            plan.isolation.secret_dependencies[0].keys,
+            vec!["api-token", "database-url"]
+        );
+        assert!(plan.manifest_yaml.contains("secretKeyRef:"));
+        assert!(!plan.manifest_yaml.contains("stringData:"));
+        assert!(!plan.manifest_yaml.contains("kind: Secret"));
+    }
+
+    #[test]
+    fn system_namespaces_are_rejected_before_a_plan_is_rendered() {
+        for namespace in ["default", "kube-system", "kube-public", "deplj-system"] {
+            let manifest =
+                EXAMPLE.replace("namespace: studio-prod", &format!("namespace: {namespace}"));
+            assert!(
+                parse_and_plan(&manifest)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("dedicated non-system namespace")
+            );
+        }
     }
 
     #[test]

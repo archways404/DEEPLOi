@@ -1,0 +1,37 @@
+# Kubernetes namespace isolation
+
+DEPLj gives each Kubernetes environment a dedicated non-system namespace and renders a reviewable safety plan with every application. The same resources pass through server-side dry run, non-forcing apply, desired-hash recording, and field-ownership observation as the application workloads.
+
+## Workload identity and RBAC
+
+Every application receives a `<application>-runtime` ServiceAccount. Deployments, StatefulSets, and migration Jobs select it explicitly and set `automountServiceAccountToken: false`. DEPLj also renders an empty namespace Role and RoleBinding named `<application>-no-api-access`. This makes the default permission boundary inspectable without granting Kubernetes API access.
+
+An application that eventually requires API access needs a separate, reviewed capability model. Arbitrary Role rules are not accepted in `deplj.yaml`.
+
+## Capacity guardrails
+
+The generated ResourceQuota limits object counts rather than guessing a total CPU or memory budget:
+
+- the pod budget includes the configured maximum replica count, one rolling-surge pod per stateless workload, stateful workloads, and migration Jobs;
+- Deployment, StatefulSet, Service, Job, and persistent-volume-claim counts are bounded from the declared plan; and
+- a small non-zero floor avoids making a valid namespace impossible to update when a category is initially unused.
+
+The LimitRange supplies a `100m` CPU and `128Mi` memory request plus a `2` CPU and `1Gi` memory limit when a container omits that value. Explicit per-component resources take precedence. These defaults are visible in the UI and generated YAML before apply.
+
+## Network policy
+
+The baseline ingress NetworkPolicy selects only this application's pods and permits traffic from pods carrying the same application label. Each component with a port marked `public: true` receives a second policy that permits routed traffic to only those declared TCP ports.
+
+Egress remains unrestricted. This preserves connections to external database servers, Valkey/Redis, S3-compatible object storage, package services, and third-party APIs. A future egress editor must model DNS and named external dependencies before it can safely default-deny outbound traffic.
+
+NetworkPolicy enforcement depends on the cluster's CNI. The plan describes and applies the Kubernetes policy objects but does not claim enforcement when the connected cluster lacks a policy-capable CNI.
+
+## Secret prerequisites
+
+`deplj.yaml` may reference a Kubernetes Secret name and key through `secretKeyRef`. DEPLj deduplicates those references and shows them as prerequisites. It does not accept or render Secret values, does not create placeholder Secret objects, and does not overwrite an existing Secret.
+
+The central encrypted secret catalog and a future explicit Kubernetes secret-sync flow are separate lifecycle concerns. Until that flow is implemented, the referenced Secret must already exist in the dedicated namespace.
+
+## Protected namespaces
+
+Planning rejects `default`, `deplj-system`, Kubernetes system namespaces, and any namespace beginning with `kube-`. Environment-bound applies additionally require an exact match between the environment's dedicated namespace and the manifest namespace.
