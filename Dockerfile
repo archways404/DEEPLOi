@@ -2,7 +2,7 @@
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS frontend
 WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,id=deplj-npm,target=/root/.npm npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -13,7 +13,10 @@ COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY backend/Cargo.toml backend/Cargo.toml
 COPY backend/migrations backend/migrations
 COPY backend/src backend/src
-RUN cargo build --locked --release --package deplj
+RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=deplj-cargo-target,target=/build/target \
+    cargo build --locked --release --package deplj && \
+    cp /build/target/release/deplj /build/deplj
 
 FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
 LABEL org.opencontainers.image.title="DEPLj" \
@@ -22,7 +25,7 @@ LABEL org.opencontainers.image.title="DEPLj" \
       org.opencontainers.image.source="https://github.com/deplj/deplj"
 RUN apk add --no-cache ca-certificates curl docker-cli-compose git kubectl tzdata
 WORKDIR /opt/deplj
-COPY --from=backend /build/target/release/deplj /usr/local/bin/deplj
+COPY --from=backend /build/deplj /usr/local/bin/deplj
 COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist
 RUN mkdir -p /var/lib/deplj
 ENV DEPLJ_BIND=0.0.0.0:8080 \

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { Activity, ArrowRight, Box, Boxes, CloudCog, Container, FileCode2, GitBranch, Layers3, Network, Package, Plus, Radio, Route, Search, Server, Workflow } from 'lucide-react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { queries } from '../lib/api'
 import { buildApplicationInventory, filterApplications, summarizeApplications } from '../lib/applications-model'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status } from '../components/ui'
@@ -14,10 +14,20 @@ const runtimeOptions = [
 ]
 
 export function ApplicationsPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [search, setSearch] = useState('')
   const [runtime, setRuntime] = useState('all')
   const [selectedId, setSelectedId] = useState(null)
-  const [deployOpen, setDeployOpen] = useState(false)
+  const [deployRequested, setDeployRequested] = useState(false)
+  const deployOpen = deployRequested || searchParams.get('deploy') === 'true'
+  function closeDeploy() {
+    setDeployRequested(false)
+    if (searchParams.has('deploy')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('deploy')
+      setSearchParams(next, { replace: true })
+    }
+  }
   const projects = useQuery({ queryKey: ['projects'], queryFn: queries.projects })
   const deployments = useQuery({ queryKey: ['deployments'], queryFn: queries.deployments, refetchInterval: 10_000 })
   const routes = useQuery({ queryKey: ['routes'], queryFn: queries.routes })
@@ -57,7 +67,7 @@ export function ApplicationsPage() {
         <h1 className="max-w-[18ch] text-balance text-4xl font-semibold tracking-[-0.05em] sm:text-5xl">One application. Any runtime.</h1>
         <p className="mt-4 max-w-[68ch] text-sm leading-6 text-muted">Deploy on Docker when one server is enough. Move selected workloads to Kubernetes when independent scaling, scheduling, and cluster routing earn their complexity.</p>
       </div>
-      <div className="flex flex-wrap gap-2"><Link to="/projects" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><GitBranch className="size-4" aria-hidden="true" />Source catalog</Link><Button onClick={() => setDeployOpen(true)}><Plus className="size-4" aria-hidden="true" />Deploy application</Button></div>
+      <div className="flex flex-wrap gap-2"><Link to="/projects" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><GitBranch className="size-4" aria-hidden="true" />Source catalog</Link><Button onClick={() => setDeployRequested(true)}><Plus className="size-4" aria-hidden="true" />Deploy application</Button></div>
     </header>
 
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(18rem,0.45fr)]">
@@ -96,7 +106,7 @@ export function ApplicationsPage() {
       </Card>
     </section>
 
-    <DeployApplicationDialog open={deployOpen} onClose={() => setDeployOpen(false)} />
+    <DeployApplicationDialog open={deployOpen} onClose={closeDeploy} />
   </div>
 }
 

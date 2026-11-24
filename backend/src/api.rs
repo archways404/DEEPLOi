@@ -42,6 +42,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/dashboard", get(dashboard))
+        .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
         .route("/backups/database", post(database_backup))
         .route("/clusters", get(list_clusters).post(upsert_cluster))
@@ -682,6 +683,139 @@ async fn dashboard(
     Ok(axum::Json(
         json!({"demo_mode":state.config.demo_mode,"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running,"connected_clusters":clusters},"recent_releases":releases}),
     ))
+}
+
+async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let mut items = Vec::new();
+
+    for row in sqlx::query("SELECT r.id,r.status,r.error_category,r.error_message,r.updated_at,p.id project_id,p.name project_name,e.name environment_name FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id WHERE r.status='failed' ORDER BY r.updated_at DESC LIMIT 25")
+        .fetch_all(&state.db).await?
+    {
+        let project_id: String = row.get("project_id");
+        let project_name: String = row.get("project_name");
+        let environment_name: String = row.get("environment_name");
+        items.push(json!({
+            "id":format!("release:{}", row.get::<String,_>("id")),
+            "severity":"critical",
+            "kind":"release",
+            "title":format!("{project_name} release failed"),
+            "summary":row.get::<Option<String>,_>("error_message").unwrap_or_else(||"The release pipeline stopped before promotion.".into()),
+            "context":format!("{environment_name} environment"),
+            "suggestion":"Open the release timeline, inspect the last process event, then retry with the same immutable revision after correcting the cause.",
+            "status":row.get::<String,_>("status"),
+            "category":row.get::<Option<String>,_>("error_category"),
+            "occurred_at":row.get::<String,_>("updated_at"),
+            "href":format!("/projects/{project_id}/releases/{}", row.get::<String,_>("id")),
+        }));
+    }
+
+    for row in sqlx::query("SELECT DISTINCT d.id,d.status,d.active,d.updated_at,p.id project_id,p.name project_name,e.name environment_name,ds.name service_name,ds.health_status FROM deployment_services ds JOIN deployments d ON d.id=ds.deployment_id JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id WHERE ds.health_status='unhealthy' ORDER BY d.updated_at DESC LIMIT 25")
+        .fetch_all(&state.db).await?
+    {
+        let active = row.get::<i64,_>("active") != 0;
+        let project_name: String = row.get("project_name");
+        let service_name: String = row.get("service_name");
+        items.push(json!({
+            "id":format!("service:{}:{service_name}", row.get::<String,_>("id")),
+            "severity":if active {"critical"} else {"warning"},
+            "kind":"runtime",
+            "title":format!("{project_name}/{service_name} is unhealthy"),
+            "summary":if active {"The active service is failing its configured readiness signal."} else {"A retained or candidate service is failing readiness."},
+            "context":row.get::<String,_>("environment_name"),
+            "suggestion":"Open runtime logs and the latest health checks. Confirm the process is listening on the declared internal port and that the health path returns a successful response.",
+            "status":row.get::<String,_>("health_status"),
+            "occurred_at":row.get::<String,_>("updated_at"),
+            "href":format!("/deployments?focus={}", row.get::<String,_>("id")),
+        }));
+    }
+
+    for row in sqlx::query("SELECT r.id,r.domain,r.path,r.status,r.updated_at,p.id project_id,p.name project_name FROM routes r JOIN environments e ON e.id=r.environment_id JOIN projects p ON p.id=e.project_id WHERE r.status IN ('error','drifted','manual_action_required','pending') ORDER BY r.updated_at DESC LIMIT 25")
+        .fetch_all(&state.db).await?
+    {
+        let status: String = row.get("status");
+        let domain: String = row.get("domain");
+        let path: String = row.get("path");
+        let manual = status == "manual_action_required";
+        items.push(json!({
+            "id":format!("route:{}", row.get::<String,_>("id")),
+            "severity":if status == "error" {"critical"} else {"warning"},
+            "kind":"route",
+            "title":if manual {format!("{domain}{path} needs an operator action")} else {format!("{domain}{path} is not reconciled")},
+            "summary":if manual {"The route depends on a protection step that DEPLj cannot safely automate with the available integration contract."} else {"Desired and observed ingress state do not yet agree."},
+            "context":row.get::<String,_>("project_name"),
+            "suggestion":if manual {"Open Routes, complete the guided protection step, then verify it before promotion."} else {"Preview the desired ingress change, resolve ownership or certificate errors, then reconcile again."},
+            "status":status,
+            "occurred_at":row.get::<String,_>("updated_at"),
+            "href":format!("/routes?focus={}", row.get::<String,_>("id")),
+        }));
+    }
+
+    for row in sqlx::query("SELECT id,name,provider,status,last_error,updated_at FROM clusters WHERE status NOT IN ('connected','not_tested') ORDER BY updated_at DESC LIMIT 25")
+        .fetch_all(&state.db).await?
+    {
+        let name: String = row.get("name");
+        items.push(json!({
+            "id":format!("cluster:{}", row.get::<String,_>("id")),
+            "severity":"warning",
+            "kind":"cluster",
+            "title":format!("{name} is not reachable"),
+            "summary":row.get::<Option<String>,_>("last_error").unwrap_or_else(||"The latest Kubernetes capability probe did not succeed.".into()),
+            "context":row.get::<String,_>("provider"),
+            "suggestion":"Test the cluster connection again. Verify the API endpoint, kubeconfig credentials, network path, and certificate authority before applying another workload.",
+            "status":row.get::<String,_>("status"),
+            "occurred_at":row.get::<String,_>("updated_at"),
+            "href":format!("/clusters?focus={}", row.get::<String,_>("id")),
+        }));
+    }
+
+    for row in sqlx::query("SELECT id,job_type,status,error_category,error_message,attempts,max_attempts,updated_at FROM jobs WHERE status='failed' AND job_type NOT LIKE 'release.%' AND job_type NOT LIKE 'route.%' ORDER BY updated_at DESC LIMIT 25")
+        .fetch_all(&state.db).await?
+    {
+        let job_type: String = row.get("job_type");
+        items.push(json!({
+            "id":format!("job:{}", row.get::<String,_>("id")),
+            "severity":"warning",
+            "kind":"job",
+            "title":format!("{} job exhausted its attempts", job_type.replace('.', " ")),
+            "summary":row.get::<Option<String>,_>("error_message").unwrap_or_else(||"Background work reached a terminal failure.".into()),
+            "context":format!("{} of {} attempts", row.get::<i64,_>("attempts"), row.get::<i64,_>("max_attempts")),
+            "suggestion":"Open Activity, review the job events and dependency state, then queue the originating action again after the cause is resolved.",
+            "status":row.get::<String,_>("status"),
+            "category":row.get::<Option<String>,_>("error_category"),
+            "occurred_at":row.get::<String,_>("updated_at"),
+            "href":format!("/activity?focus={}", row.get::<String,_>("id")),
+        }));
+    }
+
+    items.sort_by(|left, right| {
+        let rank = |value: &Value| match value.get("severity").and_then(Value::as_str) {
+            Some("critical") => 0,
+            Some("warning") => 1,
+            _ => 2,
+        };
+        rank(left).cmp(&rank(right)).then_with(|| {
+            right
+                .get("occurred_at")
+                .and_then(Value::as_str)
+                .cmp(&left.get("occurred_at").and_then(Value::as_str))
+        })
+    });
+    let critical = items
+        .iter()
+        .filter(|item| item["severity"] == "critical")
+        .count();
+    let warning = items
+        .iter()
+        .filter(|item| item["severity"] == "warning")
+        .count();
+    let score = 100usize.saturating_sub(critical * 20 + warning * 8);
+    Ok(axum::Json(json!({
+        "generated_at":Utc::now().to_rfc3339(),
+        "score":score,
+        "counts":{"critical":critical,"warning":warning,"total":items.len()},
+        "items":items,
+    })))
 }
 
 async fn diagnostics(

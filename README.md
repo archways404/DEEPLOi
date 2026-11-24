@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and Kubernetes environments. It turns Git repositories, Compose applications, reviewed Kubernetes manifests, and immutable OCI images into observable releases while keeping development and production policies distinct and external infrastructure explicitly verified.
 
-Version 0.5.0 adds direct digest-pinned image deployment and a destination-first operations model across local Docker, k3s, and Kubernetes. Operators can see where workloads run, why they were placed there, which services and ports they own, and how traffic reaches them without making cluster adoption mandatory.
+Version 0.6.0 adds a unified operational Issues queue and keyboard-first command center to the destination-first deployment model. Operators can move from detected release, runtime, route, cluster, or job failures to a concrete recovery workspace while continuing to deploy directly to Docker, k3s, or Kubernetes without making cluster adoption mandatory.
 
 ## What is implemented
 
@@ -23,6 +23,8 @@ Version 0.5.0 adds direct digest-pinned image deployment and a destination-first
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
 - Unified application inventory across direct Docker/Compose deployments and managed Kubernetes applications, with runtime filtering, real request-latency visualization, traffic ownership, application flow, and working deploy-path shortcuts.
 - A destination command center that presents local Docker and connected clusters as explicit placement targets with capacity, ownership, security policy, service, port, and traffic-flow context.
+- A prioritized operational Issues queue that converts release, runtime, route, cluster, and job failures into ranked, contextual recovery actions.
+- A global `Ctrl`/`Cmd`+`K` command center with searchable navigation and direct entry into real deployment workflows.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
 - Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
 - A dedicated topology workspace derived from Kubernetes ownership, service selectors, ingress backends, configuration references, and persistent-volume mounts, with flow/namespace grouping, zoom, filters, health focus, keyboard navigation, and a list alternative.

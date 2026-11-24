@@ -1,4 +1,4 @@
-# 0.5.0 release checklist
+# 0.6.0 release checklist
 
 This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
 
@@ -19,6 +19,8 @@ This checklist is the release gate. A tag is a production release only when ever
 - [ ] Topology shows Ingress → Service → Deployment → Pod relationships plus ConfigMap and PVC dependencies for the seeded fixture.
 - [ ] Search, kind filtering, namespace filtering, relationship focus, grouping, zoom, and list view remain keyboard operable at 320 px through wide desktop layouts.
 - [ ] Applications combines Docker/Compose and Kubernetes inventory, retains route ownership, opens every deployment path, and remains keyboard operable at 320 px through wide desktop layouts.
+- [ ] Issues ranks release, runtime, route, cluster, and job failures consistently and every recovery link opens a real operator workspace.
+- [ ] The command center opens from the pointer and `Ctrl`/`Cmd`+`K`, filters commands, supports arrow and Enter keys, and starts the deployment chooser without a dead-end action.
 
 - [ ] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
 - [ ] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, and emits redacted events.

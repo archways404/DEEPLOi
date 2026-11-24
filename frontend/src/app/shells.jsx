@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Blocks, Box, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Server, Settings, Sun, X } from 'lucide-react'
+import { Activity, AlertTriangle, Blocks, Box, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
 import { useAuth } from './providers'
 import { queries } from '../lib/api'
 import { Button, ErrorState, LoadingState, Status } from '../components/ui'
 import { cn } from '../lib/utils'
+import { CommandPalette } from '../components/command-palette'
 
 export function AppGate() {
   const auth = useAuth()
@@ -21,13 +22,14 @@ export function AppGate() {
 const navigationGroups = [
   { label: 'Operate', items: [['/dashboard', 'Overview', CircleGauge], ['/applications', 'Applications', Layers3], ['/deployments', 'Deployments', Boxes]] },
   { label: 'Infrastructure', items: [['/destinations', 'Destinations', Server], ['/clusters', 'Kubernetes', CloudCog], ['/topology', 'Topology', GitFork], ['/routes', 'Routes', Route], ['/integrations', 'Integrations', Blocks]] },
-  { label: 'Observe', items: [['/observability', 'Observability', Radar], ['/activity', 'Activity', Activity], ['/settings', 'Settings', Settings]] },
+  { label: 'Observe', items: [['/issues', 'Issues', AlertTriangle], ['/observability', 'Observability', Radar], ['/activity', 'Activity', Activity], ['/settings', 'Settings', Settings]] },
 ]
 
-const routeTitles = { dashboard: 'Operations overview', applications: 'Application control', projects: 'Source inventory', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
+const routeTitles = { dashboard: 'Operations overview', applications: 'Application control', projects: 'Source inventory', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
 
 export function AppLayout() {
   const [open, setOpen] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false)
   const [theme, setTheme] = useState(() => localStorage.getItem('deplj-theme') || 'dark')
   const auth = useAuth()
   const location = useLocation()
@@ -45,9 +47,19 @@ export function AppLayout() {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   }, [location.pathname])
   useEffect(() => {
+    const onKeyDown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setCommandOpen((value) => !value)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+  useEffect(() => {
     const stream = new EventSource('/api/events')
     stream.onmessage = () => {
-      for (const key of ['dashboard', 'jobs', 'releases', 'audit', 'clusters']) queryClient.invalidateQueries({ queryKey: [key] })
+      for (const key of ['dashboard', 'issues', 'jobs', 'releases', 'audit', 'clusters']) queryClient.invalidateQueries({ queryKey: [key] })
     }
     return () => stream.close()
   }, [queryClient])
@@ -58,7 +70,7 @@ export function AppLayout() {
   }
   return <div className="min-h-screen bg-canvas text-foreground">
     <a href="#main-content" className="fixed left-4 top-4 z-[60] -translate-y-24 rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-semibold text-accent-ink transition-transform focus:translate-y-0 motion-reduce:transition-none">Skip to main content</a>
-    <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-canvas/95 px-4 backdrop-blur lg:hidden"><Brand /><Button variant="ghost" size="sm" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="primary-navigation" aria-label="Toggle navigation">{open ? <X className="size-5" /> : <Menu className="size-5" />}</Button></header>
+    <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-canvas/95 px-4 backdrop-blur lg:hidden"><Brand /><div className="flex items-center gap-1"><Button variant="ghost" size="sm" onClick={() => setCommandOpen(true)} aria-label="Open command center"><Search className="size-4" /></Button><Button variant="ghost" size="sm" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="primary-navigation" aria-label="Toggle navigation">{open ? <X className="size-5" /> : <Menu className="size-5" />}</Button></div></header>
     <aside id="primary-navigation" className={cn('fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-sidebar-raised bg-sidebar text-sidebar-foreground transition-transform duration-[var(--duration-normal)] motion-reduce:transition-none lg:translate-x-0', open ? 'translate-x-0' : '-translate-x-full')} aria-label="Primary navigation">
       <div className="flex h-16 items-center border-b border-sidebar-raised px-5"><Brand inverse /></div>
       <nav className="scroll-cue flex-1 overflow-y-auto px-3 py-5">
@@ -72,15 +84,16 @@ export function AppLayout() {
     </aside>
     {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" aria-label="Close navigation" onClick={() => setOpen(false)} />}
     <div className="lg:pl-72">
-      <div className="sticky top-0 z-20 hidden h-16 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><div className="flex items-center gap-3"><span className="flex items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}</div></div>
+      <div className="sticky top-0 z-20 hidden h-16 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}</div></div>
       {demo && <div className="border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> Actions on the overview change sample state only. No host, registry, or cluster is modified.</div>}
       <main id="main-content" tabIndex={-1} className="app-grid min-h-[calc(100vh-4rem)]"><div className="mx-auto max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
     </div>
+    <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
   </div>
 }
 
 function Brand({ inverse = false }) {
-  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v0.5.0</span></NavLink>
+  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v0.6.0</span></NavLink>
 }
 
 const projectTabs = [['', 'Overview'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Secrets'], ['settings', 'Settings']]

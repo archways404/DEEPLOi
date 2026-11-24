@@ -4,13 +4,13 @@ import { cn, titleCase } from '../lib/utils'
 
 export const Button = forwardRef(function Button({ className, variant = 'primary', size = 'md', loading = false, children, disabled, ...props }, ref) {
   const variants = {
-    primary: 'border border-accent bg-accent text-accent-ink hover:bg-accent-strong hover:border-accent-strong active:translate-y-px disabled:border-border disabled:bg-surface-muted disabled:text-subtle',
-    secondary: 'border border-border-strong bg-surface-raised text-foreground hover:bg-surface-muted hover:border-foreground/40 active:translate-y-px disabled:border-border disabled:bg-surface disabled:text-subtle',
-    ghost: 'border border-transparent bg-transparent text-muted hover:bg-surface-muted hover:text-foreground active:bg-surface-inset disabled:text-subtle',
-    danger: 'border border-danger bg-danger text-accent-ink hover:brightness-110 active:translate-y-px disabled:border-border disabled:bg-danger-soft disabled:text-subtle',
+    primary: 'border border-accent bg-accent text-accent-ink hover:bg-accent-strong hover:border-accent-strong active:translate-y-px disabled:border-border disabled:bg-surface-muted disabled:text-muted',
+    secondary: 'border border-border-strong bg-surface-raised text-foreground hover:bg-surface-muted hover:border-foreground/40 active:translate-y-px disabled:border-border disabled:bg-surface disabled:text-muted',
+    ghost: 'border border-transparent bg-transparent text-muted hover:bg-surface-muted hover:text-foreground active:bg-surface-inset disabled:text-muted',
+    danger: 'border border-danger bg-danger text-accent-ink hover:brightness-110 active:translate-y-px disabled:border-border disabled:bg-danger-soft disabled:text-muted',
   }
   const sizes = { sm: 'min-h-[var(--control-sm)] px-3 text-xs', md: 'min-h-[var(--control-md)] px-4 text-sm', lg: 'min-h-[var(--control-lg)] px-5 text-sm' }
-  return <button ref={ref} className={cn('inline-flex items-center justify-center gap-2 rounded-[var(--radius-sm)] font-semibold transition-[background-color,border-color,color,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)] motion-reduce:transition-none disabled:translate-y-0 disabled:opacity-80', variants[variant], sizes[size], className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
+  return <button ref={ref} className={cn('inline-flex items-center justify-center gap-2 rounded-[var(--radius-sm)] font-semibold transition-[background-color,border-color,color,transform] duration-[var(--duration-fast)] ease-[var(--ease-standard)] motion-reduce:transition-none disabled:translate-y-0', variants[variant], sizes[size], className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
     {loading && <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}{children}
   </button>
 })

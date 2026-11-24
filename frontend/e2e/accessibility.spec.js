@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/applications', '/destinations', '/clusters', '/topology', '/deployments', '/settings']
+const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings']
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.5.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.6.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
     ready: true,
@@ -23,6 +23,10 @@ test.beforeEach(async ({ page }) => {
   } }))
   await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Launchpad', environment_name: 'production', status: 'active', active: true, commit_sha: '0123456789abcdef', engine: 'docker', service_count: 2 }] } }))
   await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/issues', (route) => route.fulfill({ json: { generated_at: new Date().toISOString(), score: 72, counts: { critical: 1, warning: 1, total: 2 }, items: [
+    { id: 'release:one', severity: 'critical', kind: 'release', title: 'Launchpad release failed', summary: 'The candidate did not pass readiness.', context: 'Production environment', suggestion: 'Inspect the release timeline and runtime output before retrying.', status: 'failed', occurred_at: new Date().toISOString(), href: '/projects/project-1/releases/release-1' },
+    { id: 'route:one', severity: 'warning', kind: 'route', title: 'app.example.test needs an operator action', summary: 'The protected route requires guided verification.', context: 'Launchpad', suggestion: 'Complete the protection step and verify it before promotion.', status: 'manual_action_required', occurred_at: new Date().toISOString(), href: '/routes?focus=route-1' },
+  ] } }))
   await page.route('**/api/deployments/deployment-1/logs?**', (route) => route.fulfill({ json: { items: [{ source: 'launchpad-web', available: true, logs: 'INFO server ready on port 8080' }] } }))
   await page.route('**/api/deployments/deployment-1/logs/events?**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [{ id: 'project-1', name: 'Launchpad', description: 'Customer application', status: 'active', environment_count: 2, updated_at: new Date().toISOString(), repository: { owner: 'northstar', name: 'launchpad' }, source_strategy: { kind: 'dockerfile' } }] } }))

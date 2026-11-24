@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.5.0',
+  version: '0.6.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
@@ -23,7 +23,26 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Applications')
-  await expect(navigation.getByText('v0.5.0')).toBeVisible()
+  await expect(navigation.getByText('v0.6.0')).toBeVisible()
+})
+
+test('the command center navigates and starts real workflows from the keyboard', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/routes', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 0, total_requests: 0, recent: [] } }))
+
+  await page.goto('/dashboard')
+  await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
+  await page.keyboard.press('Control+k')
+  const palette = page.getByRole('dialog', { name: 'Command center' })
+  await expect(palette).toBeVisible()
+  await page.getByLabel('Search commands').fill('deploy application')
+  await page.getByLabel('Search commands').press('Enter')
+  await expect(page).toHaveURL(/\/applications\?deploy=true/)
+  await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toBeVisible()
 })
 
 test('applications stay unified across Docker and Kubernetes runtimes', async ({ page }) => {
@@ -70,6 +89,21 @@ test('demo destinations disclose simulated Docker without reporting a false outa
   await expect(page.getByText('Simulated Docker Engine')).toBeVisible()
   await expect(page.getByText('Demo inventory · host socket intentionally disconnected')).toBeVisible()
   await expect(page.getByText('1 ready destination')).toBeVisible()
+})
+
+test('issues turn failures into a prioritized recovery queue', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/issues', (route) => route.fulfill({ json: { generated_at: new Date().toISOString(), score: 72, counts: { critical: 1, warning: 1, total: 2 }, items: [
+    { id: 'release:one', severity: 'critical', kind: 'release', title: 'Studio release failed', summary: 'The candidate did not pass readiness.', context: 'Production environment', suggestion: 'Inspect the release timeline and runtime output before retrying.', status: 'failed', occurred_at: new Date().toISOString(), href: '/projects/project-1/releases/release-1' },
+    { id: 'route:one', severity: 'warning', kind: 'route', title: 'studio.example.test needs an operator action', summary: 'The route requires guided verification.', context: 'Studio', suggestion: 'Complete the protection step and verify it before promotion.', status: 'manual_action_required', occurred_at: new Date().toISOString(), href: '/routes?focus=route-1' },
+  ] } }))
+
+  await page.goto('/issues')
+  await expect(page.getByRole('heading', { name: 'Issues that need a decision' })).toBeVisible()
+  await expect(page.getByText('Studio release failed')).toBeVisible()
+  await page.getByRole('button', { name: 'Warning' }).click()
+  await expect(page.getByText('studio.example.test needs an operator action')).toBeVisible()
+  await expect(page.getByText('Studio release failed')).toBeHidden()
 })
 
 test('a digest-pinned OCI image can be imported without a Git repository', async ({ page }) => {

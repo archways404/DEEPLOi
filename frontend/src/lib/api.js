@@ -66,6 +66,7 @@ export const queries = {
   jobs: () => api('/jobs'),
   audit: () => api('/audit'),
   diagnostics: () => api('/diagnostics'),
+  issues: () => api('/issues'),
   clusters: () => api('/clusters'),
   clusterOverview: (id, namespace = 'all') => api(`/clusters/${id}/overview?namespace=${encodeURIComponent(namespace)}`),
   clusterApplications: (id) => api(`/clusters/${id}/applications`),

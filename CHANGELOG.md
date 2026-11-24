@@ -2,6 +2,33 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.6.0 - 2026-11-24
+
+### Added
+
+- A unified Issues workspace that ranks failed releases, unhealthy runtime services, route drift and manual actions, disconnected clusters, and failed background work by operational severity.
+- Context and a recommended next step for every issue, with direct links into the existing recovery workspace instead of a generic alert feed.
+- A global keyboard-first command center for navigation and workflow actions, including direct entry into the application deployment chooser from `Ctrl`/`Cmd`+`K`.
+
+### Changed
+
+- Issues now sit alongside observability in primary navigation, making detection, explanation, and action a single operator path.
+- Disabled controls retain readable text contrast while continuing to communicate their unavailable state through interaction and surface treatment.
+- Desktop and mobile application chrome expose the same command center without displacing control-plane or demo-state context.
+- Production image builds retain BuildKit package and Rust target caches between source changes while copying only the final binary into the runtime image.
+
+### Verified
+
+- All 35 Rust tests, 9 frontend model/component tests, and 29 Chromium operator/accessibility checks pass on the release sources.
+- The production image builds cleanly, all four Compose definitions validate on Docker 29.8 and Compose 5.5.1, and the live demo reports a healthy v0.6.0 control plane.
+- The running demo authenticates automatically, renders the real aggregated Issues payload, and opens all 13 command-center destinations and actions.
+
+### Known limitations
+
+- Issue links open the owning workspace but do not yet scroll to and highlight every individual resource.
+- Remote standalone Docker engines are not yet modeled as separate SSH-connected destinations.
+- Registry credentials still rely on the Docker daemon credential store rather than a DEPLj-managed credential workflow.
+
 ## 0.5.0 - 2026-11-24
 
 ### Added
