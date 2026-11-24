@@ -791,6 +791,7 @@ export function EnvironmentsPage() {
   const { project } = useOutletContext();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
   const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
   const [form, setForm] = useState({
@@ -832,6 +833,7 @@ export function EnvironmentsPage() {
       }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["environments", project.id] });
+      setCreateGrantReady(false);
       setOpen(false);
     },
   });
@@ -873,6 +875,8 @@ export function EnvironmentsPage() {
   if (query.error || destinations.error || clusters.error)
     return <ErrorState error={query.error || destinations.error || clusters.error} />;
   const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected");
+  const formCluster = connectedClusters.find((cluster) => cluster.id === form.cluster_id);
+  const createNeedsGrant = form.runtime_engine === "kubernetes" && formCluster?.ownership_class === "managed";
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
@@ -957,6 +961,7 @@ export function EnvironmentsPage() {
             </Button>
             <Button
               loading={mutation.isPending}
+              disabled={form.runtime_engine === "kubernetes" && (!form.cluster_id || !form.kubernetes_namespace || (createNeedsGrant && !createGrantReady))}
               onClick={() => mutation.mutate()}
             >
               Add environment
@@ -982,14 +987,14 @@ export function EnvironmentsPage() {
               setForm({ ...form, branch_pattern: e.target.value })
             }
           />
-          <SelectField label="Runtime" value={form.runtime_engine} onChange={(value) => setForm({ ...form, runtime_engine: value, docker_destination_id: "", cluster_id: "", kubernetes_namespace: value === "kubernetes" ? `${project.slug}-${form.slug}` : "" })} options={[{ value: "docker", label: "Docker / Compose", detail: "Run on this host or a connected Docker server" }, { value: "kubernetes", label: "Kubernetes", detail: "Run in a dedicated namespace on one cluster" }]} />
+          <SelectField label="Runtime" value={form.runtime_engine} onChange={(value) => { setCreateGrantReady(false); setForm({ ...form, runtime_engine: value, docker_destination_id: "", cluster_id: "", kubernetes_namespace: value === "kubernetes" ? `${project.slug}-${form.slug}` : "" }); }} options={[{ value: "docker", label: "Docker / Compose", detail: "Run on this host or a connected Docker server" }, { value: "kubernetes", label: "Kubernetes", detail: "Run in a dedicated namespace on one cluster" }]} />
           {form.runtime_engine === "docker" ? <SelectField
             label="Docker destination"
             hint="A release stays pinned to this engine through promotion, rollback, logs, and cleanup."
             value={form.docker_destination_id}
             onChange={(value) => setForm({ ...form, docker_destination_id: value })}
             options={[{ value: "", label: "This DEPLj host" }, ...destinations.data.items.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]}
-          /> : <><SelectField label="Kubernetes cluster" hint="Only successfully tested clusters can receive an environment." value={form.cluster_id} onChange={(value) => setForm({ ...form, cluster_id: value })} options={connectedClusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} /><Input label="Dedicated namespace" value={form.kubernetes_namespace} onChange={(event) => setForm({ ...form, kubernetes_namespace: event.target.value })} hint="System namespaces are blocked. Keep one stable namespace per environment." /></>}
+          /> : <><SelectField label="Kubernetes cluster" hint="Only successfully tested clusters can receive an environment." value={form.cluster_id} onChange={(value) => { setCreateGrantReady(false); setForm({ ...form, cluster_id: value }); }} options={connectedClusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} /><Input label="Dedicated namespace" value={form.kubernetes_namespace} onChange={(event) => { setCreateGrantReady(false); setForm({ ...form, kubernetes_namespace: event.target.value }); }} hint="System namespaces are blocked. Keep one stable namespace per environment." />{createNeedsGrant && <NamespaceGrantReview key={`${form.cluster_id}:${form.kubernetes_namespace}`} clusterId={form.cluster_id} namespace={form.kubernetes_namespace} onReady={setCreateGrantReady} />}</>}
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>
       </Dialog>
@@ -999,9 +1004,45 @@ export function EnvironmentsPage() {
 }
 
 function PlacementDialog({ environment, placement, setPlacement, destinations, clusters, mutation, onClose }) {
-  return <Dialog open={Boolean(environment)} onClose={onClose} title="Configure runtime placement" description={environment ? `Choose where ${environment.name} runs. Existing workloads are not moved until you apply or release through the selected runtime.` : "Choose an environment runtime."} actions={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={mutation.isPending} disabled={!environment || (placement.runtime_engine === "kubernetes" && (!placement.cluster_id || !placement.kubernetes_namespace))} onClick={() => mutation.mutate()}>Save placement</Button></>}>
-    <div className="grid gap-4"><SelectField label="Runtime" value={placement.runtime_engine} onChange={(value) => setPlacement({ runtime_engine: value, docker_destination_id: "", cluster_id: "", kubernetes_namespace: value === "kubernetes" ? `${environment?.project_slug || ''}-${environment?.slug || ''}`.replace(/^-/, '') : "" })} options={[{ value: "docker", label: "Docker / Compose", detail: "Direct host or connected Docker server" }, { value: "kubernetes", label: "Kubernetes", detail: "Connected cluster and dedicated namespace" }]} />{placement.runtime_engine === "docker" ? <SelectField label="Docker destination" value={placement.docker_destination_id} onChange={(value) => setPlacement({ ...placement, docker_destination_id: value, cluster_id: "", kubernetes_namespace: "" })} options={[{ value: "", label: "This DEPLj host" }, ...destinations.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]} /> : <><SelectField label="Kubernetes cluster" value={placement.cluster_id} onChange={(value) => setPlacement({ ...placement, cluster_id: value, docker_destination_id: "" })} options={clusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} /><Input label="Dedicated namespace" value={placement.kubernetes_namespace} onChange={(event) => setPlacement({ ...placement, kubernetes_namespace: event.target.value })} hint="DEPLj rejects default and system namespaces." /></>}{mutation.error && <ErrorState error={mutation.error} />}<div className="rounded-[var(--radius-sm)] border bg-surface-inset p-3 text-xs leading-5 text-muted">Changing placement records operator intent. It does not silently copy containers, delete the old runtime, or move persistent data.</div></div>
+  const [grantReady, setGrantReady] = useState(false);
+  const selectedCluster = clusters.find((cluster) => cluster.id === placement.cluster_id);
+  const managed = placement.runtime_engine === "kubernetes" && selectedCluster?.ownership_class === "managed";
+  function updatePlacement(next) { setGrantReady(false); setPlacement(next); }
+  return <Dialog open={Boolean(environment)} onClose={onClose} title="Configure runtime placement" description={environment ? `Choose where ${environment.name} runs. Existing workloads are not moved until you apply or release through the selected runtime.` : "Choose an environment runtime."} actions={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={mutation.isPending} disabled={!environment || (placement.runtime_engine === "kubernetes" && (!placement.cluster_id || !placement.kubernetes_namespace || (managed && !grantReady)))} onClick={() => mutation.mutate()}>Save placement</Button></>}>
+    <div className="grid gap-4">
+      <SelectField label="Runtime" value={placement.runtime_engine} onChange={(value) => updatePlacement({ runtime_engine: value, docker_destination_id: "", cluster_id: "", kubernetes_namespace: value === "kubernetes" ? `${environment?.project_slug || ''}-${environment?.slug || ''}`.replace(/^-/, '') : "" })} options={[{ value: "docker", label: "Docker / Compose", detail: "Direct host or connected Docker server" }, { value: "kubernetes", label: "Kubernetes", detail: "Connected cluster and dedicated namespace" }]} />
+      {placement.runtime_engine === "docker" ? <SelectField label="Docker destination" value={placement.docker_destination_id} onChange={(value) => updatePlacement({ ...placement, docker_destination_id: value, cluster_id: "", kubernetes_namespace: "" })} options={[{ value: "", label: "This DEPLj host" }, ...destinations.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]} /> : <>
+        <SelectField label="Kubernetes cluster" value={placement.cluster_id} onChange={(value) => updatePlacement({ ...placement, cluster_id: value, docker_destination_id: "" })} options={clusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} />
+        <Input label="Dedicated namespace" value={placement.kubernetes_namespace} onChange={(event) => updatePlacement({ ...placement, kubernetes_namespace: event.target.value })} hint="DEPLj rejects default and system namespaces." />
+      </>}
+      {managed && <NamespaceGrantReview key={`${placement.cluster_id}:${placement.kubernetes_namespace}`} clusterId={placement.cluster_id} namespace={placement.kubernetes_namespace} onReady={setGrantReady} />}
+      {mutation.error && <ErrorState error={mutation.error} />}
+      <div className="rounded-[var(--radius-sm)] border bg-surface-inset p-3 text-xs leading-5 text-muted">Changing placement records operator intent. It does not silently copy containers, delete the old runtime, or move persistent data.</div>
+    </div>
   </Dialog>
+}
+
+function NamespaceGrantReview({ clusterId, namespace, onReady }) {
+  const [confirmation, setConfirmation] = useState("");
+  const grantPlan = useMutation({
+    mutationFn: () => api(`/clusters/${clusterId}/namespace-grants/plan`, { method: "POST", body: { namespace } }),
+    onSuccess: (data) => { setConfirmation(""); grant.reset(); onReady(Boolean(data.already_applied)); },
+  });
+  const grant = useMutation({
+    mutationFn: () => api(`/clusters/${clusterId}/namespace-grants`, { method: "POST", body: { namespace, plan_id: grantPlan.data.plan_id, confirmation } }),
+    onSuccess: () => onReady(true),
+  });
+  const expectedConfirmation = grantPlan.data ? `grant:${clusterId}:${namespace}:${grantPlan.data.plan_id}` : "";
+  return <Card tone="inset" className="p-4">
+    <div className="flex items-start gap-3"><ShieldCheck className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><h3 className="text-sm font-semibold">Scoped namespace access</h3><p className="mt-1 text-xs leading-5 text-muted">Managed credentials start read-only outside <span className="font-mono">deplj-system</span>. Review a namespaced Role and RoleBinding before this environment can be placed.</p></div></div>
+    {!grantPlan.data && <Button className="mt-4 w-full" variant="secondary" loading={grantPlan.isPending} disabled={!namespace} onClick={() => grantPlan.mutate()}>Review namespace grant</Button>}
+    {grantPlan.data && <div className="mt-4 grid gap-3">
+      <div className="grid grid-cols-3 gap-2">{grantPlan.data.resources.map((resource) => <div key={resource} className="rounded-[var(--radius-sm)] border bg-surface px-2 py-2 text-center font-mono text-[0.6875rem] font-semibold">{resource}</div>)}</div>
+      <p className="break-all font-mono text-[0.625rem] leading-5 text-muted">plan {grantPlan.data.plan_id}</p>
+      {grantPlan.data.already_applied ? <div className="rounded-[var(--radius-sm)] bg-success-soft px-3 py-2 text-xs font-semibold text-success"><CheckCircle2 className="mr-2 inline size-3.5" aria-hidden="true" />This exact grant is already applied.</div> : grant.data ? <div className="rounded-[var(--radius-sm)] bg-success-soft px-3 py-2 text-xs font-semibold text-success"><CheckCircle2 className="mr-2 inline size-3.5" aria-hidden="true" />Namespace access verified and recorded.</div> : <><Input label="Type the exact grant confirmation" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} hint={expectedConfirmation} /><Button loading={grant.isPending} disabled={confirmation !== expectedConfirmation} onClick={() => grant.mutate()}>Apply scoped access</Button></>}
+    </div>}
+    {(grantPlan.error || grant.error) && <div className="mt-4"><ErrorState error={grantPlan.error || grant.error} /></div>}
+  </Card>
 }
 
 export function ReleasesPage() {

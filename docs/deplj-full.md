@@ -39,6 +39,8 @@ The Kubernetes UI now drives this contract as a five-stage setup rail: host evid
 
 The helper also defines content-addressed `plan_namespace_grant` and `apply_namespace_grant` operations for post-install application isolation. A grant accepts only a canonical cluster UUID and dedicated non-system DNS namespace, refuses pre-existing namespaces without matching DEPLj ownership labels, and applies a fixed Namespace, Role, and RoleBinding. Permission probes require the control-plane service account to manage workloads, Secrets, and PVCs only inside that namespace while namespace deletion remains denied. The exact confirmation binds cluster, namespace, and plan identities, and the general helper CLI cannot invoke the mutation.
 
+The authenticated control-plane endpoints persist only completed grant evidence and audit the operator. Managed environment placement and application apply both require an applied record for the exact cluster and namespace, and a database uniqueness boundary prevents two environments from claiming the same namespace on one cluster. The environment UI exposes the reviewed resources, full plan identity, exact typed confirmation, already-applied recovery state, and verified completion in both creation and placement workflows. External clusters remain on their separate operator-supplied credential path.
+
 Every future privileged operation must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;
@@ -69,4 +71,4 @@ The database has a separate `managed_cluster_installations` record for helper-ow
 
 ## Remaining acceptance
 
-The helper bootstrap and guided UI do not complete DEPLj Full. Explicit project-namespace bindings, credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The helper bootstrap and guided UI do not complete DEPLj Full. Credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

@@ -121,6 +121,53 @@ test('an environment selects one runtime and binds Kubernetes plans to its clust
   await expect(page.getByRole('button', { name: 'Queue release' })).toBeDisabled()
 })
 
+test('managed cluster placement requires a reviewed namespace grant', async ({ page }) => {
+  await mockDashboard(page)
+  const clusterId = '018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0010'
+  const planId = 'a'.repeat(64)
+  let placementPayload
+  let grantPayload
+  const project = { id: 'project-1', slug: 'studio', name: 'Studio', description: 'Customer application', status: 'active', repository: { provider: 'github', owner: 'northstar', name: 'studio', clone_url: 'https://github.com/northstar/studio.git', default_branch: 'main', private: false }, source_strategy: { kind: 'dockerfile', context: '.', dockerfile: 'Dockerfile', runtime_port: 3000 } }
+  const environment = { id: 'environment-1', project_id: 'project-1', project_name: 'Studio', project_slug: 'studio', name: 'Production', slug: 'production', branch_pattern: 'main', trigger_mode: 'push', auto_deploy: false, approval_required: true, preview_policy: 'candidate', health_path: '/health', readiness_timeout_seconds: 120, retention_count: 5, resource_limits: {}, runtime_engine: 'docker', docker_destination_id: null, cluster_id: null, kubernetes_namespace: null }
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [environment] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: clusterId, name: 'Managed home', provider: 'kubernetes', ownership_class: 'managed', distribution: 'k3s', status: 'connected' }] } }))
+  await page.route('**/api/environments/environment-1', async (route) => {
+    placementPayload = route.request().postDataJSON()
+    await route.fulfill({ json: { id: 'environment-1' } })
+  })
+  await page.route(`**/api/clusters/${clusterId}/namespace-grants/plan`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ namespace: 'studio-production' })
+    await route.fulfill({ json: { schema_version: 1, mode: 'namespace_grant_plan', mutating: false, cluster_id: clusterId, namespace: 'studio-production', plan_id: planId, manifest_sha256: 'b'.repeat(64), resources: ['Namespace', 'Role', 'RoleBinding'], permissions: ['manage_namespaced_workloads', 'manage_namespaced_secrets'], preserves_existing_namespace: true, already_applied: false } })
+  })
+  await page.route(`**/api/clusters/${clusterId}/namespace-grants`, async (route) => {
+    grantPayload = route.request().postDataJSON()
+    await route.fulfill({ status: 201, json: { schema_version: 1, cluster_id: clusterId, namespace: 'studio-production', plan_id: planId, manifest_sha256: 'b'.repeat(64), phase: 'namespace_granted', complete: true, checks: ['namespace_identity', 'deployment_write', 'secret_write', 'storage_claim_write', 'namespace_delete_denied'] } })
+  })
+
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.goto('/projects/project-1/environments')
+  await page.getByRole('button', { name: 'Configure placement' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Configure runtime placement' })
+  await dialog.getByRole('button', { name: /Runtime Docker \/ Compose/ }).click()
+  await dialog.getByRole('option', { name: /Kubernetes Connected cluster/ }).getByRole('button').click()
+  await dialog.getByRole('button', { name: /Kubernetes cluster Choose an option/ }).click()
+  await dialog.getByRole('option', { name: /Managed home managed · k3s/ }).getByRole('button').click()
+  await expect(dialog.getByRole('button', { name: 'Save placement' })).toBeDisabled()
+  await expect(dialog.getByRole('heading', { name: 'Scoped namespace access' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Review namespace grant' }).click()
+  await expect(dialog.getByText('RoleBinding', { exact: true })).toBeVisible()
+  const confirmation = `grant:${clusterId}:studio-production:${planId}`
+  await dialog.getByLabel('Type the exact grant confirmation').fill(confirmation)
+  await dialog.getByRole('button', { name: 'Apply scoped access' }).click()
+  await expect(dialog.getByText('Namespace access verified and recorded.')).toBeVisible()
+  expect(grantPayload).toEqual({ namespace: 'studio-production', plan_id: planId, confirmation })
+  await expect(dialog.getByRole('button', { name: 'Save placement' })).toBeEnabled()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+  await dialog.getByRole('button', { name: 'Save placement' }).click()
+  await expect.poll(() => placementPayload).toMatchObject({ runtime_engine: 'kubernetes', cluster_id: clusterId, kubernetes_namespace: 'studio-production' })
+})
+
 test('a project X-ray traces source ownership to the public route', async ({ page }) => {
   await mockDashboard(page)
   const now = new Date().toISOString()

@@ -35,6 +35,7 @@ use crate::{
     host_credentials::{CompleteRegistrationInput, ProvisionCredentialsInput},
     host_executor::ExecuteInstallInput,
     host_install::InstallPlanInput,
+    host_namespace::{ApplyNamespaceGrantInput, PlanNamespaceGrantInput},
     host_protocol::HostOperation,
     jobs, kubernetes, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
@@ -75,6 +76,14 @@ pub fn router(state: AppState) -> Router {
         .route("/managed-host/verify", post(managed_host_verify))
         .route("/managed-host/register", post(register_managed_cluster))
         .route("/clusters/{id}", delete(disconnect_cluster))
+        .route(
+            "/clusters/{id}/namespace-grants",
+            get(list_namespace_grants).post(apply_namespace_grant),
+        )
+        .route(
+            "/clusters/{id}/namespace-grants/plan",
+            post(plan_namespace_grant),
+        )
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
         .route(
@@ -1502,6 +1511,196 @@ async fn register_managed_cluster(
     ))
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamespaceGrantPlanInput {
+    namespace: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamespaceGrantApplyInput {
+    namespace: String,
+    plan_id: String,
+    confirmation: String,
+}
+
+async fn require_managed_namespace_target(
+    pool: &sqlx::SqlitePool,
+    cluster_id: &str,
+    namespace: &str,
+) -> ApiResult<()> {
+    if !validate_slug(namespace) || is_system_namespace(namespace) {
+        return Err(ApiError::bad_request(
+            "Managed placement requires a dedicated non-system namespace",
+        ));
+    }
+    let row = sqlx::query("SELECT c.ownership_class,c.status,m.lifecycle_status FROM clusters c LEFT JOIN managed_cluster_installations m ON m.cluster_id=c.id WHERE c.id=?")
+        .bind(cluster_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    if row.get::<String, _>("ownership_class") != "managed" {
+        return Err(ApiError::conflict(
+            "Namespace grants are available only for DEPLj-managed clusters",
+        ));
+    }
+    if row.get::<String, _>("status") != "connected"
+        || row.get::<Option<String>, _>("lifecycle_status").as_deref() != Some("healthy")
+    {
+        return Err(ApiError::conflict(
+            "The managed cluster must be connected and healthy before granting a namespace",
+        ));
+    }
+    Ok(())
+}
+
+async fn has_applied_namespace_grant(
+    pool: &sqlx::SqlitePool,
+    cluster_id: &str,
+    namespace: &str,
+) -> ApiResult<bool> {
+    let granted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_namespace_grants WHERE cluster_id=? AND namespace=? AND status='applied'")
+        .bind(cluster_id)
+        .bind(namespace)
+        .fetch_one(pool)
+        .await?;
+    Ok(granted > 0)
+}
+
+async fn plan_namespace_grant(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(cluster_id): Path<String>,
+    axum::Json(input): axum::Json<NamespaceGrantPlanInput>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    let namespace = input.namespace.trim().to_owned();
+    require_managed_namespace_target(&state.db, &cluster_id, &namespace).await?;
+    let mut result =
+        host_client::request(HostOperation::PlanNamespaceGrant(PlanNamespaceGrantInput {
+            cluster_id: cluster_id.clone(),
+            namespace: namespace.clone(),
+        }))
+        .await?;
+    let object = result
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("namespace grant plan was not an object"))?;
+    if object.get("cluster_id").and_then(Value::as_str) != Some(&cluster_id)
+        || object.get("namespace").and_then(Value::as_str) != Some(&namespace)
+    {
+        return Err(anyhow::anyhow!("namespace grant plan identity mismatch").into());
+    }
+    let plan_id = object
+        .get("plan_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("namespace grant plan omitted plan_id"))?;
+    let manifest_sha256 = object
+        .get("manifest_sha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("namespace grant plan omitted manifest_sha256"))?;
+    let already_applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_namespace_grants WHERE cluster_id=? AND namespace=? AND status='applied' AND plan_id=? AND manifest_sha256=?")
+        .bind(&cluster_id)
+        .bind(&namespace)
+        .bind(plan_id)
+        .bind(manifest_sha256)
+        .fetch_one(&state.db)
+        .await?;
+    object.insert("already_applied".into(), json!(already_applied > 0));
+    Ok(axum::Json(result))
+}
+
+async fn apply_namespace_grant(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(cluster_id): Path<String>,
+    axum::Json(input): axum::Json<NamespaceGrantApplyInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let namespace = input.namespace.trim().to_owned();
+    require_managed_namespace_target(&state.db, &cluster_id, &namespace).await?;
+    let result = host_client::request(HostOperation::ApplyNamespaceGrant(
+        ApplyNamespaceGrantInput {
+            cluster_id: cluster_id.clone(),
+            namespace: namespace.clone(),
+            plan_id: input.plan_id.clone(),
+            confirmation: input.confirmation,
+        },
+    ))
+    .await?;
+    if result.get("cluster_id").and_then(Value::as_str) != Some(&cluster_id)
+        || result.get("namespace").and_then(Value::as_str) != Some(&namespace)
+        || result.get("plan_id").and_then(Value::as_str) != Some(&input.plan_id)
+        || result.get("complete").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(anyhow::anyhow!("namespace grant evidence identity mismatch").into());
+    }
+    let manifest_sha256 = result
+        .get("manifest_sha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("namespace grant evidence omitted manifest_sha256"))?;
+    let checks = result.get("checks").cloned().unwrap_or_else(|| json!([]));
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO managed_cluster_namespace_grants(cluster_id,namespace,plan_id,manifest_sha256,status,checks_json,applied_at,created_at,updated_at) VALUES (?,?,?,?,'applied',?,?,?,?) ON CONFLICT(cluster_id,namespace) DO UPDATE SET plan_id=excluded.plan_id,manifest_sha256=excluded.manifest_sha256,status='applied',checks_json=excluded.checks_json,last_error=NULL,applied_at=excluded.applied_at,updated_at=excluded.updated_at")
+        .bind(&cluster_id)
+        .bind(&namespace)
+        .bind(&input.plan_id)
+        .bind(manifest_sha256)
+        .bind(checks.to_string())
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .execute(&state.db)
+        .await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.namespace.grant",
+        "cluster",
+        Some(&cluster_id),
+        "success",
+        json!({"namespace":namespace,"plan_id":input.plan_id,"manifest_sha256":manifest_sha256}),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(result)))
+}
+
+async fn list_namespace_grants(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(cluster_id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM clusters WHERE id=?")
+        .bind(&cluster_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("Cluster not found"));
+    }
+    let rows = sqlx::query("SELECT namespace,plan_id,manifest_sha256,status,checks_json,last_error,applied_at,updated_at FROM managed_cluster_namespace_grants WHERE cluster_id=? ORDER BY namespace")
+        .bind(&cluster_id)
+        .fetch_all(&state.db)
+        .await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "namespace":row.get::<String,_>("namespace"),
+                "plan_id":row.get::<String,_>("plan_id"),
+                "manifest_sha256":row.get::<String,_>("manifest_sha256"),
+                "status":row.get::<String,_>("status"),
+                "checks":serde_json::from_str::<Value>(&row.get::<String,_>("checks_json")).unwrap_or_else(|_|json!([])),
+                "last_error":row.get::<Option<String>,_>("last_error"),
+                "applied_at":row.get::<Option<String>,_>("applied_at"),
+                "updated_at":row.get::<String,_>("updated_at")
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
 fn validate_managed_registration_input(
     input: &ManagedClusterRegistrationInput,
 ) -> Result<(), String> {
@@ -1862,7 +2061,7 @@ async fn validate_application_environment_placement(
     let Some(environment_id) = environment_id else {
         return Ok(None);
     };
-    let placement = sqlx::query("SELECT e.runtime_engine,e.cluster_id,e.kubernetes_namespace,p.slug project_slug FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.id=?")
+    let placement = sqlx::query("SELECT e.runtime_engine,e.cluster_id,e.kubernetes_namespace,p.slug project_slug,c.ownership_class cluster_ownership_class FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.id=?")
         .bind(&environment_id)
         .fetch_optional(pool)
         .await?
@@ -1889,6 +2088,16 @@ async fn validate_application_environment_placement(
     if placement.get::<String, _>("project_slug") != application {
         return Err(ApiError::bad_request(
             "Manifest application name must match the assigned project slug",
+        ));
+    }
+    if placement
+        .get::<Option<String>, _>("cluster_ownership_class")
+        .as_deref()
+        == Some("managed")
+        && !has_applied_namespace_grant(pool, cluster_id, namespace).await?
+    {
+        return Err(ApiError::conflict(
+            "Grant this managed cluster access to the environment namespace before applying",
         ));
     }
     let claimed: Option<String> = sqlx::query_scalar(
@@ -4846,8 +5055,13 @@ fn optional_nonempty(value: Option<String>) -> Option<String> {
 fn is_system_namespace(namespace: &str) -> bool {
     matches!(
         namespace,
-        "default" | "kube-system" | "kube-public" | "kube-node-lease" | "deplj-system"
-    )
+        "default"
+            | "kube-system"
+            | "kube-public"
+            | "kube-node-lease"
+            | "deplj-system"
+            | "deplj-system-acceptance"
+    ) || namespace.starts_with("kube-")
 }
 
 async fn validate_environment_placement_reference(
@@ -4865,18 +5079,34 @@ async fn validate_environment_placement_reference(
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| ApiError::bad_request("Select a Kubernetes cluster"))?;
-            let status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM clusters WHERE id=?")
-                    .bind(cluster_id)
-                    .fetch_optional(&state.db)
-                    .await?;
-            match status.as_deref() {
-                Some("connected") => Ok(()),
-                Some(_) => Err(ApiError::conflict(
-                    "Test the selected Kubernetes cluster successfully before assigning it",
-                )),
-                None => Err(ApiError::bad_request("Kubernetes cluster does not exist")),
+            let cluster = sqlx::query("SELECT status,ownership_class FROM clusters WHERE id=?")
+                .bind(cluster_id)
+                .fetch_optional(&state.db)
+                .await?;
+            let Some(cluster) = cluster else {
+                return Err(ApiError::bad_request("Kubernetes cluster does not exist"));
+            };
+            match cluster.get::<String, _>("status").as_str() {
+                "connected" => {}
+                _ => {
+                    return Err(ApiError::conflict(
+                        "Test the selected Kubernetes cluster successfully before assigning it",
+                    ));
+                }
             }
+            if cluster.get::<String, _>("ownership_class") == "managed" {
+                let namespace = input
+                    .kubernetes_namespace
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if !has_applied_namespace_grant(&state.db, cluster_id, namespace).await? {
+                    return Err(ApiError::conflict(
+                        "Review and apply the managed namespace grant before saving this placement",
+                    ));
+                }
+            }
+            Ok(())
         }
         _ => Err(ApiError::bad_request(
             "Runtime engine must be docker or kubernetes",
@@ -7277,8 +7507,10 @@ mod tests {
         input.docker_destination_id = Some("docker-1".into());
         assert!(validate_environment(&input).is_err());
         input.docker_destination_id = None;
-        input.kubernetes_namespace = Some("kube-system".into());
-        assert!(validate_environment(&input).is_err());
+        for namespace in ["kube-system", "kube-vendor", "deplj-system-acceptance"] {
+            input.kubernetes_namespace = Some(namespace.into());
+            assert!(validate_environment(&input).is_err());
+        }
         input.kubernetes_namespace = Some("studio-production".into());
         input.cluster_id = None;
         assert!(validate_environment(&input).is_err());
@@ -7683,6 +7915,77 @@ mod tests {
                 .get::<String, _>("current_operation_json")
                 .contains("succeeded")
         );
+    }
+
+    #[tokio::test]
+    async fn managed_application_placement_requires_an_applied_namespace_grant() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("managed-namespace-grant.db");
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let cluster_id = "018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0010";
+        sqlx::query("INSERT INTO projects(id,slug,name,status,created_at,updated_at) VALUES ('project-1','studio','Studio','active','now','now')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,status,created_at,updated_at) VALUES (?,'Managed','kubernetes','external','k3s','connected','now','now')")
+            .bind(cluster_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO managed_cluster_installations(cluster_id,helper_instance_id,lifecycle_status,k3s_version,k3s_sha256,created_at,updated_at) VALUES (?,'helper-namespace','healthy','v1.37.2+k3s1',?,'now','now')")
+            .bind(cluster_id).bind("a".repeat(64)).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE clusters SET ownership_class='managed' WHERE id=?")
+            .bind(cluster_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,runtime_engine,cluster_id,kubernetes_namespace,created_at,updated_at) VALUES ('env-1','project-1','Production','production','main','kubernetes',?,'studio-production','now','now')")
+            .bind(cluster_id).execute(&pool).await.unwrap();
+
+        let error = validate_application_environment_placement(
+            &pool,
+            Some("env-1".into()),
+            cluster_id,
+            "studio",
+            "studio-production",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert!(error.message.contains("Grant this managed cluster"));
+        assert!(
+            !has_applied_namespace_grant(&pool, cluster_id, "studio-production")
+                .await
+                .unwrap()
+        );
+
+        sqlx::query("INSERT INTO managed_cluster_namespace_grants(cluster_id,namespace,plan_id,manifest_sha256,status,checks_json,applied_at,created_at,updated_at) VALUES (?,'studio-production',?,?,'applied','[]','now','now','now')")
+            .bind(cluster_id).bind("b".repeat(64)).bind("c".repeat(64)).execute(&pool).await.unwrap();
+        assert!(
+            has_applied_namespace_grant(&pool, cluster_id, "studio-production")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            validate_application_environment_placement(
+                &pool,
+                Some("env-1".into()),
+                cluster_id,
+                "studio",
+                "studio-production",
+            )
+            .await
+            .unwrap(),
+            Some("env-1".into())
+        );
+
+        let duplicate = sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,runtime_engine,cluster_id,kubernetes_namespace,created_at,updated_at) VALUES ('env-2','project-1','Duplicate','duplicate','other','kubernetes',?,'studio-production','now','now')")
+            .bind(cluster_id).execute(&pool).await;
+        assert!(duplicate.is_err());
     }
 
     #[test]
