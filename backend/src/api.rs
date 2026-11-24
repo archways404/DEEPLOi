@@ -4060,7 +4060,7 @@ async fn list_releases(
 }
 
 fn release_json(r: sqlx::sqlite::SqliteRow) -> Value {
-    json!({"id":r.get::<String,_>("id"),"commit_sha":r.get::<String,_>("commit_sha"),"ref_name":r.get::<String,_>("ref_name"),"actor":r.get::<String,_>("actor"),"trigger_kind":r.get::<String,_>("trigger_kind"),"status":r.get::<String,_>("status"),"created_at":r.get::<String,_>("created_at"),"started_at":r.try_get::<Option<String>,_>("started_at").ok().flatten(),"finished_at":r.try_get::<Option<String>,_>("finished_at").ok().flatten(),"environment_name":r.try_get::<String,_>("environment_name").ok(),"environment_slug":r.try_get::<String,_>("environment_slug").ok()})
+    json!({"id":r.get::<String,_>("id"),"commit_sha":r.get::<String,_>("commit_sha"),"ref_name":r.get::<String,_>("ref_name"),"actor":r.get::<String,_>("actor"),"trigger_kind":r.get::<String,_>("trigger_kind"),"status":r.get::<String,_>("status"),"error_category":r.try_get::<Option<String>,_>("error_category").ok().flatten(),"error_message":r.try_get::<Option<String>,_>("error_message").ok().flatten(),"created_at":r.get::<String,_>("created_at"),"started_at":r.try_get::<Option<String>,_>("started_at").ok().flatten(),"finished_at":r.try_get::<Option<String>,_>("finished_at").ok().flatten(),"environment_name":r.try_get::<String,_>("environment_name").ok(),"environment_slug":r.try_get::<String,_>("environment_slug").ok()})
 }
 
 async fn get_release(
@@ -4069,13 +4069,135 @@ async fn get_release(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let r=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug FROM releases r JOIN environments e ON e.id=r.environment_id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
-    let events=sqlx::query("SELECT id,from_status,to_status,message,metadata_json,created_at FROM release_events WHERE release_id=? ORDER BY id").bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<i64,_>("id"),"from_status":x.get::<Option<String>,_>("from_status"),"to_status":x.get::<String,_>("to_status"),"message":x.get::<String,_>("message"),"created_at":x.get::<String,_>("created_at")})).collect::<Vec<_>>();
-    let job_events=sqlx::query("SELECT je.id,je.level,je.event_type,je.message,je.created_at FROM jobs j JOIN job_events je ON je.job_id=j.id WHERE json_extract(j.payload_json,'$.release_id')=? ORDER BY je.id")
-        .bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<i64,_>("id"),"level":x.get::<String,_>("level"),"event_type":x.get::<String,_>("event_type"),"message":x.get::<String,_>("message"),"created_at":x.get::<String,_>("created_at")})).collect::<Vec<_>>();
+    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug FROM releases r JOIN environments e ON e.id=r.environment_id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
+    let release = release_json(row);
+    let events=sqlx::query("SELECT id,from_status,to_status,message,metadata_json,created_at FROM release_events WHERE release_id=? ORDER BY id").bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<i64,_>("id"),"from_status":x.get::<Option<String>,_>("from_status"),"to_status":x.get::<String,_>("to_status"),"message":x.get::<String,_>("message"),"metadata":serde_json::from_str::<Value>(&x.get::<String,_>("metadata_json")).unwrap_or(json!({})),"created_at":x.get::<String,_>("created_at")})).collect::<Vec<_>>();
+    let jobs=sqlx::query("SELECT id,job_type,status,attempts,max_attempts,next_retry_at,error_category,error_message,created_at,updated_at,finished_at FROM jobs WHERE json_extract(payload_json,'$.release_id')=? ORDER BY created_at")
+        .bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<String,_>("id"),"job_type":x.get::<String,_>("job_type"),"status":x.get::<String,_>("status"),"attempts":x.get::<i64,_>("attempts"),"max_attempts":x.get::<i64,_>("max_attempts"),"next_retry_at":x.get::<Option<String>,_>("next_retry_at"),"error_category":x.get::<Option<String>,_>("error_category"),"error_message":x.get::<Option<String>,_>("error_message"),"created_at":x.get::<String,_>("created_at"),"updated_at":x.get::<String,_>("updated_at"),"finished_at":x.get::<Option<String>,_>("finished_at")})).collect::<Vec<_>>();
+    let job_events=sqlx::query("SELECT je.id,je.job_id,j.job_type,je.level,je.event_type,je.message,je.metadata_json,je.created_at FROM jobs j JOIN job_events je ON je.job_id=j.id WHERE json_extract(j.payload_json,'$.release_id')=? ORDER BY je.id")
+        .bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|{
+            let job_type=x.get::<String,_>("job_type");
+            let created_at=x.get::<String,_>("created_at");
+            json!({"id":x.get::<i64,_>("id"),"job_id":x.get::<String,_>("job_id"),"job_type":job_type,"stage":release_stage_for_event(&job_type,&created_at,&events),"level":x.get::<String,_>("level"),"event_type":x.get::<String,_>("event_type"),"message":x.get::<String,_>("message"),"metadata":serde_json::from_str::<Value>(&x.get::<String,_>("metadata_json")).unwrap_or(json!({})),"created_at":created_at})
+        }).collect::<Vec<_>>();
+    let pipeline = build_release_pipeline(&release, &events, &jobs);
     Ok(axum::Json(
-        json!({"release":release_json(r),"events":events,"job_events":job_events}),
+        json!({"release":release,"events":events,"jobs":jobs,"job_events":job_events,"pipeline":pipeline}),
     ))
+}
+
+fn release_stage_for_event(job_type: &str, created_at: &str, events: &[Value]) -> &'static str {
+    if job_type == "release.promote" || job_type == "release.rollback" {
+        return "promote";
+    }
+    let status = events
+        .iter()
+        .filter(|event| {
+            event["created_at"]
+                .as_str()
+                .is_some_and(|time| time <= created_at)
+        })
+        .filter_map(|event| event["to_status"].as_str())
+        .next_back();
+    match status {
+        Some("validating") => "validate",
+        Some("building" | "built") => "build",
+        Some("staging") => "stage",
+        Some("verifying" | "ready") => "verify",
+        Some("promoting" | "active" | "retired" | "rolled_back") => "promote",
+        _ => "source",
+    }
+}
+
+fn build_release_pipeline(release: &Value, events: &[Value], jobs: &[Value]) -> Value {
+    let definitions = [
+        ("source", "Source", "fetching", "validating"),
+        ("validate", "Validate", "validating", "building"),
+        ("build", "Build", "building", "built"),
+        ("stage", "Stage", "staging", "verifying"),
+        ("verify", "Verify", "verifying", "ready"),
+        ("promote", "Promote", "promoting", "active"),
+    ];
+    let terminal = release["status"].as_str().unwrap_or("queued");
+    let latest_started = definitions
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, start, _))| events.iter().any(|event| event["to_status"] == **start))
+        .map(|(index, _)| index)
+        .next_back();
+    let pipeline_job = jobs
+        .iter()
+        .find(|job| job["job_type"] == "release.pipeline");
+    let stages = definitions
+        .iter()
+        .enumerate()
+        .map(|(index, (id, label, start_status, success_status))| {
+            let stage_job = if *id == "promote" {
+                jobs.iter().rev().find(|job| {
+                    matches!(
+                        job["job_type"].as_str(),
+                        Some("release.promote" | "release.rollback")
+                    )
+                })
+            } else {
+                pipeline_job
+            };
+            let started_at = events.iter().find(|event| event["to_status"] == *start_status).and_then(|event| event["created_at"].as_str());
+            let finished_at = events.iter().find(|event| event["to_status"] == *success_status).and_then(|event| event["created_at"].as_str());
+            let job_status = stage_job.and_then(|job| job["status"].as_str());
+            let state = if finished_at.is_some() {
+                "succeeded"
+            } else if started_at.is_some() {
+                if latest_started == Some(index) && (terminal == "failed" || job_status == Some("failed")) { "failed" }
+                else if latest_started == Some(index) && (terminal == "canceled" || job_status == Some("canceled")) { "canceled" }
+                else { "running" }
+            } else if matches!(terminal, "failed" | "canceled" | "superseded") && latest_started.is_some_and(|latest| index > latest) {
+                "skipped"
+            } else {
+                "queued"
+            };
+            let running_finished = (state == "running").then(|| Utc::now().to_rfc3339());
+            let inferred_finished = if matches!(state, "failed" | "canceled") {
+                stage_job
+                    .and_then(|job| job["finished_at"].as_str())
+                    .or_else(|| release["finished_at"].as_str())
+            } else {
+                running_finished.as_deref()
+            };
+            let effective_finished = finished_at.or(inferred_finished);
+            let duration_ms = stage_duration_ms(started_at, effective_finished);
+            json!({
+                "id":id,"label":label,"state":state,"started_at":started_at,"finished_at":effective_finished,"duration_ms":duration_ms,
+                "job_status":job_status,
+                "attempt":stage_job.and_then(|job|job["attempts"].as_i64()).unwrap_or(0),
+                "max_attempts":stage_job.and_then(|job|job["max_attempts"].as_i64()).unwrap_or(0),
+                "next_retry_at":stage_job.and_then(|job|job["next_retry_at"].as_str()),
+                "failure":(state == "failed").then(||json!({
+                    "category":stage_job.and_then(|job|job["error_category"].as_str()).or_else(||release["error_category"].as_str()),
+                    "message":stage_job.and_then(|job|job["error_message"].as_str()).or_else(||release["error_message"].as_str())
+                })),
+                "next_action":if state == "failed" && *id == "promote" { "Keep the current route unchanged. Resolve the ingress or health failure before retrying promotion." } else if state == "failed" { "Correct this stage's failure, then create a release for the corrected immutable revision." } else { "" }
+            })
+        })
+        .collect::<Vec<_>>();
+    let active_stage = stages
+        .iter()
+        .find(|stage| stage["state"] == "running" || stage["state"] == "failed")
+        .and_then(|stage| stage["id"].as_str());
+    let pipeline_status = if stages.iter().any(|stage| stage["state"] == "failed") {
+        "failed"
+    } else if stages.iter().any(|stage| stage["state"] == "canceled") {
+        "canceled"
+    } else {
+        terminal
+    };
+    json!({"stages":stages,"active_stage":active_stage,"status":pipeline_status})
+}
+
+fn stage_duration_ms(started_at: Option<&str>, finished_at: Option<&str>) -> Option<i64> {
+    let started = chrono::DateTime::parse_from_rfc3339(started_at?).ok()?;
+    let finished = chrono::DateTime::parse_from_rfc3339(finished_at?).ok()?;
+    Some((finished - started).num_milliseconds().max(0))
 }
 
 async fn promote_release(
@@ -5368,6 +5490,146 @@ fn rows_json(rows: Vec<sqlx::sqlite::SqliteRow>, columns: &[&str]) -> Vec<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_pipeline_reports_named_stage_outcomes_and_durations() {
+        let release = json!({"status":"ready","error_category":null,"error_message":null});
+        let events = vec![
+            json!({"to_status":"fetching","created_at":"2026-11-24T10:00:00Z"}),
+            json!({"to_status":"validating","created_at":"2026-11-24T10:00:02Z"}),
+            json!({"to_status":"building","created_at":"2026-11-24T10:00:03Z"}),
+            json!({"to_status":"built","created_at":"2026-11-24T10:00:13Z"}),
+            json!({"to_status":"staging","created_at":"2026-11-24T10:00:14Z"}),
+            json!({"to_status":"verifying","created_at":"2026-11-24T10:00:18Z"}),
+            json!({"to_status":"ready","created_at":"2026-11-24T10:00:20Z"}),
+        ];
+        let jobs = vec![json!({"job_type":"release.pipeline","attempts":1,"max_attempts":3})];
+
+        let pipeline = build_release_pipeline(&release, &events, &jobs);
+        let stages = pipeline["stages"].as_array().unwrap();
+
+        assert_eq!(stages.len(), 6);
+        assert_eq!(stages[0]["id"], "source");
+        assert_eq!(stages[0]["state"], "succeeded");
+        assert_eq!(stages[0]["duration_ms"], 2_000);
+        assert_eq!(stages[2]["id"], "build");
+        assert_eq!(stages[2]["duration_ms"], 10_000);
+        assert_eq!(stages[4]["state"], "succeeded");
+        assert_eq!(stages[5]["state"], "queued");
+        assert_eq!(stages[5]["attempt"], 0);
+        assert_eq!(pipeline["active_stage"], Value::Null);
+    }
+
+    #[test]
+    fn release_pipeline_surfaces_a_terminal_promotion_job_failure() {
+        let release = json!({"status":"promoting","error_category":null,"error_message":null});
+        let events = vec![
+            json!({"to_status":"fetching","created_at":"2026-11-24T10:00:00Z"}),
+            json!({"to_status":"validating","created_at":"2026-11-24T10:00:02Z"}),
+            json!({"to_status":"building","created_at":"2026-11-24T10:00:03Z"}),
+            json!({"to_status":"built","created_at":"2026-11-24T10:00:13Z"}),
+            json!({"to_status":"staging","created_at":"2026-11-24T10:00:14Z"}),
+            json!({"to_status":"verifying","created_at":"2026-11-24T10:00:18Z"}),
+            json!({"to_status":"ready","created_at":"2026-11-24T10:00:20Z"}),
+            json!({"to_status":"promoting","created_at":"2026-11-24T10:00:21Z"}),
+        ];
+        let jobs = vec![
+            json!({"job_type":"release.pipeline","status":"succeeded","attempts":1,"max_attempts":1}),
+            json!({
+                "job_type":"release.promote",
+                "status":"failed",
+                "attempts":3,
+                "max_attempts":3,
+                "error_category":"execution",
+                "error_message":"nginx reload rejected the candidate",
+                "finished_at":"2026-11-24T10:00:30Z"
+            }),
+        ];
+
+        let pipeline = build_release_pipeline(&release, &events, &jobs);
+        let promote = &pipeline["stages"][5];
+
+        assert_eq!(promote["state"], "failed");
+        assert_eq!(promote["attempt"], 3);
+        assert_eq!(promote["duration_ms"], 9_000);
+        assert_eq!(promote["failure"]["category"], "execution");
+        assert_eq!(
+            promote["failure"]["message"],
+            "nginx reload rejected the candidate"
+        );
+        assert_eq!(pipeline["active_stage"], "promote");
+        assert_eq!(pipeline["status"], "failed");
+    }
+
+    #[test]
+    fn release_pipeline_preserves_retry_context_for_the_active_stage() {
+        let release = json!({"status":"promoting","error_category":null,"error_message":null});
+        let events = vec![json!({"to_status":"promoting","created_at":"2026-11-24T10:00:21Z"})];
+        let jobs = vec![json!({
+            "job_type":"release.promote",
+            "status":"retrying",
+            "attempts":2,
+            "max_attempts":3,
+            "next_retry_at":"2026-11-24T10:00:40Z"
+        })];
+
+        let pipeline = build_release_pipeline(&release, &events, &jobs);
+        let promote = &pipeline["stages"][5];
+
+        assert_eq!(promote["state"], "running");
+        assert_eq!(promote["job_status"], "retrying");
+        assert_eq!(promote["attempt"], 2);
+        assert_eq!(promote["max_attempts"], 3);
+        assert_eq!(promote["next_retry_at"], "2026-11-24T10:00:40Z");
+    }
+
+    #[test]
+    fn release_pipeline_pins_failure_to_the_last_started_stage() {
+        let release = json!({
+            "status":"failed",
+            "error_category":"build_failed",
+            "error_message":"npm exited with status 1",
+            "finished_at":"2026-11-24T10:00:13Z"
+        });
+        let events = vec![
+            json!({"to_status":"fetching","created_at":"2026-11-24T10:00:00Z"}),
+            json!({"to_status":"validating","created_at":"2026-11-24T10:00:02Z"}),
+            json!({"to_status":"building","created_at":"2026-11-24T10:00:03Z"}),
+        ];
+        let jobs = vec![json!({"job_type":"release.pipeline","attempts":3,"max_attempts":3})];
+
+        let pipeline = build_release_pipeline(&release, &events, &jobs);
+        let stages = pipeline["stages"].as_array().unwrap();
+
+        assert_eq!(stages[0]["state"], "succeeded");
+        assert_eq!(stages[1]["state"], "succeeded");
+        assert_eq!(stages[2]["state"], "failed");
+        assert_eq!(stages[2]["failure"]["category"], "build_failed");
+        assert_eq!(stages[2]["failure"]["message"], "npm exited with status 1");
+        assert_eq!(stages[2]["duration_ms"], 10_000);
+        assert_eq!(stages[2]["attempt"], 3);
+        assert_eq!(stages[3]["state"], "skipped");
+        assert_eq!(stages[5]["state"], "skipped");
+        assert_eq!(pipeline["active_stage"], "build");
+    }
+
+    #[test]
+    fn release_job_events_are_assigned_to_the_active_stage() {
+        let events = vec![
+            json!({"to_status":"fetching","created_at":"2026-11-24T10:00:00Z"}),
+            json!({"to_status":"validating","created_at":"2026-11-24T10:00:02Z"}),
+            json!({"to_status":"building","created_at":"2026-11-24T10:00:03Z"}),
+        ];
+
+        assert_eq!(
+            release_stage_for_event("release.pipeline", "2026-11-24T10:00:04Z", &events),
+            "build"
+        );
+        assert_eq!(
+            release_stage_for_event("release.promote", "2026-11-24T10:00:04Z", &events),
+            "promote"
+        );
+    }
 
     #[test]
     fn compose_log_targets_are_named_sorted_and_bounded() {

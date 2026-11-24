@@ -64,6 +64,7 @@ async fn command_version(program: &str, args: &[&str]) -> Result<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandOutput {
     pub success: bool,
+    pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -106,6 +107,7 @@ pub async fn run_safe(
     }
     Ok(CommandOutput {
         success: status.success(),
+        exit_code: status.code(),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })

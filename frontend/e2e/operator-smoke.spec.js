@@ -105,6 +105,53 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
   await expect(page.getByText('studio.example.test/', { exact: true })).toBeVisible()
 })
 
+test('a failed release exposes its stage, diagnosis, and syntax-aware build log', async ({ page }) => {
+  await mockDashboard(page)
+  const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', source_strategy_version: 1, repository: { provider: 'github', owner: 'northstar', name: 'studio', default_branch: 'main', private: true }, source_strategy: { kind: 'dockerfile' } }
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/releases/release-1', (route) => route.fulfill({ json: {
+    release: { id: 'release-1', commit_sha: 'd34db33fd34db33fd34db33fd34db33fd34db33f', ref_name: 'main', actor: 'owner', trigger_kind: 'manual', status: 'failed', error_category: 'build_failed', error_message: 'npm exited with status 1', environment_name: 'Production', created_at: '2026-11-24T10:00:00Z', started_at: '2026-11-24T10:00:00Z', finished_at: '2026-11-24T10:00:13Z' },
+    events: [
+      { id: 1, to_status: 'queued', message: 'Release queued', created_at: '2026-11-24T10:00:00Z' },
+      { id: 2, to_status: 'fetching', message: 'Fetching immutable source', created_at: '2026-11-24T10:00:01Z' },
+      { id: 3, to_status: 'validating', message: 'Validating source configuration', created_at: '2026-11-24T10:00:03Z' },
+      { id: 4, to_status: 'building', message: 'Building container image', created_at: '2026-11-24T10:00:04Z' },
+      { id: 5, to_status: 'failed', message: 'Build command failed', created_at: '2026-11-24T10:00:13Z' },
+    ],
+    jobs: [{ id: 'job-1', job_type: 'release.pipeline', status: 'failed', attempts: 1, max_attempts: 3 }],
+    job_events: [
+      { id: 1, stage: 'source', level: 'info', event_type: 'started', message: 'git checkout d34db33f', metadata: { program: 'git', stream: 'stdout' }, created_at: '2026-11-24T10:00:01Z' },
+      { id: 2, stage: 'build', level: 'info', event_type: 'process_output', message: 'npm run build', metadata: { program: 'npm', stream: 'stdout' }, created_at: '2026-11-24T10:00:04Z' },
+      { id: 3, stage: 'build', level: 'error', event_type: 'process_output', message: 'npm ERR! TypeScript compilation failed\nexited with status 1', metadata: { program: 'npm', stream: 'stderr' }, created_at: '2026-11-24T10:00:12Z' },
+    ],
+    pipeline: { status: 'failed', active_stage: 'build', stages: [
+      { id: 'source', label: 'Source', state: 'succeeded', duration_ms: 2000, attempt: 1, max_attempts: 3 },
+      { id: 'validate', label: 'Validate', state: 'succeeded', duration_ms: 1000, attempt: 1, max_attempts: 3 },
+      { id: 'build', label: 'Build', state: 'failed', duration_ms: 9000, attempt: 1, max_attempts: 3, failure: { category: 'build_failed', message: 'npm exited with status 1' }, next_action: 'Correct this stage failure, then create a release for the corrected immutable revision.' },
+      { id: 'stage', label: 'Stage', state: 'skipped', duration_ms: null, attempt: 1, max_attempts: 3 },
+      { id: 'verify', label: 'Verify', state: 'skipped', duration_ms: null, attempt: 1, max_attempts: 3 },
+      { id: 'promote', label: 'Promote', state: 'skipped', duration_ms: null, attempt: 1, max_attempts: 3 },
+    ] },
+  } }))
+
+  await page.goto('/projects/project-1/releases/release-1')
+  await expect(page.getByRole('heading', { name: 'Step timeline' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Build, failed, 9s/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Build Failed' })).toBeVisible()
+  await expect(page.getByText('1 of 3')).toBeVisible()
+  await page.getByRole('button', { name: /Build, failed, 9s/ }).focus()
+  await page.keyboard.press('Enter')
+  const terminal = page.getByRole('region', { name: 'release.d34db33f.build live terminal' })
+  await expect(terminal.getByRole('status')).toContainText('polling')
+  await expect(terminal.getByRole('log')).toContainText('npm ERR! TypeScript compilation failed')
+  await expect(terminal.getByRole('button', { name: 'Copy' })).toBeVisible()
+  await expect(terminal.getByRole('button', { name: 'Save' })).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Step timeline' })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
 test('destinations keep direct Docker placement first-class', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, dependencies: [{ name: 'docker', available: true, version: 'Docker 29.1.1' }], host_address: '192.0.2.10', port_range: { start: 22000, end: 22999 } } }))

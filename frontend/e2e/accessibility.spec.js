@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings']
+const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings', '/projects/project-1/releases/release-1']
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '1.0.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
@@ -32,6 +32,21 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/deployments/deployment-1/logs?**', (route) => route.fulfill({ json: { items: [{ source: 'launchpad-web', available: true, logs: 'INFO server ready on port 8080' }] } }))
   await page.route('**/api/deployments/deployment-1/logs/events?**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [{ id: 'project-1', name: 'Launchpad', description: 'Customer application', status: 'active', environment_count: 2, updated_at: new Date().toISOString(), repository: { owner: 'northstar', name: 'launchpad' }, source_strategy: { kind: 'dockerfile' } }] } }))
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Launchpad', slug: 'launchpad', status: 'active', repository: { provider: 'github', owner: 'northstar', name: 'launchpad', default_branch: 'main', private: true }, source_strategy: { kind: 'dockerfile' } } }))
+  await page.route('**/api/releases/release-1', (route) => route.fulfill({ json: {
+    release: { id: 'release-1', commit_sha: '0123456789abcdef0123456789abcdef01234567', ref_name: 'main', actor: 'owner', trigger_kind: 'manual', status: 'failed', error_category: 'build_failed', error_message: 'The production build exited with status 1.', environment_name: 'Production', created_at: '2026-11-24T10:00:00Z', started_at: '2026-11-24T10:00:00Z', finished_at: '2026-11-24T10:00:13Z' },
+    events: [{ id: 1, to_status: 'building', message: 'Building container image', created_at: '2026-11-24T10:00:04Z' }, { id: 2, to_status: 'failed', message: 'Build command failed', created_at: '2026-11-24T10:00:13Z' }],
+    jobs: [{ id: 'job-1', job_type: 'release.pipeline', status: 'failed', attempts: 1, max_attempts: 3 }],
+    job_events: [{ id: 1, stage: 'build', level: 'error', event_type: 'process_output', message: 'npm ERR! TypeScript compilation failed', metadata: { program: 'npm', stream: 'stderr', exit_code: 1 }, created_at: '2026-11-24T10:00:12Z' }],
+    pipeline: { status: 'failed', active_stage: 'build', stages: [
+      { id: 'source', label: 'Source', state: 'succeeded', duration_ms: 2000, attempt: 1, max_attempts: 3 },
+      { id: 'validate', label: 'Validate', state: 'succeeded', duration_ms: 1000, attempt: 1, max_attempts: 3 },
+      { id: 'build', label: 'Build', state: 'failed', duration_ms: 9000, attempt: 1, max_attempts: 3, failure: { category: 'build_failed', message: 'The production build exited with status 1.' }, next_action: 'Correct this stage failure, then create a release for the corrected immutable revision.' },
+      { id: 'stage', label: 'Stage', state: 'skipped', duration_ms: null, attempt: 1, max_attempts: 3 },
+      { id: 'verify', label: 'Verify', state: 'skipped', duration_ms: null, attempt: 1, max_attempts: 3 },
+      { id: 'promote', label: 'Promote', state: 'skipped', duration_ms: null, attempt: 0, max_attempts: 0 },
+    ] },
+  } }))
   await page.route('**/api/routes', (route) => route.fulfill({ json: { items: [{ id: 'route-1', domain: 'app.example.test', path: '/', tls_mode: 'managed', protection_mode: 'public', project_name: 'Launchpad', status: 'active' }] } }))
   await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 0, total_requests: 20, recent: [{ id: 'one', duration_ms: 4.2 }, { id: 'two', duration_ms: 5.4 }] } }))
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))

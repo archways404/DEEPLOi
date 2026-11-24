@@ -1313,7 +1313,7 @@ async fn run_checked(
             "info",
             "process_output",
             &bounded(&stdout),
-            json!({"program":program,"stream":"stdout"}),
+            json!({"program":program,"stream":"stdout","exit_code":output.exit_code}),
         )
         .await?;
     }
@@ -1321,15 +1321,30 @@ async fn run_checked(
         event(
             state,
             job_id,
-            "info",
+            if output.success { "info" } else { "error" },
             "process_output",
             &bounded(&stderr),
-            json!({"program":program,"stream":"stderr"}),
+            json!({"program":program,"stream":"stderr","exit_code":output.exit_code}),
         )
         .await?;
     }
     if !output.success {
-        bail!("{program} failed: {}", bounded(&stderr));
+        let exit_status = output
+            .exit_code
+            .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+        event(
+            state,
+            job_id,
+            "error",
+            "process_failed",
+            &format!("{program} exited with status {exit_status}"),
+            json!({"program":program,"exit_code":output.exit_code}),
+        )
+        .await?;
+        bail!(
+            "{program} exited with status {exit_status}: {}",
+            bounded(&stderr)
+        );
     }
     Ok(stdout)
 }

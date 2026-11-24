@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDownToLine, Check, Copy, Download, Pause, Play, Search, TerminalSquare, Wifi, WifiOff } from 'lucide-react'
+import { ArrowDownToLine, Check, Copy, Download, FileText, Pause, Play, RefreshCw, Search, TerminalSquare, Wifi, WifiOff } from 'lucide-react'
 import { Button, Input } from './ui'
 import { cn } from '../lib/utils'
 
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g')
 const STREAM_REFRESH_SECONDS = 2
 
-export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.console', compact = false }) {
+export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.console', compact = false, polling = false }) {
   const [snapshot, setSnapshot] = useState(null)
   const [paused, setPaused] = useState(false)
   const [follow, setFollow] = useState(true)
-  const [connection, setConnection] = useState('connecting')
+  const [connection, setConnection] = useState(streamUrl ? 'connecting' : polling ? 'polling' : 'snapshot')
   const [source, setSource] = useState('all')
   const [filter, setFilter] = useState('')
   const [copied, setCopied] = useState(false)
+  const [frozenEntries, setFrozenEntries] = useState(null)
   const viewportRef = useRef(null)
 
   useEffect(() => {
@@ -37,9 +38,11 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
     return () => stream.close()
   }, [paused, streamUrl])
 
-  const entries = snapshot?.items || initialEntries
-  const sources = useMemo(() => entries.map((entry) => entry.source), [entries])
-  const lines = useMemo(() => buildLines(entries, source, filter), [entries, source, filter])
+  const latestEntries = snapshot?.items || initialEntries
+  const entries = paused && frozenEntries ? frozenEntries : latestEntries
+  const sources = useMemo(() => [...new Set(entries.map((entry) => entry.source))], [entries])
+  const activeSource = source === 'all' || sources.includes(source) ? source : 'all'
+  const lines = useMemo(() => buildLines(entries, activeSource, filter), [entries, activeSource, filter])
 
   useEffect(() => {
     if (follow && viewportRef.current) viewportRef.current.scrollTop = viewportRef.current.scrollHeight
@@ -49,6 +52,12 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
     await navigator.clipboard.writeText(lines.map((line) => line.text).join('\n'))
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1400)
+  }
+
+  function togglePaused() {
+    if (paused) setFrozenEntries(null)
+    else setFrozenEntries(latestEntries)
+    setPaused((value) => !value)
   }
 
   function downloadOutput() {
@@ -67,12 +76,12 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
       <div className="flex min-w-0 items-center gap-2">
         <TerminalSquare className="size-4 shrink-0 text-accent" aria-hidden="true" />
         <span className="truncate font-mono text-xs font-semibold">{title}</span>
-        <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2 py-1 font-mono text-[0.625rem] uppercase tracking-[0.08em]', state === 'live' ? 'bg-success-soft text-success' : state === 'paused' ? 'bg-warning-soft text-warning' : 'bg-danger-soft text-danger')} role="status">
-          {state === 'live' ? <Wifi className="size-3" aria-hidden="true" /> : <WifiOff className="size-3" aria-hidden="true" />}{state}
+        <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2 py-1 font-mono text-[0.625rem] uppercase tracking-[0.08em]', state === 'live' ? 'bg-success-soft text-success' : state === 'paused' ? 'bg-warning-soft text-warning' : ['polling', 'snapshot'].includes(state) ? 'bg-info-soft text-info' : 'bg-danger-soft text-danger')} role="status">
+          {state === 'live' ? <Wifi className="size-3" aria-hidden="true" /> : state === 'polling' ? <RefreshCw className="size-3" aria-hidden="true" /> : state === 'snapshot' ? <FileText className="size-3" aria-hidden="true" /> : <WifiOff className="size-3" aria-hidden="true" />}{state}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Terminal controls">
-        <Button variant="ghost" size="sm" aria-pressed={paused} onClick={() => setPaused((value) => !value)} className="text-sidebar-muted hover:bg-sidebar hover:text-sidebar-foreground">
+        <Button variant="ghost" size="sm" aria-pressed={paused} onClick={togglePaused} className="text-sidebar-muted hover:bg-sidebar hover:text-sidebar-foreground">
           {paused ? <Play className="size-3.5" aria-hidden="true" /> : <Pause className="size-3.5" aria-hidden="true" />}{paused ? 'Resume' : 'Pause'}
         </Button>
         <Button variant="ghost" size="sm" aria-pressed={follow} onClick={() => setFollow((value) => !value)} className="text-sidebar-muted hover:bg-sidebar hover:text-sidebar-foreground">
@@ -89,8 +98,8 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
 
     <div className="grid gap-2 border-b border-sidebar-raised px-3 py-2.5 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,22rem)] lg:items-center">
       <div className="scroll-cue flex min-w-0 gap-1 overflow-x-auto" role="group" aria-label="Log sources">
-        <SourceButton selected={source === 'all'} onClick={() => setSource('all')}>All sources</SourceButton>
-        {sources.map((item) => <SourceButton key={item} selected={source === item} onClick={() => setSource(item)}>{item}</SourceButton>)}
+        <SourceButton selected={activeSource === 'all'} onClick={() => setSource('all')}>All sources</SourceButton>
+        {sources.map((item) => <SourceButton key={item} selected={activeSource === item} onClick={() => setSource(item)}>{item}</SourceButton>)}
       </div>
       <div className="relative min-w-0">
         <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-sidebar-muted" aria-hidden="true" />
@@ -127,19 +136,22 @@ function buildLines(entries, source, filter) {
 }
 
 function highlightLine(line) {
-  const tokens = line.split(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z|\b(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bstatus=\d{3}\b)/g)
+  const tokens = line.split(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z|\b(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bstatus=\d{3}\b|\[(?:source|validate|build|stage|verify|promote)\]|\b(?:cargo|npm|pnpm|yarn|docker|git|kubectl|helm)\b|\bexit(?:ed)?(?: with)? (?:code|status)[=: ]+\d+\b)/gi)
   return tokens.map((token, index) => {
     let className = 'text-sidebar-foreground'
     if (/^\d{4}-/.test(token)) className = 'text-sidebar-muted'
-    else if (/^(TRACE|DEBUG)$/.test(token)) className = 'text-subtle'
-    else if (token === 'INFO') className = 'text-info'
-    else if (token === 'WARN') className = 'text-warning'
-    else if (/^(ERROR|FATAL)$/.test(token)) className = 'font-semibold text-danger'
-    else if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(token)) className = 'font-semibold text-accent'
+    else if (/^(TRACE|DEBUG)$/i.test(token)) className = 'text-subtle'
+    else if (/^INFO$/i.test(token)) className = 'text-info'
+    else if (/^WARN$/i.test(token)) className = 'text-warning'
+    else if (/^(ERROR|FATAL)$/i.test(token)) className = 'font-semibold text-danger'
+    else if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(token)) className = 'font-semibold text-accent'
     else if (/^status=/.test(token)) {
       const status = Number(token.slice(7))
       className = status >= 500 ? 'font-semibold text-danger' : status >= 400 ? 'font-semibold text-warning' : 'font-semibold text-success'
     }
+    else if (/^\[(source|validate|build|stage|verify|promote)\]$/i.test(token)) className = 'font-semibold text-accent'
+    else if (/^(cargo|npm|pnpm|yarn|docker|git|kubectl|helm)$/i.test(token)) className = 'font-semibold text-info'
+    else if (/^exit(?:ed)?(?: with)? (code|status)/i.test(token)) className = /[=: ]0$/.test(token) ? 'font-semibold text-success' : 'font-semibold text-danger'
     return <span key={`${token}-${index}`} className={className}>{token}</span>
   })
 }

@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LiveTerminal } from './live-terminal'
 
@@ -31,5 +31,25 @@ describe('live terminal', () => {
 
     expect(screen.getByText('ERROR')).toHaveClass('text-danger')
     expect(screen.getByText('status=500')).toHaveClass('text-danger')
+  })
+
+  it('freezes polled build output while paused and highlights build semantics', () => {
+    const first = [{ source: 'build', available: true, logs: '2026-11-24T10:00:00.000Z INFO [build] npm exited with status 0' }]
+    const second = [{ source: 'build', available: true, logs: '2026-11-24T10:00:02.000Z ERROR [build] npm exited with status 1' }]
+    const { rerender } = render(<LiveTerminal title="release.test.build" polling initialEntries={first} />)
+    const terminal = within(screen.getByRole('region', { name: 'release.test.build live terminal' }))
+
+    expect(terminal.getByRole('status')).toHaveTextContent('polling')
+    expect(terminal.getByText('[build]')).toHaveClass('text-accent')
+    expect(terminal.getByText('npm')).toHaveClass('text-info')
+    expect(terminal.getByText('exited with status 0')).toHaveClass('text-success')
+
+    fireEvent.click(terminal.getByRole('button', { name: 'Pause' }))
+    rerender(<LiveTerminal title="release.test.build" polling initialEntries={second} />)
+    expect(terminal.getByText('exited with status 0')).toBeInTheDocument()
+    expect(terminal.queryByText('exited with status 1')).not.toBeInTheDocument()
+
+    fireEvent.click(terminal.getByRole('button', { name: 'Resume' }))
+    expect(terminal.getByText('exited with status 1')).toHaveClass('text-danger')
   })
 })

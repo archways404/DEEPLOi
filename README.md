@@ -21,7 +21,7 @@ Version 1.0.0 is the first production-ready DEPLj release. Its reproducible disp
 - GitHub, Nginx UI, and VoidAuth connection/capability probes. VoidAuth falls back to explicit manual action when no safe service credential exists.
 - Idempotent Nginx UI managed-ingress writes with stable ownership, dry-run previews, multi-path hosts, observed state, and traffic switching before active-release mutation.
 - Managed route removal that updates shared multi-path ingresses or deletes the final owned ingress before releasing its external-resource record, allowing safe project cleanup without orphaned proxy configuration.
-- React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
+- React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, inspectable release pipelines, and server-sent updates.
 - Unified application inventory across direct Docker/Compose deployments and managed Kubernetes applications, with runtime filtering, real request-latency visualization, traffic ownership, application flow, and working deploy-path shortcuts.
 - A destination command center that presents local Docker and connected clusters as explicit placement targets with capacity, ownership, security policy, service, port, and traffic-flow context.
 - Connected standalone Docker servers with capability probing, explicit advertised/bind addresses, per-environment placement, immutable release destination snapshots, and context-pinned operational commands.
@@ -156,6 +156,8 @@ The disposable context-placement gate is implemented in `frontend/e2e/live-remot
 Open **Observability** to inspect the installation as it runs. The live stream records method, path, response status, duration, and timestamp for the most recent 512 requests in memory; it never captures headers, cookies, bodies, query values, or credentials. Refreshing or restarting DEPLj clears the in-memory request history.
 
 The combined terminal can show all projects, one project, or one runtime source. It streams bounded snapshots every two seconds and supports pause, follow, filter, copy and download controls. Timestamps, log levels, HTTP methods and response status are highlighted without interpreting arbitrary output as HTML. Docker-backed deployments read recent container output; Kubernetes output reports unavailable until deployments are associated with a connected cluster. The resource view samples the DEPLj process and host, Docker containers when the socket is present, and SQLite pool occupancy, probe latency, page allocation, and WAL size. SQLite does not expose server-style query load, so these are pressure indicators rather than a query profiler.
+
+Every release detail screen reconstructs the durable execution path as **Source → Validate → Build → Stage → Verify → Promote**. The stage rail distinguishes queued, running, succeeded, failed, canceled, and skipped work; selecting a stage filters the terminal without losing the full-run view. Worker output is polled from redacted, bounded job events every two seconds and highlights timestamps, severity, stage, common build tools, HTTP status, and process exit status. Failure panels preserve the category, message, attempt/max-attempt context, and the last safe operator action instead of reducing the run to a generic failed badge.
 
 ## Managed routes
 

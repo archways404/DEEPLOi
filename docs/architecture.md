@@ -20,6 +20,8 @@ The central invariant is that external mutation and database acknowledgement are
 
 Any non-terminal state may fail or be canceled. Only `ready` can promote. An active release may retire or be marked rolled back. A queued or ready release may be superseded by a newer webhook delivery.
 
+The release API derives six stable operator stages from that ledger: `source`, `validate`, `build`, `stage`, `verify`, and `promote`. It does not create a second source of truth. Each stage reports its outcome, start/end timestamps, duration, job attempt context, and a structured failure only when the durable release and job records support it. Process events are assigned to the stage that was active when they were emitted. Command adapters retain the process exit code, and runtime events attach that code to already bounded and redacted stdout/stderr metadata.
+
 ## Ownership model
 
 Every Docker runtime, Compose project, route, DNS record, and VoidAuth rule has a recorded owner marker and external identifier. Reconciliation stops on drift rather than overwriting an adopted or externally edited resource. Project deletion is a cleanup job, not a cascading database delete.

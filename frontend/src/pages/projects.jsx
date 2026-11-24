@@ -5,9 +5,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Ban,
   Box,
   Boxes,
   Check,
+  CheckCircle2,
+  CircleDashed,
+  Clock3,
   Code2,
   Container,
   FileCode2,
@@ -20,7 +24,9 @@ import {
   RotateCcw,
   Settings2,
   ShieldCheck,
+  TerminalSquare,
   Trash2,
+  XCircle,
 } from "lucide-react";
 import { api, queries } from "../lib/api";
 import {
@@ -38,6 +44,7 @@ import {
 import { formatTime, shortSha, titleCase } from "../lib/utils";
 import { useAuth } from "../app/providers";
 import { ProjectXray } from "../components/project-xray";
+import { LiveTerminal } from "../components/live-terminal";
 
 export function ProjectsPage() {
   const auth = useAuth();
@@ -1098,6 +1105,7 @@ export function ReleasesPage() {
 export function ReleaseDetailPage() {
   const { releaseId } = useParams();
   const client = useQueryClient();
+  const [selectedStage, setSelectedStage] = useState("all");
   const query = useQuery({
     queryKey: ["release", releaseId],
     queryFn: () => queries.release(releaseId),
@@ -1116,19 +1124,39 @@ export function ReleaseDetailPage() {
   });
   if (query.isLoading) return <LoadingState />;
   if (query.error) return <ErrorState error={query.error} />;
-  const { release, events, job_events: jobEvents } = query.data;
+  const {
+    release,
+    events,
+    job_events: jobEvents,
+    pipeline = { stages: [], active_stage: null, status: release.status },
+  } = query.data;
+  const activeStage =
+    pipeline.stages.find((stage) => stage.id === pipeline.active_stage) ||
+    pipeline.stages.find((stage) => stage.state === "running") ||
+    pipeline.stages.find((stage) => stage.state === "failed");
+  const failedStage = pipeline.stages.find((stage) => stage.state === "failed");
+  const terminalEntries = releaseTerminalEntries(
+    release,
+    pipeline.stages,
+    jobEvents,
+    selectedStage,
+  );
+  const elapsed = releaseElapsed(release);
   return (
-    <div>
+    <div className="space-y-5">
       <Link
         to=".."
         relative="path"
-        className="mb-5 inline-flex items-center gap-2 text-sm text-muted hover:text-foreground"
+        className="inline-flex min-h-10 items-center gap-2 text-sm text-muted hover:text-foreground"
       >
         <ArrowLeft className="size-4" />
         Releases
       </Link>
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
+          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-accent">
+            Build run
+          </p>
           <p className="font-mono text-3xl font-semibold">
             {shortSha(release.commit_sha)}
           </p>
@@ -1137,7 +1165,7 @@ export function ReleaseDetailPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Status value={release.status} />
+          <Status value={pipeline.status || release.status} />
           {release.status === "ready" && (
             <Button
               loading={promote.isPending}
@@ -1162,83 +1190,103 @@ export function ReleaseDetailPage() {
       {(promote.error || rollback.error) && (
         <ErrorState error={promote.error || rollback.error} />
       )}
-      <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-        <div className="grid gap-5">
-          <Card>
-            <h2 className="font-semibold">Step timeline</h2>
-            <ol className="mt-5 space-y-0">
-              {events.map((event, index) => (
-                <li
-                  key={event.id}
-                  className="relative grid grid-cols-[1.5rem_1fr] gap-3 pb-6 last:pb-0"
+      <Card className="overflow-hidden p-0">
+        <div className="grid gap-px bg-border sm:grid-cols-3">
+          <RunMetric label="Current stage" value={activeStage?.label || titleCase(release.status)} detail={activeStage ? titleCase(activeStage.state) : "Run state"} />
+          <RunMetric label="Elapsed" value={elapsed} detail={release.finished_at ? "Total duration" : "Still running"} />
+          <RunMetric label="Attempt" value={`${activeStage?.attempt || pipeline.stages[0]?.attempt || 0} / ${activeStage?.max_attempts || pipeline.stages[0]?.max_attempts || 0}`} detail={`${jobEvents.length} durable events`} />
+        </div>
+        <div className="border-t p-5">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="font-semibold">Step timeline</h2>
+              <p className="mt-1 text-xs text-muted">
+                Select a stage to isolate its logs. State comes from the durable release ledger.
+              </p>
+            </div>
+            {selectedStage !== "all" && (
+              <Button variant="ghost" size="sm" onClick={() => setSelectedStage("all")}>
+                Show full run
+              </Button>
+            )}
+          </div>
+          <ol className="scroll-cue mt-4 flex gap-2 overflow-x-auto pb-2" aria-label="Build and deployment stages">
+            {pipeline.stages.map((stage) => (
+              <li key={stage.id} className="min-w-[9.5rem] flex-1">
+                <button
+                  type="button"
+                  aria-pressed={selectedStage === stage.id}
+                  aria-label={`${stage.label}, ${stage.state}, ${formatDuration(stage.duration_ms)}`}
+                  onClick={() => setSelectedStage(stage.id)}
+                  className={`group flex min-h-[5.5rem] w-full flex-col justify-between rounded-[var(--radius-sm)] border p-3 text-left transition-colors ${selectedStage === stage.id ? "border-accent bg-accent-soft" : stage.state === "failed" ? "border-danger bg-danger-soft" : stage.state === "running" ? "border-info bg-info-soft" : "bg-surface-muted hover:border-border-strong"}`}
                 >
-                  <span className="relative z-10 mt-0.5 grid size-6 place-items-center rounded-full bg-accent-soft text-accent">
-                    <Check className="size-3.5" />
+                  <span className="flex items-center justify-between gap-2">
+                    <PipelineStageIcon state={stage.state} />
+                    <span className="font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted">
+                      {titleCase(stage.state)}
+                    </span>
                   </span>
-                  {index < events.length - 1 && (
-                    <span className="absolute left-[0.7rem] top-6 h-[calc(100%-1.5rem)] w-px bg-border" />
-                  )}
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-semibold">
-                        {titleCase(event.to_status)}
-                      </p>
-                      <span className="text-xs text-muted">
-                        {formatTime(event.created_at)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-sm text-muted">{event.message}</p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </Card>
-          <Card>
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h2 className="font-semibold">Worker output</h2>
-                <p className="mt-1 text-xs text-muted">
-                  Bounded, redacted events from every job attached to this
-                  release.
-                </p>
-              </div>
-              <span className="text-xs text-muted">
-                {jobEvents.length} events
-              </span>
-            </div>
-            <div className="mt-4 max-h-[28rem] overflow-auto rounded-[var(--radius-sm)] bg-canvas p-4">
-              {jobEvents.length ? (
-                <ol className="grid gap-3">
-                  {jobEvents.map((event) => (
-                    <li
-                      key={event.id}
-                      className="grid gap-1 border-b border-border pb-3 last:border-0 last:pb-0"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="font-mono text-xs font-semibold">
-                          {event.event_type}
-                        </span>
-                        <span className="text-xs text-muted">
-                          {formatTime(event.created_at)}
-                        </span>
-                      </div>
-                      <pre
-                        className={`whitespace-pre-wrap break-words font-mono text-xs leading-5 ${event.level === "error" ? "text-danger" : "text-muted"}`}
-                      >
-                        {event.message}
-                      </pre>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="text-sm text-muted">
-                  The worker has not emitted output yet.
-                </p>
-              )}
-            </div>
-          </Card>
+                  <span>
+                    <span className="block text-sm font-semibold">{stage.label}</span>
+                    <span className="mt-1 block font-mono text-[0.6875rem] text-muted">
+                      {formatDuration(stage.duration_ms)}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </Card>
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_minmax(19rem,0.7fr)]">
+        <div className="min-w-0">
+          <LiveTerminal
+            key={selectedStage}
+            initialEntries={terminalEntries}
+            title={`release.${shortSha(release.commit_sha)}${selectedStage === "all" ? ".all" : `.${selectedStage}`}`}
+            polling
+          />
         </div>
         <div className="grid content-start gap-5">
+          {failedStage ? (
+            <Card className="border-danger bg-danger-soft">
+              <div className="flex gap-3">
+                <XCircle className="mt-0.5 size-5 shrink-0 text-danger" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-[0.14em] text-danger">{failedStage.label} failed</p>
+                  <h2 className="mt-2 break-words font-semibold">{failedStage.failure?.category ? titleCase(failedStage.failure.category) : "Build process stopped"}</h2>
+                  <p className="mt-2 break-words text-sm leading-6 text-muted">{failedStage.failure?.message || release.error_message || "The worker stopped before this stage completed."}</p>
+                  <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-danger/20 pt-4 text-xs">
+                    <div><dt className="text-muted">Attempt</dt><dd className="mt-1 font-mono font-semibold">{failedStage.attempt} of {failedStage.max_attempts}</dd></div>
+                    <div><dt className="text-muted">Last safe action</dt><dd className="mt-1 font-semibold">{failedStage.id === "promote" ? "Keep current route" : "Fix and release again"}</dd></div>
+                  </dl>
+                  <p className="mt-4 rounded-[var(--radius-sm)] bg-surface/70 p-3 text-xs leading-5 text-muted">{failedStage.next_action}</p>
+                </div>
+              </div>
+            </Card>
+          ) : activeStage?.next_retry_at ? (
+            <Card className="border-warning bg-warning-soft">
+              <div className="flex gap-3">
+                <Clock3 className="mt-0.5 size-5 shrink-0 text-warning" aria-hidden="true" />
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.14em] text-warning">Retry scheduled</p>
+                  <h2 className="mt-2 font-semibold">{activeStage.label} will retry automatically</h2>
+                  <p className="mt-2 text-sm leading-6 text-muted">Attempt {activeStage.attempt} of {activeStage.max_attempts} stopped safely. The next worker lease is eligible {formatTime(activeStage.next_retry_at)}.</p>
+                </div>
+              </div>
+            </Card>
+          ) : (
+            <Card>
+              <div className="flex gap-3">
+                <TerminalSquare className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" />
+                <div>
+                  <h2 className="font-semibold">Inspectable by default</h2>
+                  <p className="mt-2 text-sm leading-6 text-muted">Logs refresh every two seconds, remain attached to their stage, and are redacted before the API returns them.</p>
+                </div>
+              </div>
+            </Card>
+          )}
           <Card>
             <h2 className="font-semibold">Release identity</h2>
             <dl className="mt-4 grid gap-4 text-sm">
@@ -1258,6 +1306,20 @@ export function ReleaseDetailPage() {
               </div>
             </dl>
           </Card>
+          <Card>
+            <h2 className="font-semibold">State history</h2>
+            <ol className="mt-4 max-h-64 space-y-4 overflow-auto">
+              {[...events].reverse().map((event) => (
+                <li key={event.id} className="border-l border-border pl-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold">{titleCase(event.to_status)}</p>
+                    <time className="font-mono text-[0.625rem] text-muted">{formatTime(event.created_at)}</time>
+                  </div>
+                  <p className="mt-1 text-xs leading-5 text-muted">{event.message}</p>
+                </li>
+              ))}
+            </ol>
+          </Card>
           <Card className="bg-warning-soft">
             <div className="flex gap-3 text-warning">
               <AlertTriangle className="mt-0.5 size-5 shrink-0" />
@@ -1274,6 +1336,58 @@ export function ReleaseDetailPage() {
       </div>
     </div>
   );
+}
+
+function RunMetric({ label, value, detail }) {
+  return (
+    <div className="bg-surface p-4">
+      <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">{label}</p>
+      <p className="mt-2 truncate font-mono text-lg font-semibold">{value}</p>
+      <p className="mt-1 text-xs text-muted">{detail}</p>
+    </div>
+  );
+}
+
+function PipelineStageIcon({ state }) {
+  const className = "size-4";
+  if (state === "succeeded") return <CheckCircle2 className={`${className} text-success`} aria-hidden="true" />;
+  if (state === "failed") return <XCircle className={`${className} text-danger`} aria-hidden="true" />;
+  if (state === "canceled" || state === "skipped") return <Ban className={`${className} text-muted`} aria-hidden="true" />;
+  if (state === "running") return <Clock3 className={`${className} text-info`} aria-hidden="true" />;
+  return <CircleDashed className={`${className} text-muted`} aria-hidden="true" />;
+}
+
+function releaseTerminalEntries(release, stages, jobEvents, selectedStage) {
+  const visibleStages = selectedStage === "all" ? stages : stages.filter((stage) => stage.id === selectedStage);
+  return visibleStages.map((stage) => {
+    const events = jobEvents.filter((event) => event.stage === stage.id);
+    return {
+      source: stage.id,
+      project_name: shortSha(release.commit_sha),
+      environment_name: release.environment_name,
+      available: true,
+      logs: events.map((event) => {
+        const program = event.metadata?.program ? `${event.metadata.program}${event.metadata.stream ? `:${event.metadata.stream}` : ""}` : event.event_type;
+        const exitCode = Number.isInteger(event.metadata?.exit_code) ? ` exit code=${event.metadata.exit_code}` : "";
+        return `${event.created_at} ${event.level.toUpperCase()} [${stage.id}] ${program}${exitCode} ${event.message}`;
+      }).join("\n"),
+    };
+  });
+}
+
+function formatDuration(durationMs) {
+  if (durationMs == null) return "Not started";
+  if (durationMs < 1000) return `${durationMs} ms`;
+  const seconds = Math.floor(durationMs / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${seconds % 60}s`;
+}
+
+function releaseElapsed(release) {
+  if (!release.started_at) return "Not started";
+  const end = release.finished_at ? new Date(release.finished_at).getTime() : Date.now();
+  return formatDuration(Math.max(0, end - new Date(release.started_at).getTime()));
 }
 
 export function ProjectSecretsPage() {
