@@ -3067,6 +3067,20 @@ fn validate_environment(i: &EnvironmentInput) -> ApiResult<()> {
             "Retention count must be between 1 and 50 releases",
         ));
     }
+    if !matches!(
+        i.trigger_mode.as_deref().unwrap_or("push"),
+        "manual" | "push"
+    ) {
+        return Err(ApiError::bad_request("Trigger mode must be manual or push"));
+    }
+    if !matches!(
+        i.preview_policy.as_deref().unwrap_or("candidate"),
+        "candidate" | "disabled"
+    ) {
+        return Err(ApiError::bad_request(
+            "Preview policy must be candidate or disabled",
+        ));
+    }
     Ok(())
 }
 
@@ -4277,7 +4291,7 @@ async fn github_webhook(
         .and_then(Value::as_str)
         .unwrap_or("github");
     validate_sha(sha)?;
-    let env=sqlx::query("SELECT e.id,e.auto_deploy,e.docker_destination_id,d.status docker_destination_status FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
+    let env=sqlx::query("SELECT e.id,e.auto_deploy,e.docker_destination_id,d.status docker_destination_status FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND e.trigger_mode='push' AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
     let result = if let Some(env) = env {
         let environment_id: String = env.get("id");
         let docker_destination_id: Option<String> = env.get("docker_destination_id");
@@ -4291,17 +4305,6 @@ async fn github_webhook(
                 "Test the selected Docker destination successfully before accepting a release",
             ));
         }
-        let existing:Option<String>=sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=? AND status='queued' ORDER BY created_at DESC LIMIT 1").bind(&environment_id).fetch_optional(&state.db).await?;
-        if let Some(old) = existing {
-            sqlx::query("UPDATE releases SET status='superseded',updated_at=? WHERE id=?")
-                .bind(Utc::now().to_rfc3339())
-                .bind(&old)
-                .execute(&state.db)
-                .await?;
-            sqlx::query("UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE job_type='release.pipeline' AND json_extract(payload_json,'$.release_id')=? AND status IN ('queued','retrying')")
-                .bind(Utc::now().to_rfc3339()).bind(old).execute(&state.db).await?;
-        }
-        let rid = Uuid::now_v7().to_string();
         let project = sqlx::query(
             "SELECT source_strategy_version,source_strategy_json FROM projects WHERE id=?",
         )
@@ -4312,19 +4315,35 @@ async fn github_webhook(
         let source_config = source_config.ok_or_else(|| {
             ApiError::conflict("Select and validate a source strategy before accepting webhooks")
         })?;
+        let source_config_version = project.get::<i64, _>("source_strategy_version");
         let secret_snapshot = secret_snapshot(&state, &environment_id).await?;
+        let rid = Uuid::now_v7().to_string();
         let now = Utc::now().to_rfc3339();
-        sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?,?)").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(project.get::<i64,_>("source_strategy_version")).bind(source_config).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await?;
-        sqlx::query("INSERT INTO release_events(release_id,to_status,message,created_at) VALUES (?,'queued','Release queued by GitHub webhook',?)")
-            .bind(&rid).bind(&now).execute(&state.db).await?;
-        jobs::enqueue(
-            &state,
-            "release.pipeline",
-            json!({"release_id":rid}),
-            &format!("release.pipeline:{rid}"),
-        )
-        .await?;
-        "queued"
+        let inserted=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?,?) ON CONFLICT(environment_id,commit_sha,source_config_version) DO NOTHING").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(source_config_version).bind(source_config).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await?;
+        if inserted.rows_affected() == 0 {
+            "ignored_duplicate_release"
+        } else {
+            let existing:Option<String>=sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=? AND status='queued' AND id<>? ORDER BY created_at DESC LIMIT 1").bind(&environment_id).bind(&rid).fetch_optional(&state.db).await?;
+            if let Some(old) = existing {
+                sqlx::query("UPDATE releases SET status='superseded',updated_at=? WHERE id=?")
+                    .bind(Utc::now().to_rfc3339())
+                    .bind(&old)
+                    .execute(&state.db)
+                    .await?;
+                sqlx::query("UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE job_type='release.pipeline' AND json_extract(payload_json,'$.release_id')=? AND status IN ('queued','retrying')")
+                    .bind(Utc::now().to_rfc3339()).bind(old).execute(&state.db).await?;
+            }
+            sqlx::query("INSERT INTO release_events(release_id,to_status,message,created_at) VALUES (?,'queued','Release queued by GitHub webhook',?)")
+                .bind(&rid).bind(&now).execute(&state.db).await?;
+            jobs::enqueue(
+                &state,
+                "release.pipeline",
+                json!({"release_id":rid}),
+                &format!("release.pipeline:{rid}"),
+            )
+            .await?;
+            "queued"
+        }
     } else {
         "ignored_no_environment"
     };
@@ -4547,6 +4566,13 @@ mod tests {
         assert!(validate_environment(&input).is_err());
         input.readiness_timeout_seconds = Some(120);
         input.retention_count = Some(0);
+        assert!(validate_environment(&input).is_err());
+        input.retention_count = Some(5);
+        input.trigger_mode = Some("schedule".into());
+        assert!(validate_environment(&input).is_err());
+        input.trigger_mode = Some("manual".into());
+        assert!(validate_environment(&input).is_ok());
+        input.preview_policy = Some("privileged".into());
         assert!(validate_environment(&input).is_err());
     }
 

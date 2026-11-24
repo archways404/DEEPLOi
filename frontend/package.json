@@ -17,7 +17,8 @@
     "test:acceptance:kubernetes-ui": "node e2e/live-kubernetes-ui.mjs",
     "test:acceptance:issue-recovery": "node e2e/live-issue-recovery.mjs",
     "test:acceptance:public-dockerfile": "node e2e/live-public-dockerfile.mjs",
-    "test:acceptance:compose": "node e2e/live-compose-acceptance.mjs"
+    "test:acceptance:compose": "node e2e/live-compose-acceptance.mjs",
+    "test:acceptance:webhook": "node e2e/live-github-webhook.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",
