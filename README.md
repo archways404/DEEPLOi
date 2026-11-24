@@ -187,6 +187,8 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 
 Before publishing a tag, complete [the release checklist](docs/release-checklist.md). The checklist deliberately blocks a production claim until the remaining disposable Linux Docker matrix and target integration contracts have been exercised.
 
+Run `pwsh -File deploy/Verify-ImmutableImages.ps1` before publishing or updating a production stack. The same gate runs in CI and the release workflow; it resolves every shipped DEPLj Compose stack, rejects untagged and `latest` images, requires exact semantic versions for production, and verifies that the release workflow attests the pushed digest.
+
 ## License
 
 Community code is licensed under GNU AGPLv3. Commercial use remains permitted by the AGPL. Any future separate commercial license must be offered outside the community license and depends on maintaining the necessary copyrights.

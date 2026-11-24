@@ -53,7 +53,7 @@ This checklist is the release gate. A tag is a production release only when ever
 - [x] Backup includes a consistent SQLite snapshot, the exact master key, and stack configuration; a clean-volume restore recovers the owner and decrypts a test integration credential.
 - [x] The persistent Docker configuration volume is classified as secret-bearing, including copied mTLS client keys and possible registry authentication; backup guidance requires encryption, restricted access, and exclusion from support bundles.
 - [x] `/health/live`, `/health/ready`, Settings diagnostics, leased-job recovery, active remote release recovery, log access and redaction, and remote capacity recovery are verified after restart by the disposable lab.
-- [ ] Image is pulled by immutable version tag or digest; `latest` is not used.
+- [x] Image is pulled by an exact version tag or digest; `latest` is not used. `deploy/Verify-ImmutableImages.ps1` resolves the production, demo, and Portainer stacks, rejects untagged and `latest` references, requires exact semantic versions for production, and verifies that the release workflow publishes the exact version and attests its digest. CI and the tag workflow run the same gate.
 - [x] `CHANGELOG.md`, version fields, Compose image tags, and release notes agree.
 
 Record the Linux distribution, Docker Engine and Compose versions, Nginx UI version, VoidAuth version, commit SHA, image digest, test date, and operator with the release evidence.
