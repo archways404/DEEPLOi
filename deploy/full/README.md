@@ -41,6 +41,8 @@ The install plan validates a lowercase DNS node name and usable IPv4 address, re
 
 The operation-journal library is already implemented for that next step. It writes fixed install stages and pinned artifact identity beneath `/var/lib/deplj-host/operations` using atomic Linux replacement and fsync, and it marks incomplete work interrupted after restart. It is deliberately not connected to the service or granted a writable host path yet.
 
+The pinned-artifact library is likewise staged but disconnected. It streams only the compiled K3s URL through allowlisted GitHub release hosts, caps bytes, verifies SHA-256 before a non-overwriting atomic publication, and rehashes any cached file before reuse. The current helper protocol cannot trigger a download.
+
 The first supported installer target is Ubuntu 24.04 LTS or Debian 12/13 on x86_64 with systemd, cgroups, at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB available below `/var/lib`. DEPLj intentionally sets a higher RAM/storage floor than the upstream k3s bare minimum because the host must also carry application workloads and recovery data.
 
 The target artifact is pinned in source:
