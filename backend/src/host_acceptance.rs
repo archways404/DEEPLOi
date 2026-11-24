@@ -305,7 +305,11 @@ async fn cleanup_namespace() -> Result<()> {
 }
 
 #[cfg(unix)]
-async fn run_kubectl(args: &[&str], stdin: Option<&[u8]>, seconds: u64) -> Result<Vec<u8>> {
+pub(crate) async fn run_kubectl(
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    seconds: u64,
+) -> Result<Vec<u8>> {
     let mut complete = vec!["kubectl"];
     complete.extend_from_slice(args);
     run_command(

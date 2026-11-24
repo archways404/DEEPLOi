@@ -31,6 +31,8 @@ Protocol `deplj.host.v1` accepts one newline-delimited JSON request no larger th
 
 `verify_install` requires `verify:<operation-id>:<plan-id>` and resumes only that exact active journal at its `api` stage. It verifies the service, compiled server version, and Ready node before creating `deplj-system-acceptance`. A Linux-amd64 digest-pinned official Kubernetes BusyBox test image proves scheduling and DNS, writes evidence to a local-path PVC, is replaced by a second pod that must read the evidence, and must appear in `metrics.k8s.io`. The namespace is deleted on both success and the ordinary failure path, and command streams are drained with a 64 KiB bound. Its response also reports `complete: false`; credential and registration stages remain pending. Therefore the two operations provide a journaled and accepted K3s bootstrap, not yet a completed DEPLj Full installation.
 
+`provision_credentials` resumes the `credentials` stage only after acceptance. Its confirmation binds the operation, plan, and control-plane-selected cluster UUID. A fixed manifest creates `deplj-system`, a dedicated service account and token Secret, cluster-wide read-only discovery/metrics rules, and application-operator rights scoped only to `deplj-system`. Fixed `kubectl auth can-i` probes require node discovery and system-namespace pod access while requiring node deletion and all-namespace secret reads to remain denied. The helper constructs an embedded-CA/token kubeconfig in memory and returns it only over the peer-authenticated socket; the helper CLI has no command that prints this operation. The journal, helper log, and filesystem never receive the token. The receiver must encrypt it immediately through the DEPLj vault and zeroize the transient envelope.
+
 Every future privileged operation must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;
@@ -61,4 +63,4 @@ The database has a separate `managed_cluster_installations` record for helper-ow
 
 ## Remaining acceptance
 
-The helper bootstrap does not complete DEPLj Full. Least-privilege cluster credentials, control-plane registration, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The helper bootstrap does not complete DEPLj Full. Encrypted control-plane registration, explicit project-namespace bindings, credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

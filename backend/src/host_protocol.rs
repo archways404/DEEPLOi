@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::host_acceptance::{VerifyInstallInput, verify_install};
+use crate::host_credentials::{ProvisionCredentialsInput, provision_credentials};
 use crate::host_executor::{ExecuteInstallInput, execute_install_bootstrap};
 use crate::host_install::{InstallPlanInput, plan_install};
 use crate::host_preflight::{HostPreflightReport, K3S_AMD64_SHA256, K3S_VERSION};
@@ -28,6 +29,7 @@ pub enum HostOperation {
     PlanInstall(InstallPlanInput),
     ExecuteInstall(ExecuteInstallInput),
     VerifyInstall(VerifyInstallInput),
+    ProvisionCredentials(ProvisionCredentialsInput),
 }
 
 impl HostOperation {
@@ -38,6 +40,7 @@ impl HostOperation {
             Self::PlanInstall(_) => "plan_install",
             Self::ExecuteInstall(_) => "execute_install",
             Self::VerifyInstall(_) => "verify_install",
+            Self::ProvisionCredentials(_) => "provision_credentials",
         }
     }
 }
@@ -155,6 +158,21 @@ pub async fn handle_request_async(bytes: &[u8]) -> HostResponse {
                 error.to_string(),
             ),
         },
+        HostOperation::ProvisionCredentials(input) => match provision_credentials(input).await {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(result) => HostResponse::success(request.request_id, result),
+                Err(_) => HostResponse::error(
+                    Some(request.request_id),
+                    "internal_error",
+                    "Credential envelope could not be serialized",
+                ),
+            },
+            Err(error) => HostResponse::error(
+                Some(request.request_id),
+                "credential_provisioning_failed",
+                error.to_string(),
+            ),
+        },
         _ => handle_request(bytes),
     }
 }
@@ -194,7 +212,7 @@ fn handle_request_with(
                 "protocol":HOST_PROTOCOL,
                 "socket":HOST_SOCKET,
                 "mutating":true,
-                "operations":["status","preflight","plan_install","execute_install","verify_install"],
+                "operations":["status","preflight","plan_install","execute_install","verify_install","provision_credentials"],
                 "target":{"distribution":"k3s","version":K3S_VERSION,"sha256":K3S_AMD64_SHA256}
             }),
         ),
@@ -221,7 +239,9 @@ fn handle_request_with(
                 error,
             ),
         },
-        HostOperation::ExecuteInstall(_) | HostOperation::VerifyInstall(_) => HostResponse::error(
+        HostOperation::ExecuteInstall(_)
+        | HostOperation::VerifyInstall(_)
+        | HostOperation::ProvisionCredentials(_) => HostResponse::error(
             Some(request.request_id),
             "async_operation_required",
             "mutating operations must be handled by the asynchronous host service",
@@ -270,7 +290,8 @@ mod tests {
                 "preflight",
                 "plan_install",
                 "execute_install",
-                "verify_install"
+                "verify_install",
+                "provision_credentials"
             ])
         );
 
