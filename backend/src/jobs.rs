@@ -96,15 +96,21 @@ async fn run_one(state: &AppState, worker_id: &str) -> Result<()> {
 async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> {
     let (heartbeat_stop, mut heartbeat_rx) = tokio::sync::watch::channel(false);
     let heartbeat_db = state.db.clone();
+    let heartbeat_state = state.clone();
     let heartbeat_job = job_id.to_owned();
     let heartbeat_worker = worker_id.to_owned();
     let heartbeat_task = tokio::spawn(async move {
+        let mut health_interval = tokio::time::interval(Duration::from_secs(2));
+        let mut lease_interval = tokio::time::interval(Duration::from_secs(10));
         loop {
             tokio::select! {
                 changed = heartbeat_rx.changed() => {
                     if changed.is_err() || *heartbeat_rx.borrow() { break; }
                 }
-                _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                _ = health_interval.tick() => {
+                    heartbeat_state.touch_worker();
+                }
+                _ = lease_interval.tick() => {
                     let now = Utc::now().to_rfc3339();
                     let lease = (Utc::now() + ChronoDuration::seconds(30)).to_rfc3339();
                     if let Err(error) = sqlx::query("UPDATE jobs SET heartbeat_at=?,lease_expires_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status='running'")
@@ -763,6 +769,12 @@ async fn run_project_cleanup(state: &AppState, job_id: &str, payload: &Value) ->
         .bind(project_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "DELETE FROM environment_secret_links WHERE environment_id IN (SELECT id FROM environments WHERE project_id=?)",
+    )
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM secrets WHERE scope_type='project' AND scope_id=?")
         .bind(project_id)
         .execute(&mut *tx)

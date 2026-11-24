@@ -82,4 +82,5 @@ Write-Host 'Docker context volume: secret-bearing and disposable; it contains a 
 Write-Host "Setup token: $($settings.DEPLJ_SETUP_TOKEN)"
 Write-Host "Kubeconfig to paste into DEPLj: $artifactDir\kubeconfig-for-deplj.yaml"
 Write-Host 'Remote Docker acceptance: .\deploy\lab\Invoke-RemoteDockerAcceptance.ps1'
+Write-Host 'Backup/restore acceptance: .\deploy\lab\Invoke-BackupRestoreAcceptance.ps1'
 Write-Host 'Nginx UI install secret: docker compose -f deploy/lab/compose.yaml exec nginx-ui cat /etc/nginx-ui/.install_secret'

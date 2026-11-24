@@ -30,11 +30,13 @@ try {
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()
 
-  const [destinations, deployments, capacity, ready] = await Promise.all([
+  const [destinations, deployments, capacity, ready, live, diagnostics] = await Promise.all([
     api('/docker-destinations'),
     api('/deployments'),
     api('/docker-capacity'),
     fetch(`${baseURL}/health/ready`).then(async (response) => ({ ok: response.ok, body: await response.json() })),
+    fetch(`${baseURL}/health/live`).then(async (response) => ({ ok: response.ok, body: await response.json() })),
+    api('/diagnostics'),
   ])
   const destination = destinations.items.find((item) => item.context_name === process.env.DEPLJ_ACCEPTANCE_CONTEXT)
   if (!destination) throw new Error('persisted Docker destination is missing after restart')
@@ -45,9 +47,13 @@ try {
   const logs = await api(`/deployments/${deployment.id}/logs?tail=100`)
   if (!logs.items.some((item) => item.available)) throw new Error('remote deployment logs are unavailable after restart')
   if (!ready.ok || ready.body.status !== 'ready') throw new Error('control plane is not ready after restart')
+  if (!live.ok || live.body.status !== 'alive') throw new Error('control plane is not live after restart')
+  if (!diagnostics.database?.available || !diagnostics.worker?.available) throw new Error('settings diagnostics did not recover database and worker availability')
 
   console.log(JSON.stringify({
     ready: ready.body,
+    live: live.body,
+    diagnostics: { database: diagnostics.database, worker: diagnostics.worker },
     destination: { id: destination.id, name: destination.name, context: destination.context_name },
     deployment: { id: deployment.id, runtime_name: deployment.runtime_name, status: deployment.status },
     capacity: engine.metrics.summary,

@@ -27,15 +27,15 @@ This checklist is the release gate. A tag is a production release only when ever
 - [x] Restarting only the DEPLj control plane preserves its remote-context metadata and transport path, then recovers the active release, logs, remote capacity, worker readiness, and database readiness without duplicating the workload.
 - [x] A disposable non-default Docker context passes connection probing, environment placement, build, stage, readiness, promotion, log streaming, rollback, retention, cancellation, and cleanup without changing the CLI default context.
 
-- [ ] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
+- [x] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
 - [ ] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, and emits redacted events.
 - [ ] Private GitHub project performs the same lifecycle without credentials appearing in process arguments, Git config, events, or container logs.
 - [ ] Compose project rejects every forbidden authority expansion and accepts a digest-pinned, policy-compliant multi-service application.
 - [x] Digest-pinned OCI image pulls from a disposable registry, enters the normal release lifecycle, stages under the hardened runtime policy, passes HTTP readiness, promotes, and serves traffic on the managed port range.
 - [x] Registry host ports and optional image tags are accepted only when paired with a full SHA-256 digest.
-- [ ] Failed readiness removes partial candidate resources and releases its ports.
-- [ ] Restart during a leased job resumes safely without creating a second runtime or active deployment.
-- [x] Canceling running readiness work reaches the canceled state and removes the candidate without disturbing the active release. Queued cancellation remains a separate timing-sensitive gate.
+- [x] Failed readiness removes partial candidate resources and releases its port for the next healthy release.
+- [x] Restart during a leased job resumes safely without creating a second runtime or active deployment.
+- [x] Canceling queued work creates no runtime, while canceling running readiness work removes the candidate; both reach the canceled state without disturbing the active release.
 - [x] Rollback starts a retained release, verifies health, switches active state, and retires the replaced release.
 - [x] Promotion beyond `retention_count` prunes only expired inactive releases; the active release and configured rollback window remain available.
 - [x] Project cleanup removes owned remote runtime resources and the project when no managed route blocks deletion. The unmanaged-route refusal path remains a separate integration gate.
@@ -50,9 +50,9 @@ This checklist is the release gate. A tag is a production release only when ever
 
 - [ ] TLS, firewall, managed port range, and Docker socket access match the documented trust boundary.
 - [x] Containerized-control-plane acceptance separates the Docker bind address from the advertised probe address without widening the managed port range.
-- [ ] Backup includes a consistent SQLite copy, the exact master key, and stack configuration; a clean restore can decrypt a test secret.
+- [x] Backup includes a consistent SQLite snapshot, the exact master key, and stack configuration; a clean-volume restore recovers the owner and decrypts a test integration credential.
 - [x] The persistent Docker configuration volume is classified as secret-bearing, including copied mTLS client keys and possible registry authentication; backup guidance requires encryption, restricted access, and exclusion from support bundles.
-- [ ] `/health/live`, Settings diagnostics, leased-job recovery, and log redaction are verified after restart. `/health/ready`, active remote release recovery, log access, and remote capacity recovery are verified by the disposable lab.
+- [x] `/health/live`, `/health/ready`, Settings diagnostics, leased-job recovery, active remote release recovery, log access and redaction, and remote capacity recovery are verified after restart by the disposable lab.
 - [ ] Image is pulled by immutable version tag or digest; `latest` is not used.
 - [x] `CHANGELOG.md`, version fields, Compose image tags, and release notes agree.
 

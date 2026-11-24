@@ -6,6 +6,7 @@ const required = [
   'DEPLJ_ACCEPTANCE_CONTEXT',
   'DEPLJ_ACCEPTANCE_ADDRESS',
   'DEPLJ_ACCEPTANCE_IMAGE',
+  'DEPLJ_ACCEPTANCE_RUNTIME_SECRET',
 ]
 
 for (const name of required) {
@@ -17,6 +18,7 @@ const setupToken = process.env.DEPLJ_ACCEPTANCE_SETUP_TOKEN
 const contextName = process.env.DEPLJ_ACCEPTANCE_CONTEXT
 const advertisedAddress = process.env.DEPLJ_ACCEPTANCE_ADDRESS
 const image = process.env.DEPLJ_ACCEPTANCE_IMAGE
+const runtimeSecret = process.env.DEPLJ_ACCEPTANCE_RUNTIME_SECRET
 const username = process.env.DEPLJ_ACCEPTANCE_USERNAME || 'acceptance-owner'
 const password = process.env.DEPLJ_ACCEPTANCE_PASSWORD || 'acceptance-only correct horse battery staple'
 const digest = image.match(/@sha256:([a-f0-9]{64})$/i)?.[1]
@@ -42,8 +44,33 @@ async function api(path, { method = 'GET', body, csrf } = {}) {
   }, { path, method, body, csrf })
 }
 
+async function publicRequest(path, body) {
+  return page.evaluate(async ({ path, body }) => {
+    const response = await fetch(`/api${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: response.status, payload: await response.json().catch(() => ({})) }
+  }, { path, body })
+}
+
 try {
   await page.goto('/setup')
+  const bootstrapBefore = await page.evaluate(() => fetch('/api/bootstrap').then((response) => response.json()))
+  if (bootstrapBefore.configured) throw new Error('fresh acceptance control plane is already configured')
+  if (JSON.stringify(bootstrapBefore).includes(setupToken)) throw new Error('setup token leaked through bootstrap before claim')
+  const setupBody = {
+    username,
+    password,
+    public_url: baseURL,
+    host_address: advertisedAddress,
+  }
+  const missingClaim = await publicRequest('/setup', setupBody)
+  if (missingClaim.status !== 422) throw new Error(`missing setup token returned ${missingClaim.status}, expected 422`)
+  const invalidClaim = await publicRequest('/setup', { ...setupBody, setup_token: 'x'.repeat(48) })
+  if (invalidClaim.status !== 403) throw new Error(`invalid setup token returned ${invalidClaim.status}, expected 403`)
+
   await page.getByLabel('First-run setup token').fill(setupToken)
   await page.getByLabel('Owner username').fill(username)
   await page.getByLabel('Owner password').fill(password)
@@ -53,6 +80,22 @@ try {
 
   const session = await api('/auth/me')
   const csrf = session.csrf_token
+  const bootstrapAfter = await page.evaluate(() => fetch('/api/bootstrap').then((response) => response.json()))
+  if (!bootstrapAfter.configured || bootstrapAfter.public_url !== baseURL || bootstrapAfter.defaults?.host_address !== advertisedAddress) {
+    throw new Error(`persisted setup boundary is incorrect: ${JSON.stringify(bootstrapAfter)}`)
+  }
+  if (JSON.stringify(bootstrapAfter).includes(setupToken)) throw new Error('setup token leaked through bootstrap after claim')
+  const repeatedClaim = await publicRequest('/setup', { ...setupBody, setup_token: setupToken })
+  if (repeatedClaim.status !== 409) throw new Error(`repeated setup returned ${repeatedClaim.status}, expected 409`)
+  const auditBeforeDeployment = await api('/audit')
+  if (JSON.stringify(auditBeforeDeployment).includes(setupToken)) throw new Error('setup token leaked through audit events')
+  const browserStorage = await page.evaluate(() => ({
+    local: { ...localStorage },
+    session: { ...sessionStorage },
+    cookie: document.cookie,
+  }))
+  if (JSON.stringify(browserStorage).includes(setupToken)) throw new Error('setup token leaked into browser storage')
+
   const destination = await api('/docker-destinations', {
     method: 'POST',
     csrf,
@@ -101,6 +144,26 @@ try {
     },
   })
 
+  const secret = await api('/secrets', {
+    method: 'POST',
+    csrf,
+    body: {
+      scope_type: 'project',
+      scope_id: project.id,
+      name: 'acceptance_runtime_secret',
+      value: runtimeSecret,
+    },
+  })
+  await api(`/environments/${environment.id}/secrets`, {
+    method: 'POST',
+    csrf,
+    body: {
+      secret_id: secret.id,
+      runtime_name: 'DEPLJ_ACCEPTANCE_SECRET',
+      use_at_build: false,
+    },
+  })
+
   const release = await api(`/projects/${project.id}/releases`, {
     method: 'POST',
     csrf,
@@ -135,6 +198,9 @@ try {
     throw new Error(`deployment destination name mismatch: ${deployment.docker_destination_name || 'missing'}`)
   }
   const logs = await api(`/deployments/${deployment.id}/logs?tail=100`)
+  const serializedLogs = JSON.stringify(logs)
+  if (serializedLogs.includes(runtimeSecret)) throw new Error('runtime secret leaked through deployment logs')
+  if (!serializedLogs.includes('[REDACTED]')) throw new Error('runtime secret was not visibly redacted from deployment logs')
   const detail = await api(`/deployments/${deployment.id}`)
 
   console.log(JSON.stringify({

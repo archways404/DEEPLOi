@@ -97,7 +97,7 @@ function projectBody(project, image) {
   }
 }
 
-function environmentBody(environment, healthPath = '/health') {
+function environmentBody(environment, healthPath = '/health', readinessTimeout = 30) {
   return {
     name: environment.name,
     slug: environment.slug,
@@ -107,7 +107,7 @@ function environmentBody(environment, healthPath = '/health') {
     approval_required: false,
     preview_policy: environment.preview_policy,
     health_path: healthPath,
-    readiness_timeout_seconds: 30,
+    readiness_timeout_seconds: readinessTimeout,
     retention_count: 2,
     resource_limits: environment.resource_limits,
     docker_destination_id: environment.docker_destination_id,
@@ -177,11 +177,23 @@ try {
   await api(`/projects/${project.id}`, { method: 'PUT', csrf, body: projectBody(project, images[2]) })
   project = await api(`/projects/${project.id}`)
   await api(`/environments/${environment.id}`, { method: 'PUT', csrf, body: environmentBody(environment, '/not-ready') })
-  const canceled = await createRelease(project.id, environment.id, images[2], csrf, 'lifecycle-cancel')
+  const canceled = await createRelease(project.id, environment.id, images[2], csrf, 'lifecycle-cancel-running')
   await waitForRelease(canceled.id, ['verifying'])
+
+  await api(`/projects/${project.id}`, { method: 'PUT', csrf, body: projectBody(project, images[0]) })
+  project = await api(`/projects/${project.id}`)
+  const queued = await createRelease(project.id, environment.id, images[0], csrf, 'lifecycle-cancel-queued')
+  await waitForJob(queued.job_id, ['queued'])
+  await api(`/jobs/${queued.job_id}/cancel`, { method: 'POST', csrf })
   await api(`/jobs/${canceled.job_id}/cancel`, { method: 'POST', csrf })
-  await waitForJob(canceled.job_id, ['canceled'])
-  const canceledDetail = await waitForRelease(canceled.id, ['canceled'])
+  await Promise.all([
+    waitForJob(canceled.job_id, ['canceled']),
+    waitForJob(queued.job_id, ['canceled']),
+  ])
+  const [canceledDetail, queuedDetail] = await Promise.all([
+    waitForRelease(canceled.id, ['canceled']),
+    waitForRelease(queued.id, ['canceled']),
+  ])
   const afterCancel = await api('/deployments')
   const canceledDeployment = afterCancel.items.find((item) => item.release_id === canceled.id)
   if (canceledDeployment?.status !== 'canceled' || canceledDeployment.active) {
@@ -190,6 +202,34 @@ try {
   const stillActive = afterCancel.items.find((item) => item.release_id === third.id)
   if (!stillActive?.active || stillActive.status !== 'active') throw new Error('canceling a candidate disturbed the active release')
   if (!canceledDetail.job_events.some((event) => event.event_type === 'candidate_cleanup')) throw new Error('cancel did not record candidate cleanup')
+  if (afterCancel.items.some((item) => item.release_id === queued.id)) throw new Error('queued cancellation created runtime resources')
+  if (!queuedDetail.events.some((event) => event.to_status === 'canceled')) throw new Error('queued release did not enter the canceled state')
+
+  await api(`/projects/${project.id}`, { method: 'PUT', csrf, body: projectBody(project, images[1]) })
+  project = await api(`/projects/${project.id}`)
+  await api(`/environments/${environment.id}`, { method: 'PUT', csrf, body: environmentBody(environment, '/not-ready', 2) })
+  const failed = await createRelease(project.id, environment.id, images[1], csrf, 'lifecycle-readiness-failure')
+  const failedDetail = await waitForRelease(failed.id, ['failed'])
+  await waitForJob(failed.job_id, ['failed'])
+  const afterFailure = await api('/deployments')
+  const failedDeployment = afterFailure.items.find((item) => item.release_id === failed.id)
+  if (failedDeployment?.status !== 'failed' || failedDeployment.active) throw new Error('failed readiness candidate did not terminate cleanly')
+  if (!failedDetail.job_events.some((event) => event.event_type === 'candidate_cleanup')) throw new Error('failed readiness did not record candidate cleanup')
+  const failedDeploymentDetail = await api(`/deployments/${failedDeployment.id}`)
+  const releasedPort = failedDeploymentDetail.services.find((service) => service.name === 'app')?.host_port
+  if (!releasedPort) throw new Error('failed readiness candidate has no recorded host port')
+
+  await api(`/projects/${project.id}`, { method: 'PUT', csrf, body: projectBody(project, images[2]) })
+  project = await api(`/projects/${project.id}`)
+  await api(`/environments/${environment.id}`, { method: 'PUT', csrf, body: environmentBody(environment) })
+  const recovered = await createRelease(project.id, environment.id, images[2], csrf, 'lifecycle-port-reuse')
+  await waitForRelease(recovered.id, ['active'])
+  const afterRecovery = await api('/deployments')
+  const recoveredDeployment = afterRecovery.items.find((item) => item.release_id === recovered.id)
+  if (!recoveredDeployment?.active) throw new Error('healthy recovery release is not active')
+  const recoveredDetail = await api(`/deployments/${recoveredDeployment.id}`)
+  const reusedPort = recoveredDetail.services.find((service) => service.name === 'app')?.host_port
+  if (reusedPort !== releasedPort) throw new Error(`failed candidate port was not reused: ${releasedPort} -> ${reusedPort}`)
 
   const cleanup = await api(`/projects/${project.id}`, { method: 'DELETE', csrf })
   await waitForJob(cleanup.job_id, ['succeeded'])
@@ -201,7 +241,11 @@ try {
   console.log(JSON.stringify({
     rollback: { release_id: first.id, job_id: rollback.job_id, status: 'succeeded' },
     retention: { pruned: first.id, retained: second.id, active: third.id },
-    cancellation: { release_id: canceled.id, job_id: canceled.job_id, status: 'canceled', cleanup: true },
+    cancellation: {
+      running: { release_id: canceled.id, job_id: canceled.job_id, status: 'canceled', cleanup: true },
+      queued: { release_id: queued.id, job_id: queued.job_id, status: 'canceled', runtime_created: false },
+    },
+    readiness_failure: { release_id: failed.id, status: 'failed', released_port: releasedPort, reused_by: recovered.id },
     project_cleanup: { project_id: project.id, job_id: cleanup.job_id, status: 'succeeded' },
     destination_context: process.env.DEPLJ_ACCEPTANCE_CONTEXT,
   }, null, 2))

@@ -13,6 +13,7 @@ $fixtureTags = 1..4 | ForEach-Object { "registry:5000/deplj/context-fixture:0.9.
 $contextName = 'deplj-lab-remote'
 $username = 'acceptance-owner'
 $password = 'acceptance-only correct horse battery staple'
+$runtimeSecret = "deplj-acceptance-runtime-$([Guid]::NewGuid().ToString('N'))"
 
 if (-not (Test-Path -LiteralPath $envFile)) {
     throw "Start the disposable lab first. No environment file exists at $envFile."
@@ -56,6 +57,7 @@ $env:DEPLJ_ACCEPTANCE_IMAGE_3 = $imageReferences[2]
 $env:DEPLJ_ACCEPTANCE_IMAGE_4 = $imageReferences[3]
 $env:DEPLJ_ACCEPTANCE_USERNAME = $username
 $env:DEPLJ_ACCEPTANCE_PASSWORD = $password
+$env:DEPLJ_ACCEPTANCE_RUNTIME_SECRET = $runtimeSecret
 
 Push-Location $frontendRoot
 try {
@@ -66,6 +68,20 @@ try {
 }
 
 if (-not $SkipRestart) {
+    Push-Location $frontendRoot
+    try {
+        $leasedJson = (& node e2e/live-leased-restart-prepare.mjs | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw 'The leased-job restart candidate could not be prepared.' }
+        $leased = $leasedJson | ConvertFrom-Json
+        if (-not $leased.release_id -or -not $leased.job_id -or -not $leased.runtime_name) {
+            throw "The leased-job preparation returned an incomplete result: $leasedJson"
+        }
+        $env:DEPLJ_ACCEPTANCE_LEASED_RELEASE = $leased.release_id
+        $env:DEPLJ_ACCEPTANCE_LEASED_JOB = $leased.job_id
+    } finally {
+        Pop-Location
+    }
+
     docker @($composeArgs + @('restart', 'deplj')) | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'The DEPLj control plane did not restart.' }
     $deadline = (Get-Date).AddMinutes(2)
@@ -76,10 +92,21 @@ if (-not $SkipRestart) {
     } until ($ready -or (Get-Date) -gt $deadline)
     if (-not $ready) { throw 'DEPLj did not become ready after restart.' }
 
+    # The abandoned worker lease is 30 seconds. Once it expires, the replacement
+    # worker must reclaim the same durable job and converge on the same runtime.
+    Start-Sleep -Seconds 35
+    $resumedRuntimeIds = docker @($composeArgs + @('exec', '-T', 'deplj', 'docker', '--context', $contextName, 'ps', '-aq', '--filter', "label=deplj.release=$($leased.release_id)"))
+    if ($LASTEXITCODE -ne 0) { throw 'The remote daemon could not be inspected after leased-job recovery.' }
+    if (@($resumedRuntimeIds | Where-Object { $_.Trim() }).Count -ne 1) {
+        throw "Leased-job recovery did not converge on exactly one runtime for release $($leased.release_id)."
+    }
+
     Push-Location $frontendRoot
     try {
         node e2e/live-recovery.mjs
         if ($LASTEXITCODE -ne 0) { throw 'The post-restart recovery contract failed.' }
+        node e2e/live-leased-restart-verify.mjs
+        if ($LASTEXITCODE -ne 0) { throw 'The leased-job restart recovery contract failed.' }
     } finally {
         Pop-Location
     }
@@ -102,10 +129,18 @@ if ($LASTEXITCODE -ne 0) { throw 'The separate Docker daemon could not be inspec
 if (@($managedRuntimeIds | Where-Object { $_.Trim() }).Count -ne 0) {
     throw 'Managed runtime containers remain on the separate Docker daemon after project cleanup.'
 }
+$controlPlaneLogs = docker @($composeArgs + @('logs', '--no-color', 'deplj')) 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) { throw 'The DEPLj acceptance logs could not be inspected for setup-token leakage.' }
+if ($controlPlaneLogs.Contains($settings.DEPLJ_SETUP_TOKEN)) {
+    throw 'The first-run setup token leaked into control-plane logs.'
+}
+
+& (Join-Path $labRoot 'Invoke-BackupRestoreAcceptance.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'The clean backup and restore contract failed.' }
 
 Write-Host ''
 Write-Host 'Separate Linux Docker daemon acceptance passed.' -ForegroundColor Green
 Write-Host "Context: $contextName"
 Write-Host "Remote daemon address: $remoteAddress (private lab network only)"
 Write-Host "Fixture revisions: $($imageReferences.Count) immutable digests"
-Write-Host 'Release, logs, capacity, restart recovery, rollback, retention, cancellation, and destructive cleanup are verified.'
+Write-Host 'First-run claim isolation, runtime-secret redaction, clean backup/restore, release, logs, capacity, active and leased-job restart recovery, rollback, retention, queued/running cancellation, failed-readiness cleanup, port reuse, and destructive cleanup are verified.'

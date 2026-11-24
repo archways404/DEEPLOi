@@ -9,7 +9,9 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - A disposable, separately networked Linux Docker daemon protected by mutual TLS and a private OCI registry with neither service published to the host.
 - An end-to-end acceptance runner that builds the non-root fixture on the separate daemon, pushes it to the private registry, imports its immutable digest, places and promotes the workload through DEPLj, and verifies remote logs and capacity.
 - An independent post-restart recovery verifier for destination metadata, active-release ownership, runtime identity, live logs, remote CPU/memory/network/block/PID metrics, database readiness, and worker readiness.
-- A remote lifecycle verifier covering health-gated rollback, retention pruning, cancellation cleanup, project cleanup, and preservation of the Docker CLI default context.
+- A remote lifecycle verifier covering first-run claim isolation, health-gated rollback, retention pruning, queued and running cancellation, failed-readiness cleanup, leased-port reuse, project cleanup, and preservation of the Docker CLI default context.
+- A clean-volume backup/restore drill that validates the downloaded SQLite header and digest, restores the owner and encrypted integration record, and proves credential decryption with the exact master key before deleting the temporary snapshot.
+- A leased-job restart drill that interrupts an in-flight readiness check, waits for the abandoned lease to expire, and proves the replacement worker resumes the durable job without duplicating its runtime or deployment.
 
 ### Changed
 
@@ -17,6 +19,10 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 - Disposable acceptance dependencies are pinned by digest. The lab creates and probes its mTLS context from inside the DEPLj container before Kubernetes fixture setup proceeds.
 - Running release cancellation is now observed inside the readiness loop. Canceled releases and deployments retain a distinct canceled state after partial candidate resources are removed.
 - Docker container, image, and Compose project identities now use the complete compact release UUID instead of the shared timestamp prefix of UUIDv7 values, preventing rapid consecutive releases from colliding.
+- The remote fixture now emits a linked runtime secret so the acceptance gate proves live deployment logs preserve useful output while replacing secret material with `[REDACTED]`.
+- Active workers now refresh their readiness heartbeat while executing long-running jobs instead of appearing unavailable until the job returns to the polling loop.
+- Project cleanup now removes environment-to-secret links before deleting project-scoped secrets, allowing linked runtime credentials and their project to be removed in one consistent transaction.
+- The disposable lab now binds every published control-plane, k3s, and Nginx UI port to host loopback, and the restore drill registers snapshot cleanup before download or validation begins.
 
 ### Security
 
@@ -29,11 +35,12 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 
 - A real digest-pinned OCI fixture reached `active` on the separate Linux daemon. After restarting only DEPLj, the independent verifier recovered the same destination and runtime, read live logs, returned capacity for the single remote container, and reported both database and worker ready.
 - The daemon and registry expose no host ports, and the accepted remote runtime remained singular after recovery.
+- A readiness job interrupted while leased was reclaimed on its second attempt and retained exactly one runtime and one deployment before cancellation cleaned the candidate.
 
 ### Known limitations
 
 - Docker context creation and transport credential provisioning remain administrative setup outside the GUI. The acceptance daemon is a separate Linux engine but still runs as disposable nested infrastructure on the same physical workstation; a multi-host Linux distribution matrix remains a 1.0 gate.
-- Queued cancellation and the managed-route refusal branch of destructive cleanup remain timing- and integration-specific gates before 1.0; the remote running-work lifecycle is covered.
+- The managed-route refusal branch of destructive cleanup remains an integration-specific gate before 1.0; queued/running cancellation and failed-readiness cleanup are covered on the remote engine.
 - RustSec currently flags `chrono` and `unsafe-libyaml` as unmaintained with no fixed upgrade. They are not known-vulnerable in this audit, but replacing them remains a 1.0 dependency-hygiene task.
 
 ## 0.8.0 - 2026-11-24
