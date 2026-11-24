@@ -3,6 +3,7 @@ import { AppGate, AppLayout, ProjectLayout } from './shells'
 import { LoadingState } from '../components/ui'
 
 const pages = {
+  applications: () => import('../pages/applications'),
   auth: () => import('../pages/auth'),
   clusters: () => import('../pages/clusters'),
   dashboard: () => import('../pages/dashboard'),
@@ -32,6 +33,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="/dashboard" replace /> },
           { path: '/dashboard', lazy: page(pages.dashboard, 'DashboardPage') },
+          { path: '/applications', lazy: page(pages.applications, 'ApplicationsPage') },
           { path: '/projects', lazy: page(pages.projects, 'ProjectsPage') },
           { path: '/projects/import', lazy: page(pages.projects, 'ImportProjectPage') },
           {

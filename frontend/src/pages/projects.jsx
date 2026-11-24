@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useOutletContext, useParams, Link } from "react-router";
+import { useNavigate, useOutletContext, useParams, useSearchParams, Link } from "react-router";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -136,6 +136,8 @@ const strategyOptions = [
 
 export function ImportProjectPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const requestedStrategy = searchParams.get("strategy");
   const [step, setStep] = useState(1);
   const [form, setForm] = useState({
     name: "",
@@ -144,7 +146,7 @@ export function ImportProjectPage() {
     repository: "",
     clone_url: "",
     default_branch: "main",
-    strategy: "dockerfile",
+    strategy: ["dockerfile", "compose", "command"].includes(requestedStrategy) ? requestedStrategy : "dockerfile",
     dockerfile: "Dockerfile",
     context: ".",
     runtime_port: "3000",

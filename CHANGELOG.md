@@ -2,6 +2,27 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.4.0 - 2026-11-24
+
+### Added
+
+- Unified Applications workspace that normalizes Git projects, Docker/Compose deployments, Kubernetes-backed releases, managed cluster applications, routes, services, and observed status into one operator inventory.
+- Working deployment chooser for Git/Dockerfile, Docker Compose, reviewed DEPLj Kubernetes manifests, and cluster onboarding. Direct Docker deployment remains available without a cluster.
+- Real request-latency graph, Docker/Kubernetes portfolio ring, selected-application request flow, runtime facts, route ownership, search, and runtime filtering.
+- Application model unit coverage and browser acceptance coverage across mixed Docker and Kubernetes inventory.
+
+### Changed
+
+- Application control replaces source Projects as the primary Operate navigation destination. The source catalog and existing project configuration remain directly accessible.
+- Compose and Kubernetes shortcuts now preselect their existing import or planning workflow through URL state.
+- Motion is limited to finite data-entry and flow confirmation transitions with a reduced-motion fallback.
+
+### Known limitations
+
+- Remote standalone Docker hosts are not yet modeled separately; Docker deployments currently target the DEPLj host runtime.
+- Git-triggered promotion of the same release between Docker and Kubernetes remains a future lifecycle gate.
+- Historical telemetry is memory-bounded; the latency graph shows recent control-plane requests rather than a retained time-series database.
+
 ## 0.3.0 - 2026-11-24
 
 ### Added

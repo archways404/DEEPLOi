@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/clusters', '/topology', '/deployments', '/settings']
+const routes = ['/applications', '/clusters', '/topology', '/deployments', '/settings']
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.3.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.4.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
     ready: true,
@@ -25,6 +25,9 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/deployments/deployment-1/logs?**', (route) => route.fulfill({ json: { items: [{ source: 'launchpad-web', available: true, logs: 'INFO server ready on port 8080' }] } }))
   await page.route('**/api/deployments/deployment-1/logs/events?**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
+  await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [{ id: 'project-1', name: 'Launchpad', description: 'Customer application', status: 'active', environment_count: 2, updated_at: new Date().toISOString(), repository: { owner: 'northstar', name: 'launchpad' }, source_strategy: { kind: 'dockerfile' } }] } }))
+  await page.route('**/api/routes', (route) => route.fulfill({ json: { items: [{ id: 'route-1', domain: 'app.example.test', path: '/', tls_mode: 'managed', protection_mode: 'public', project_name: 'Launchpad', status: 'active' }] } }))
+  await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 0, total_requests: 20, recent: [{ id: 'one', duration_ms: 4.2 }, { id: 'two', duration_ms: 5.4 }] } }))
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview?**', (route) => route.fulfill({ json: {
     observed_at: new Date().toISOString(),

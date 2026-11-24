@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.3.0',
+  version: '0.4.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
@@ -21,8 +21,28 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await page.goto('/dashboard')
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
-  await expect(navigation).toContainText('Projects')
-  await expect(navigation.getByText('v0.3.0')).toBeVisible()
+  await expect(navigation).toContainText('Applications')
+  await expect(navigation.getByText('v0.4.0')).toBeVisible()
+})
+
+test('applications stay unified across Docker and Kubernetes runtimes', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [{ id: 'project-1', name: 'Studio', description: 'Customer application', status: 'active', environment_count: 2, updated_at: new Date().toISOString(), repository: { owner: 'northstar', name: 'studio' }, source_strategy: { kind: 'compose' } }] } }))
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_id: 'project-1', project_name: 'Studio', environment_name: 'Production', runtime_name: 'studio-production', engine: 'docker', service_count: 3, status: 'active', active: true, updated_at: new Date().toISOString() }] } }))
+  await page.route('**/api/routes', (route) => route.fulfill({ json: { items: [{ id: 'route-1', domain: 'studio.example.test', path: '/', tls_mode: 'managed', protection_mode: 'public', project_name: 'Studio', status: 'active' }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected' }] } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'application-1', application: 'payments', namespace: 'payments-prod', status: 'ready', components: [{ name: 'api' }, { name: 'database' }], updated_at: new Date().toISOString() }] } }))
+  await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 1, total_requests: 84, recent: [{ id: 'one', duration_ms: 4.2 }, { id: 'two', duration_ms: 7.8 }, { id: 'three', duration_ms: 3.1 }] } }))
+
+  await page.goto('/applications')
+  await expect(page.getByRole('heading', { name: 'One application. Any runtime.' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Studio/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /payments/ })).toBeVisible()
+  await page.getByRole('button', { name: /Studio/ }).click()
+  await expect(page.getByText('studio.example.test/')).toBeVisible()
+  await page.getByRole('button', { name: 'Deploy application' }).click()
+  await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toContainText('A cluster is optional.')
+  await expect(page.getByRole('link', { name: /Docker Compose/ })).toHaveAttribute('href', '/projects/import?strategy=compose')
 })
 
 test('first-run setup accepts a valid origin and deployment address', async ({ page }) => {

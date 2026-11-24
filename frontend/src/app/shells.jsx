@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Blocks, Box, Boxes, ChevronRight, CircleGauge, CloudCog, FolderGit2, FlaskConical, GitFork, LogOut, Menu, Moon, Radar, Route, Settings, Sun, X } from 'lucide-react'
+import { Activity, Blocks, Box, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Settings, Sun, X } from 'lucide-react'
 import { useAuth } from './providers'
 import { queries } from '../lib/api'
 import { Button, ErrorState, LoadingState, Status } from '../components/ui'
@@ -19,12 +19,12 @@ export function AppGate() {
 }
 
 const navigationGroups = [
-  { label: 'Operate', items: [['/dashboard', 'Overview', CircleGauge], ['/projects', 'Projects', FolderGit2], ['/deployments', 'Deployments', Boxes]] },
+  { label: 'Operate', items: [['/dashboard', 'Overview', CircleGauge], ['/applications', 'Applications', Layers3], ['/deployments', 'Deployments', Boxes]] },
   { label: 'Infrastructure', items: [['/clusters', 'Kubernetes', CloudCog], ['/topology', 'Topology', GitFork], ['/routes', 'Routes', Route], ['/integrations', 'Integrations', Blocks]] },
   { label: 'Observe', items: [['/observability', 'Observability', Radar], ['/activity', 'Activity', Activity], ['/settings', 'Settings', Settings]] },
 ]
 
-const routeTitles = { dashboard: 'Operations overview', projects: 'Project inventory', deployments: 'Runtime deployments', clusters: 'Kubernetes', topology: 'Cluster topology', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
+const routeTitles = { dashboard: 'Operations overview', applications: 'Application control', projects: 'Source inventory', deployments: 'Runtime deployments', clusters: 'Kubernetes', topology: 'Cluster topology', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
 
 export function AppLayout() {
   const [open, setOpen] = useState(false)
@@ -80,7 +80,7 @@ export function AppLayout() {
 }
 
 function Brand({ inverse = false }) {
-  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v0.3.0</span></NavLink>
+  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v0.4.0</span></NavLink>
 }
 
 const projectTabs = [['', 'Overview'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Secrets'], ['settings', 'Settings']]

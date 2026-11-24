@@ -44,6 +44,9 @@
   --terminal-height-compact: 24rem;
   --duration-fast: 120ms;
   --duration-normal: 200ms;
+  --duration-chart: 720ms;
+  --duration-flow: 880ms;
+  --delay-flow: 140ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --font-sans: Inter, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
@@ -106,5 +109,9 @@ button:disabled { cursor: not-allowed; }
 .text-balance { text-wrap: balance; }
 .tabular { font-variant-numeric: tabular-nums; }
 @keyframes signal-in { from { opacity: 0; transform: translateY(0.35rem); } to { opacity: 1; transform: translateY(0); } }
+@keyframes flow-signal { 0% { opacity: 0; transform: translateX(-120%); } 18%, 78% { opacity: 1; } 100% { opacity: 0; transform: translateX(520%); } }
+@keyframes chart-draw { from { stroke-dashoffset: 44rem; } to { stroke-dashoffset: 0; } }
 .signal-in { animation: signal-in var(--duration-normal) var(--ease-standard) both; }
+.flow-signal { animation: flow-signal var(--duration-flow) var(--ease-standard) var(--delay-flow) both; }
+.chart-line { stroke-dasharray: 44rem; animation: chart-draw var(--duration-chart) var(--ease-standard) both; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; } }

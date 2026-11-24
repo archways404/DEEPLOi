@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and emerging Kubernetes environments. It turns a GitHub repository into immutable releases, keeps development and production policies distinct, stages production candidates before promotion, and models external infrastructure as authorities whose state must be verified.
 
-Version 0.3.0 adds a live Kubernetes topology explorer and a disposable acceptance lab on top of the guarded application apply foundation. Operators can search and filter resources, follow ingress, service, workload, pod, configuration, and storage relationships, inspect degraded paths, and switch to an accessible list without needing to understand every Kubernetes object first. Docker/Compose remains the default project release engine while Kubernetes applications use their own explicitly reviewed lifecycle.
+Version 0.4.0 adds an application-first control center across Docker, Compose, k3s, and Kubernetes. Operators can compare runtime placement, health, routes, services, request latency, source strategy, and environment state without jumping between infrastructure pages. A deploy chooser routes Git, Compose, Kubernetes manifests, and cluster onboarding into their real workflows while keeping direct Docker deployment first-class and cluster use optional.
 
 ## What is implemented
 
@@ -21,6 +21,7 @@ Version 0.3.0 adds a live Kubernetes topology explorer and a disposable acceptan
 - GitHub, Nginx UI, and VoidAuth connection/capability probes. VoidAuth falls back to explicit manual action when no safe service credential exists.
 - Idempotent Nginx UI managed-ingress writes with stable ownership, dry-run previews, multi-path hosts, observed state, and traffic switching before active-release mutation.
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
+- Unified application inventory across direct Docker/Compose deployments and managed Kubernetes applications, with runtime filtering, real request-latency visualization, traffic ownership, application flow, and working deploy-path shortcuts.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
 - Encrypted Kubernetes cluster connections, `kubectl` health probes, and reviewed k3s bootstrap guidance.
 - A dedicated topology workspace derived from Kubernetes ownership, service selectors, ingress backends, configuration references, and persistent-volume mounts, with flow/namespace grouping, zoom, filters, health focus, keyboard navigation, and a list alternative.

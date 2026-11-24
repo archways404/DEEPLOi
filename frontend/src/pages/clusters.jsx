@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Workflow } from 'lucide-react'
 import { api, queries } from '../lib/api'
@@ -7,12 +7,13 @@ import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, Sele
 import { cn, formatTime } from '../lib/utils'
 
 export function ClustersPage() {
+  const [searchParams] = useSearchParams()
   const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
   const client = useQueryClient()
   const [selectedClusterId, setSelectedClusterId] = useState(null)
   const [namespace, setNamespace] = useState('all')
-  const [connectOpen, setConnectOpen] = useState(false)
-  const [blueprintOpen, setBlueprintOpen] = useState(false)
+  const [connectOpen, setConnectOpen] = useState(() => searchParams.get('connect') === 'true')
+  const [blueprintOpen, setBlueprintOpen] = useState(() => searchParams.get('plan') === 'true')
   const [manifest, setManifest] = useState(EXAMPLE_MANIFEST)
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'k3s', server_url: '', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
