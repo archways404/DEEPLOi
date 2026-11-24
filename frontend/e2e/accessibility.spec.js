@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings']
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.6.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '0.7.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
     ready: true,
@@ -22,6 +22,7 @@ test.beforeEach(async ({ page }) => {
     last_database_snapshot: null,
   } }))
   await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Launchpad', environment_name: 'production', status: 'active', active: true, commit_sha: '0123456789abcdef', engine: 'docker', service_count: 2 }] } }))
+  await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/issues', (route) => route.fulfill({ json: { generated_at: new Date().toISOString(), score: 72, counts: { critical: 1, warning: 1, total: 2 }, items: [
     { id: 'release:one', severity: 'critical', kind: 'release', title: 'Launchpad release failed', summary: 'The candidate did not pass readiness.', context: 'Production environment', suggestion: 'Inspect the release timeline and runtime output before retrying.', status: 'failed', occurred_at: new Date().toISOString(), href: '/projects/project-1/releases/release-1' },

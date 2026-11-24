@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and Kubernetes environments. It turns Git repositories, Compose applications, reviewed Kubernetes manifests, and immutable OCI images into observable releases while keeping development and production policies distinct and external infrastructure explicitly verified.
 
-Version 0.6.0 adds a unified operational Issues queue and keyboard-first command center to the destination-first deployment model. Operators can move from detected release, runtime, route, cluster, or job failures to a concrete recovery workspace while continuing to deploy directly to Docker, k3s, or Kubernetes without making cluster adoption mandatory.
+Version 0.7.0 adds first-class standalone Docker server destinations through isolated Docker contexts. Each environment can stay on the local engine, target an SSH- or mutual-TLS-backed remote engine, or use Kubernetes; every release snapshots that choice through build, readiness, promotion, logs, rollback, retention, and cleanup.
 
 ## What is implemented
 
@@ -23,6 +23,7 @@ Version 0.6.0 adds a unified operational Issues queue and keyboard-first command
 - React operations console with dark-first theming, responsive navigation, keyboard-visible focus, error/empty/loading/work states, release timelines, and server-sent updates.
 - Unified application inventory across direct Docker/Compose deployments and managed Kubernetes applications, with runtime filtering, real request-latency visualization, traffic ownership, application flow, and working deploy-path shortcuts.
 - A destination command center that presents local Docker and connected clusters as explicit placement targets with capacity, ownership, security policy, service, port, and traffic-flow context.
+- Connected standalone Docker servers with capability probing, explicit advertised/bind addresses, per-environment placement, immutable release destination snapshots, and context-pinned operational commands.
 - A prioritized operational Issues queue that converts release, runtime, route, cluster, and job failures into ranked, contextual recovery actions.
 - A global `Ctrl`/`Cmd`+`K` command center with searchable navigation and direct entry into real deployment workflows.
 - Demo mode with automatic sign-in, representative operational data, and safe release-state simulation.
@@ -99,6 +100,19 @@ Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` docu
 
 The generated YAML is reviewable before apply. Real clusters require digest-pinned images and a dedicated non-system namespace. DEPLj first asks the Kubernetes API to perform a server-side dry run, then uses non-forcing server-side apply with the `deplj` field manager, waits for migration Jobs and workload rollouts, and stores desired and observed state. Demo mode simulates the same durable job flow without touching a cluster.
 
+## Standalone Docker servers
+
+DEPLj can place an environment on the local engine or a named Docker context. Create and verify the context under the same operating-system account as the DEPLj process before connecting it in **Destinations**:
+
+```sh
+docker context create deplj-edge --docker host=ssh://deplj@edge.example
+docker --context deplj-edge version
+```
+
+For a containerized control plane, mount only the deliberately provisioned Docker context and the SSH or mutual-TLS material it needs; do not expose an unauthenticated TCP daemon. The destination form records the context name, an IPv4 address reachable by DEPLj and the ingress layer, and the workload bind address. Environment placement is snapshotted into every release, so later edits cannot silently move an in-flight deployment, rollback, or cleanup operation to another engine.
+
+The disposable context-placement gate is implemented in `frontend/e2e/live-remote-destination.mjs` and exposed as `npm run test:acceptance:remote`. It requires a fresh acceptance control plane, a pre-created non-default context, and a digest-pinned fixture image through the `DEPLJ_ACCEPTANCE_*` environment variables declared by the script.
+
 ## Observability
 
 Open **Observability** to inspect the installation as it runs. The live stream records method, path, response status, duration, and timestamp for the most recent 512 requests in memory; it never captures headers, cookies, bodies, query values, or credentials. Refreshing or restarting DEPLj clears the in-memory request history.
@@ -153,7 +167,7 @@ To restore, stop DEPLj, restore the database into the data volume, restore the i
 ## Honest current limitations
 
 - Docker must be available to the control plane. The digest-pinned OCI pull, hardened stage, HTTP readiness, automatic promotion, direct traffic, and cleanup path is accepted against Docker Desktop 29.8; the broader clean-Linux Git/Compose and restart-recovery matrix remains a release gate.
-- The local Docker destination represents the engine exposed through the DEPLj control plane. Remote standalone engines and a first-class private-registry credential UI are not implemented yet; registry authentication uses the daemon's credential store.
+- Standalone Docker engines require an SSH- or mutual-TLS-backed context to be created or mounted where the DEPLj process runs. The GUI probes and uses that context but does not yet generate transport credentials, supports IPv4 advertised addresses in this release, and still needs the physical Linux-host acceptance matrix. Private-registry authentication uses the selected daemon's credential store.
 - Compose applications must use DEPLj-managed secret bindings and routed ports. Non-built service images must be pinned by SHA-256 digest; host binds, external volumes/networks, custom driver options, replicas, and elevated runtime features are rejected instead of silently expanding Docker-socket authority.
 - Managed public routes require a current Nginx UI release exposing the documented managed-ingress API and a service token with `api:write`. A real target-version contract run remains a release gate; DEPLj does not edit unowned sites or use force takeover.
 - VoidAuth's current interactive-admin routes are not treated as a service-token contract. When safe machine authentication is unavailable, the route remains `manual_action_required` until the operator completes and verifies the guided action.

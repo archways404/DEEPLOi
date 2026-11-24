@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const bootstrap = {
   configured: true,
   product: 'DEPLj',
-  version: '0.6.0',
+  version: '0.7.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
 }
@@ -15,6 +15,7 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/dashboard', (route) => route.fulfill({ json: { counts: { projects: 1, active_deployments: 1, failed_jobs: 0, running_jobs: 0, connected_clusters: 0 }, recent_releases: [] } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, database: { available: true }, worker: { available: true }, dependencies: [], public_url: bootstrap.public_url, host_address: bootstrap.defaults.host_address, port_range: { start: 22000, end: 22999 } } }))
   await page.route('**/api/events', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
+  await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
 }
 
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
@@ -23,7 +24,7 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Applications')
-  await expect(navigation.getByText('v0.6.0')).toBeVisible()
+  await expect(navigation.getByText('v0.7.0')).toBeVisible()
 })
 
 test('the command center navigates and starts real workflows from the keyboard', async ({ page }) => {
@@ -77,6 +78,32 @@ test('destinations keep direct Docker placement first-class', async ({ page }) =
   await expect(page.getByRole('heading', { name: 'This DEPLj host' })).toBeVisible()
   await expect(page.getByText('Docker 29.1.1')).toBeVisible()
   await expect(page.getByText('Edge k3s')).toBeVisible()
+})
+
+test('a Docker context can be connected as a standalone server destination', async ({ page }) => {
+  await mockDashboard(page)
+  let created = false
+  await page.unroute('**/api/docker-destinations')
+  await page.route('**/api/docker-destinations', async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      expect(body.context_name).toBe('deplj-edge')
+      created = true
+      return route.fulfill({ status: 201, json: { id: 'server-1', status: 'connected', docker_version: '29.8.0' } })
+    }
+    return route.fulfill({ json: { items: created ? [{ id: 'server-1', name: 'Edge server', context_name: 'deplj-edge', advertised_address: '192.168.1.20', bind_address: '0.0.0.0', status: 'connected', docker_version: '29.8.0', last_checked_at: new Date().toISOString() }] : [] } })
+  })
+  await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, dependencies: [{ name: 'docker', available: true, version: 'Docker 29.8.0' }], host_address: '192.0.2.10', port_range: { start: 22000, end: 22999 } } }))
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+
+  await page.goto('/destinations')
+  await page.getByRole('button', { name: 'Connect server' }).first().click()
+  const dialog = page.getByRole('dialog', { name: 'Connect a Docker server' })
+  await expect(dialog).toContainText('docker context create')
+  await dialog.getByRole('button', { name: 'Save and test' }).click()
+  await expect(page.getByText('Edge server', { exact: true })).toBeVisible()
+  await expect(page.getByText('29.8.0', { exact: true })).toBeVisible()
 })
 
 test('demo destinations disclose simulated Docker without reporting a false outage', async ({ page }) => {

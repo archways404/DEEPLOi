@@ -28,12 +28,15 @@ pub struct ReleaseContext {
     pub workspace: PathBuf,
     pub source_dir: PathBuf,
     pub image_tag: String,
+    pub docker_context: Option<String>,
+    pub host_address: String,
+    pub bind_address: String,
 }
 
 impl ReleaseContext {
     pub async fn load(state: &AppState, release_id: &str) -> Result<Self> {
         let row = sqlx::query(
-            "SELECT r.commit_sha,p.slug,r.config_snapshot_json,repo.clone_url,repo.integration_id,e.health_path,e.readiness_timeout_seconds,e.resource_limits_json FROM releases r JOIN projects p ON p.id=r.project_id JOIN repositories repo ON repo.id=p.repository_id JOIN environments e ON e.id=r.environment_id WHERE r.id=?",
+            "SELECT r.commit_sha,p.slug,r.config_snapshot_json,repo.clone_url,repo.integration_id,e.health_path,e.readiness_timeout_seconds,e.resource_limits_json,d.context_name,d.advertised_address,d.bind_address FROM releases r JOIN projects p ON p.id=r.project_id JOIN repositories repo ON repo.id=p.repository_id JOIN environments e ON e.id=r.environment_id LEFT JOIN docker_destinations d ON d.id=r.docker_destination_id WHERE r.id=?",
         )
         .bind(release_id)
         .fetch_one(&state.db)
@@ -48,6 +51,14 @@ impl ReleaseContext {
             &commit_sha[..12],
             &release_id[..8]
         );
+        let docker_context: Option<String> = row.get("context_name");
+        let host_address = match row.get::<Option<String>, _>("advertised_address") {
+            Some(address) => address,
+            None => state.effective_host_address().await,
+        };
+        let bind_address = row
+            .get::<Option<String>, _>("bind_address")
+            .unwrap_or_else(|| state.config.docker_bind_address.clone());
         Ok(Self {
             release_id: release_id.to_owned(),
             commit_sha,
@@ -61,7 +72,25 @@ impl ReleaseContext {
             workspace,
             source_dir,
             image_tag,
+            docker_context,
+            host_address,
+            bind_address,
         })
+    }
+
+    fn docker_env(&self) -> BTreeMap<String, String> {
+        self.docker_context
+            .as_ref()
+            .map(|context| BTreeMap::from([("DOCKER_CONTEXT".into(), context.clone())]))
+            .unwrap_or_default()
+    }
+
+    fn docker_env_with(&self, base: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut env = base.clone();
+        if let Some(context) = &self.docker_context {
+            env.insert("DOCKER_CONTEXT".into(), context.clone());
+        }
+        env
     }
 }
 
@@ -198,7 +227,7 @@ pub async fn validate_source(state: &AppState, job_id: &str, ctx: &ReleaseContex
                     "json".into(),
                 ],
                 &ctx.source_dir,
-                &BTreeMap::new(),
+                &ctx.docker_env(),
                 Duration::from_secs(120),
             )
             .await?;
@@ -413,7 +442,7 @@ pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                 "docker",
                 &["pull".into(), image.clone()],
                 &ctx.source_dir,
-                &BTreeMap::new(),
+                &ctx.docker_env(),
                 &[],
                 Duration::from_secs(1800),
             )
@@ -424,7 +453,7 @@ pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                 "docker",
                 &["tag".into(), image.clone(), ctx.image_tag.clone()],
                 &ctx.source_dir,
-                &BTreeMap::new(),
+                &ctx.docker_env(),
                 &[],
                 Duration::from_secs(60),
             )
@@ -470,7 +499,7 @@ pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                 "docker",
                 &args,
                 &ctx.source_dir,
-                &build_secrets.env,
+                &ctx.docker_env_with(&build_secrets.env),
                 &build_secrets.values,
                 Duration::from_secs(3600),
             )
@@ -510,7 +539,7 @@ pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                 "docker",
                 &args,
                 &ctx.source_dir,
-                &build_secrets.env,
+                &ctx.docker_env_with(&build_secrets.env),
                 &build_secrets.values,
                 Duration::from_secs(3600),
             )
@@ -554,7 +583,7 @@ pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                 "docker",
                 &args,
                 &ctx.source_dir,
-                &build_secrets.env,
+                &ctx.docker_env_with(&build_secrets.env),
                 &build_secrets.values,
                 Duration::from_secs(3600),
             )
@@ -649,7 +678,7 @@ async fn build_secrets(state: &AppState, ctx: &ReleaseContext) -> Result<BuildSe
 }
 
 pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Result<()> {
-    let bind_address = &state.config.docker_bind_address;
+    let bind_address = &ctx.bind_address;
     let row = sqlx::query("SELECT id,runtime_name FROM deployments WHERE release_id=?")
         .bind(&ctx.release_id)
         .fetch_one(&state.db)
@@ -662,9 +691,9 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
         SourceStrategy::Image { runtime_port, .. }
         | SourceStrategy::Dockerfile { runtime_port, .. }
         | SourceStrategy::Command { runtime_port, .. } => {
-            let port = lease_for_service(state, &deployment_id, "app").await?;
-            record_service(state, &deployment_id, "app", *runtime_port, port, None).await?;
-            if !container_exists(state, job_id, &runtime_name, &ctx.source_dir).await? {
+            let port = lease_for_service(state, ctx, &deployment_id, "app").await?;
+            record_service(state, ctx, &deployment_id, "app", *runtime_port, port, None).await?;
+            if !container_exists(state, job_id, ctx, &runtime_name, &ctx.source_dir).await? {
                 let mut args = vec![
                     "run".into(),
                     "-d".into(),
@@ -699,7 +728,7 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                     "docker",
                     &args,
                     &ctx.source_dir,
-                    &BTreeMap::new(),
+                    &ctx.docker_env(),
                     runtime_secrets
                         .as_ref()
                         .map(|(_, values)| values.as_slice())
@@ -739,10 +768,18 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                     .iter()
                     .find(|routed| routed.service == *service_name)
                 {
-                    let port = lease_for_service(state, &deployment_id, service_name).await?;
+                    let port = lease_for_service(state, ctx, &deployment_id, service_name).await?;
                     leases.push((routed.clone(), port));
-                    record_service(state, &deployment_id, service_name, routed.port, port, None)
-                        .await?;
+                    record_service(
+                        state,
+                        ctx,
+                        &deployment_id,
+                        service_name,
+                        routed.port,
+                        port,
+                        None,
+                    )
+                    .await?;
                     override_yaml.push_str(&format!(
                         "    ports: !override\n      - \"{}:{}:{}\"\n",
                         bind_address, port, routed.port
@@ -777,7 +814,7 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                 "docker",
                 &args,
                 &ctx.source_dir,
-                &BTreeMap::new(),
+                &ctx.docker_env(),
                 runtime_secrets
                     .as_ref()
                     .map(|(_, values)| values.as_slice())
@@ -806,13 +843,14 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                     "docker",
                     &ps_args,
                     &ctx.source_dir,
-                    &BTreeMap::new(),
+                    &ctx.docker_env(),
                     &[],
                     Duration::from_secs(30),
                 )
                 .await?;
                 record_service(
                     state,
+                    ctx,
                     &deployment_id,
                     &service.service,
                     service.port,
@@ -917,7 +955,6 @@ async fn remove_runtime_secret_file(runtime_secrets: &Option<(PathBuf, Vec<Strin
 }
 
 pub async fn verify(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Result<()> {
-    let host_address = state.effective_host_address().await;
     let services = sqlx::query("SELECT ds.id,ds.name,ds.host_port,ds.container_id,d.runtime_name FROM deployment_services ds JOIN deployments d ON d.id=ds.deployment_id WHERE d.release_id=?")
         .bind(&ctx.release_id).fetch_all(&state.db).await?;
     if services.is_empty() {
@@ -940,12 +977,15 @@ pub async fn verify(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Res
                     container,
                 ],
                 &ctx.source_dir,
-                &BTreeMap::new(),
+                &ctx.docker_env(),
                 Duration::from_secs(10),
             )
             .await?;
             let host_port: i64 = service.get("host_port");
-            let url = format!("http://{}:{}{}", host_address, host_port, ctx.health_path);
+            let url = format!(
+                "http://{}:{}{}",
+                ctx.host_address, host_port, ctx.health_path
+            );
             let started = std::time::Instant::now();
             let response = state
                 .http
@@ -1030,7 +1070,7 @@ pub async fn cleanup_failed(state: &AppState, job_id: &str, release_id: &str) ->
         "docker",
         &args,
         &ctx.source_dir,
-        &BTreeMap::new(),
+        &ctx.docker_env(),
         Duration::from_secs(120),
     )
     .await;
@@ -1084,7 +1124,7 @@ pub async fn stop_retained(state: &AppState, job_id: &str, release_id: &str) -> 
         "docker",
         &args,
         &ctx.source_dir,
-        &BTreeMap::new(),
+        &ctx.docker_env(),
         &[],
         Duration::from_secs(120),
     )
@@ -1126,7 +1166,7 @@ pub async fn prune_retired(state: &AppState, job_id: &str, release_id: &str) -> 
         "docker",
         &args,
         &ctx.source_dir,
-        &BTreeMap::new(),
+        &ctx.docker_env(),
         &[],
         Duration::from_secs(120),
     )
@@ -1141,7 +1181,7 @@ pub async fn prune_retired(state: &AppState, job_id: &str, release_id: &str) -> 
             "docker",
             &["image".into(), "rm".into(), image_tag.clone()],
             &state.config.data_dir,
-            &BTreeMap::new(),
+            &ctx.docker_env(),
             Duration::from_secs(60),
         )
         .await?;
@@ -1211,7 +1251,7 @@ pub async fn start_retained(
         "docker",
         &args,
         &ctx.source_dir,
-        &BTreeMap::new(),
+        &ctx.docker_env(),
         &[],
         Duration::from_secs(120),
     )
@@ -1295,13 +1335,13 @@ fn append_compose_override(args: &mut Vec<String>, path: &Path) {
     }
 }
 
-async fn lease_port(state: &AppState, deployment_id: &str) -> Result<u16> {
-    let host_address = state.effective_host_address().await;
+async fn lease_port(state: &AppState, ctx: &ReleaseContext, deployment_id: &str) -> Result<u16> {
+    let host_address = &ctx.host_address;
     let published = run_safe(
         "docker",
         &["ps".into(), "--format".into(), "{{.Ports}}".into()],
         &state.config.data_dir,
-        &BTreeMap::new(),
+        &ctx.docker_env(),
         Duration::from_secs(15),
     )
     .await?;
@@ -1317,7 +1357,7 @@ async fn lease_port(state: &AppState, deployment_id: &str) -> Result<u16> {
         }
         let id = Uuid::now_v7().to_string();
         let result = sqlx::query("INSERT INTO port_leases(id,deployment_id,host,protocol,port,status,leased_at) VALUES (?,?,?,'tcp',?,'leased',?) ON CONFLICT(host,protocol,port) DO UPDATE SET id=excluded.id,deployment_id=excluded.deployment_id,status='leased',leased_at=excluded.leased_at,released_at=NULL WHERE port_leases.status='released'")
-            .bind(id).bind(deployment_id).bind(&host_address).bind(i64::from(port)).bind(Utc::now().to_rfc3339()).execute(&state.db).await;
+            .bind(id).bind(deployment_id).bind(host_address).bind(i64::from(port)).bind(Utc::now().to_rfc3339()).execute(&state.db).await;
         if result.is_ok_and(|done| done.rows_affected() == 1) {
             return Ok(port);
         }
@@ -1325,7 +1365,12 @@ async fn lease_port(state: &AppState, deployment_id: &str) -> Result<u16> {
     bail!("no free port remains in the managed range")
 }
 
-async fn lease_for_service(state: &AppState, deployment_id: &str, service: &str) -> Result<u16> {
+async fn lease_for_service(
+    state: &AppState,
+    ctx: &ReleaseContext,
+    deployment_id: &str,
+    service: &str,
+) -> Result<u16> {
     if let Some(port) = sqlx::query_scalar::<_, i64>(
         "SELECT host_port FROM deployment_services WHERE deployment_id=? AND name=?",
     )
@@ -1336,15 +1381,21 @@ async fn lease_for_service(state: &AppState, deployment_id: &str, service: &str)
     {
         return u16::try_from(port).context("stored host port is outside the valid range");
     }
-    lease_port(state, deployment_id).await
+    lease_port(state, ctx, deployment_id).await
 }
 
-async fn container_exists(state: &AppState, job_id: &str, name: &str, cwd: &Path) -> Result<bool> {
+async fn container_exists(
+    state: &AppState,
+    job_id: &str,
+    ctx: &ReleaseContext,
+    name: &str,
+    cwd: &Path,
+) -> Result<bool> {
     let output = run_safe(
         "docker",
         &["inspect".into(), name.into()],
         cwd,
-        &BTreeMap::new(),
+        &ctx.docker_env(),
         Duration::from_secs(15),
     )
     .await?;
@@ -1378,7 +1429,7 @@ async fn record_image(
             tag.into(),
         ],
         &ctx.source_dir,
-        &BTreeMap::new(),
+        &ctx.docker_env(),
         Duration::from_secs(30),
     )
     .await?;
@@ -1393,13 +1444,14 @@ async fn record_image(
 
 async fn record_service(
     state: &AppState,
+    ctx: &ReleaseContext,
     deployment_id: &str,
     name: &str,
     internal_port: u16,
     host_port: u16,
     container_id: Option<&str>,
 ) -> Result<()> {
-    let host_address = state.effective_host_address().await;
+    let host_address = &ctx.host_address;
     sqlx::query("INSERT INTO deployment_services(id,deployment_id,name,container_id,internal_port,host_address,host_port,health_status) VALUES (?,?,?,?,?,?,?,'unknown') ON CONFLICT(deployment_id,name) DO UPDATE SET container_id=excluded.container_id,host_address=excluded.host_address,host_port=excluded.host_port")
         .bind(Uuid::now_v7().to_string()).bind(deployment_id).bind(name).bind(container_id).bind(i64::from(internal_port)).bind(host_address).bind(i64::from(host_port)).execute(&state.db).await?;
     Ok(())

@@ -45,6 +45,18 @@ pub fn router(state: AppState) -> Router {
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
         .route("/backups/database", post(database_backup))
+        .route(
+            "/docker-destinations",
+            get(list_docker_destinations).post(create_docker_destination),
+        )
+        .route(
+            "/docker-destinations/{id}/test",
+            post(test_docker_destination),
+        )
+        .route(
+            "/docker-destinations/{id}",
+            delete(delete_docker_destination),
+        )
         .route("/clusters", get(list_clusters).post(upsert_cluster))
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
@@ -816,6 +828,221 @@ async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<
         "counts":{"critical":critical,"warning":warning,"total":items.len()},
         "items":items,
     })))
+}
+
+#[derive(Deserialize)]
+struct DockerDestinationInput {
+    name: String,
+    context_name: String,
+    advertised_address: String,
+    bind_address: Option<String>,
+}
+
+fn validate_docker_context_name(value: &str) -> ApiResult<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        || value == "default"
+    {
+        return Err(ApiError::bad_request(
+            "Docker context must be a non-default name containing only letters, numbers, dots, underscores, or hyphens",
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+async fn probe_docker_destination(
+    state: &AppState,
+    context_name: &str,
+) -> (String, Option<String>, Option<String>) {
+    match adapters::run_safe(
+        "docker",
+        &[
+            "--context".into(),
+            context_name.into(),
+            "version".into(),
+            "--format".into(),
+            "{{.Server.Version}}".into(),
+        ],
+        &state.config.data_dir,
+        &BTreeMap::new(),
+        Duration::from_secs(15),
+    )
+    .await
+    {
+        Ok(output) if output.success && !output.stdout.trim().is_empty() => (
+            "connected".into(),
+            Some(output.stdout.trim().to_owned()),
+            None,
+        ),
+        Ok(output) => (
+            "error".into(),
+            None,
+            Some(output.stderr.trim().chars().take(2048).collect()),
+        ),
+        Err(error) => (
+            "error".into(),
+            None,
+            Some(error.to_string().chars().take(2048).collect()),
+        ),
+    }
+}
+
+fn docker_destination_json(row: sqlx::sqlite::SqliteRow) -> Value {
+    json!({
+        "id":row.get::<String,_>("id"),
+        "name":row.get::<String,_>("name"),
+        "context_name":row.get::<String,_>("context_name"),
+        "advertised_address":row.get::<String,_>("advertised_address"),
+        "bind_address":row.get::<String,_>("bind_address"),
+        "status":row.get::<String,_>("status"),
+        "docker_version":row.get::<Option<String>,_>("docker_version"),
+        "last_checked_at":row.get::<Option<String>,_>("last_checked_at"),
+        "last_error":row.get::<Option<String>,_>("last_error"),
+        "created_at":row.get::<String,_>("created_at"),
+        "updated_at":row.get::<String,_>("updated_at"),
+    })
+}
+
+async fn list_docker_destinations(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows = sqlx::query("SELECT id,name,context_name,advertised_address,bind_address,status,docker_version,last_checked_at,last_error,created_at,updated_at FROM docker_destinations ORDER BY name")
+        .fetch_all(&state.db).await?;
+    Ok(axum::Json(
+        json!({"items":rows.into_iter().map(docker_destination_json).collect::<Vec<_>>()}),
+    ))
+}
+
+async fn create_docker_destination(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<DockerDestinationInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let name = input.name.trim();
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("Destination name is invalid"));
+    }
+    let context_name = validate_docker_context_name(&input.context_name)?;
+    let advertised_address = validate_host_address(&input.advertised_address)?;
+    let bind_address = validate_host_address(input.bind_address.as_deref().unwrap_or("0.0.0.0"))?;
+    let (status, docker_version, last_error) =
+        probe_docker_destination(&state, &context_name).await;
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    let result = sqlx::query("INSERT INTO docker_destinations(id,name,context_name,advertised_address,bind_address,status,docker_version,last_checked_at,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(name).bind(&context_name).bind(&advertised_address).bind(&bind_address).bind(&status).bind(&docker_version).bind(&now).bind(&last_error).bind(&now).bind(&now).execute(&state.db).await;
+    if let Err(error) = result {
+        if error.to_string().contains("UNIQUE") {
+            return Err(ApiError::conflict(
+                "A destination with this name or Docker context already exists",
+            ));
+        }
+        return Err(error.into());
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "docker_destination.create",
+        "docker_destination",
+        Some(&id),
+        "success",
+        json!({"context_name":context_name,"status":status}),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(json!({
+            "id":id,
+            "name":name,
+            "context_name":context_name,
+            "advertised_address":advertised_address,
+            "bind_address":bind_address,
+            "status":status,
+            "docker_version":docker_version,
+            "last_checked_at":now,
+            "last_error":last_error
+        })),
+    ))
+}
+
+async fn test_docker_destination(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let context_name: String =
+        sqlx::query_scalar("SELECT context_name FROM docker_destinations WHERE id=?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Docker destination not found"))?;
+    let (status, docker_version, last_error) =
+        probe_docker_destination(&state, &context_name).await;
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE docker_destinations SET status=?,docker_version=?,last_checked_at=?,last_error=?,updated_at=? WHERE id=?")
+        .bind(&status).bind(&docker_version).bind(&now).bind(&last_error).bind(&now).bind(&id).execute(&state.db).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "docker_destination.test",
+        "docker_destination",
+        Some(&id),
+        if status == "connected" {
+            "success"
+        } else {
+            "failed"
+        },
+        json!({"status":status}),
+    )
+    .await?;
+    Ok(axum::Json(
+        json!({"id":id,"status":status,"docker_version":docker_version,"last_error":last_error}),
+    ))
+}
+
+async fn delete_docker_destination(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let referenced: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM environments WHERE docker_destination_id=?) + (SELECT COUNT(*) FROM releases WHERE docker_destination_id=?)")
+        .bind(&id).bind(&id).fetch_one(&state.db).await?;
+    if referenced > 0 {
+        return Err(ApiError::conflict(
+            "Destination is still referenced by an environment or release",
+        ));
+    }
+    let changed = sqlx::query("DELETE FROM docker_destinations WHERE id=?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::not_found("Docker destination not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "docker_destination.delete",
+        "docker_destination",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn diagnostics(
@@ -2515,6 +2742,7 @@ struct EnvironmentInput {
     readiness_timeout_seconds: Option<i64>,
     retention_count: Option<i64>,
     resource_limits: Option<Value>,
+    docker_destination_id: Option<String>,
 }
 
 async fn list_environments(
@@ -2523,7 +2751,7 @@ async fn list_environments(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
+    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
     ))
@@ -2534,7 +2762,7 @@ async fn list_all_environments(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
+    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
         .fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
@@ -2561,7 +2789,24 @@ fn environment_json(r: sqlx::sqlite::SqliteRow) -> Value {
             }
         })
         .unwrap_or_default();
-    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"route_targets":route_targets,"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
+    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"docker_destination_id":r.try_get::<Option<String>,_>("docker_destination_id").ok().flatten(),"docker_destination_name":r.try_get::<Option<String>,_>("docker_destination_name").ok().flatten(),"docker_destination_status":r.try_get::<Option<String>,_>("docker_destination_status").ok().flatten(),"route_targets":route_targets,"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
+}
+
+async fn validate_docker_destination_reference(
+    state: &AppState,
+    id: Option<&str>,
+) -> ApiResult<()> {
+    let Some(id) = id.filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM docker_destinations WHERE id=?")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    if exists == 0 {
+        return Err(ApiError::bad_request("Docker destination does not exist"));
+    }
+    Ok(())
 }
 
 fn validate_environment(i: &EnvironmentInput) -> ApiResult<()> {
@@ -2614,10 +2859,11 @@ async fn create_environment(
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
     }
     validate_environment(&i)?;
+    validate_docker_destination_reference(&state, i.docker_destination_id.as_deref()).await?;
     let id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,trigger_mode,auto_deploy,approval_required,preview_policy,health_path,readiness_timeout_seconds,retention_count,resource_limits_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&now).bind(&now).execute(&state.db).await?;
+    sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,trigger_mode,auto_deploy,approval_required,preview_policy,health_path,readiness_timeout_seconds,retention_count,resource_limits_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(i.docker_destination_id.filter(|value| !value.is_empty())).bind(&now).bind(&now).execute(&state.db).await?;
     audit(
         &state.db,
         "user",
@@ -2644,9 +2890,10 @@ async fn update_environment(
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
     }
     validate_environment(&i)?;
+    validate_docker_destination_reference(&state, i.docker_destination_id.as_deref()).await?;
     let now = Utc::now().to_rfc3339();
-    let changed=sqlx::query("UPDATE environments SET name=?,slug=?,branch_pattern=?,trigger_mode=?,auto_deploy=?,approval_required=?,preview_policy=?,health_path=?,readiness_timeout_seconds=?,retention_count=?,resource_limits_json=?,updated_at=? WHERE id=?")
-        .bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&now).bind(&id).execute(&state.db).await?.rows_affected();
+    let changed=sqlx::query("UPDATE environments SET name=?,slug=?,branch_pattern=?,trigger_mode=?,auto_deploy=?,approval_required=?,preview_policy=?,health_path=?,readiness_timeout_seconds=?,retention_count=?,resource_limits_json=?,docker_destination_id=?,updated_at=? WHERE id=?")
+        .bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(i.docker_destination_id.filter(|value| !value.is_empty())).bind(&now).bind(&id).execute(&state.db).await?.rows_affected();
     if changed == 0 {
         return Err(ApiError::not_found("Environment not found"));
     }
@@ -2680,7 +2927,7 @@ async fn create_release(
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
     validate_sha(&i.commit_sha)?;
-    let row = sqlx::query("SELECT p.source_strategy_version,p.source_strategy_json FROM projects p JOIN environments e ON e.project_id=p.id WHERE p.id=? AND e.id=?")
+    let row = sqlx::query("SELECT p.source_strategy_version,p.source_strategy_json,e.docker_destination_id,d.status docker_destination_status FROM projects p JOIN environments e ON e.project_id=p.id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND e.id=?")
             .bind(&project_id).bind(&i.environment_id)
             .fetch_optional(&state.db)
             .await?
@@ -2693,6 +2940,17 @@ async fn create_release(
         ));
     }
     let snapshot = snapshot.expect("validated source strategy");
+    let docker_destination_id: Option<String> = row.get("docker_destination_id");
+    if docker_destination_id.is_some()
+        && row
+            .get::<Option<String>, _>("docker_destination_status")
+            .as_deref()
+            != Some("connected")
+    {
+        return Err(ApiError::conflict(
+            "Test the selected Docker destination successfully before creating a release",
+        ));
+    }
     let strategy: SourceStrategy = serde_json::from_str(&snapshot)
         .map_err(|_| ApiError::conflict("The saved source strategy is invalid"))?;
     if let SourceStrategy::Image { image, .. } = &strategy
@@ -2705,8 +2963,8 @@ async fn create_release(
     let id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
     let secret_snapshot = secret_snapshot(&state, &i.environment_id).await?;
-    let result=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot).bind(secret_snapshot).bind(&now).bind(&now).execute(&state.db).await;
+    let result=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await;
     if let Err(error) = result {
         if error.to_string().contains("UNIQUE") {
             return Err(ApiError::conflict(
@@ -3409,7 +3667,7 @@ async fn list_deployments(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT d.id,d.release_id,d.engine,d.runtime_name,d.status,d.active,d.candidate,d.started_at,d.stopped_at,d.created_at,d.updated_at,r.commit_sha,p.id project_id,p.name project_name,e.id environment_id,e.name environment_name,(SELECT COUNT(*) FROM deployment_services ds WHERE ds.deployment_id=d.id) service_count FROM deployments d JOIN releases r ON r.id=d.release_id JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=d.environment_id ORDER BY d.created_at DESC LIMIT 100")
+    let rows = sqlx::query("SELECT d.id,d.release_id,d.engine,d.runtime_name,d.status,d.active,d.candidate,d.started_at,d.stopped_at,d.created_at,d.updated_at,r.commit_sha,p.id project_id,p.name project_name,e.id environment_id,e.name environment_name,dd.id docker_destination_id,dd.name docker_destination_name,(SELECT COUNT(*) FROM deployment_services ds WHERE ds.deployment_id=d.id) service_count FROM deployments d JOIN releases r ON r.id=d.release_id JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=d.environment_id LEFT JOIN docker_destinations dd ON dd.id=r.docker_destination_id ORDER BY d.created_at DESC LIMIT 100")
         .fetch_all(&state.db).await?;
     let items = rows.into_iter().map(|row| json!({
         "id":row.get::<String,_>("id"),"release_id":row.get::<String,_>("release_id"),
@@ -3420,6 +3678,7 @@ async fn list_deployments(
         "updated_at":row.get::<String,_>("updated_at"),"commit_sha":row.get::<String,_>("commit_sha"),
         "project_id":row.get::<String,_>("project_id"),"project_name":row.get::<String,_>("project_name"),
         "environment_id":row.get::<String,_>("environment_id"),"environment_name":row.get::<String,_>("environment_name"),
+        "docker_destination_id":row.get::<Option<String>,_>("docker_destination_id"),"docker_destination_name":row.get::<Option<String>,_>("docker_destination_name").unwrap_or_else(||"This DEPLj host".into()),
         "service_count":row.get::<i64,_>("service_count"),
     })).collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
@@ -3431,7 +3690,7 @@ async fn get_deployment(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row = sqlx::query("SELECT d.id,d.release_id,d.environment_id,d.engine,d.runtime_name,d.status,d.active,d.candidate,d.observed_state_json,d.started_at,d.stopped_at,d.created_at,d.updated_at,r.commit_sha,p.name project_name,e.name environment_name FROM deployments d JOIN releases r ON r.id=d.release_id JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=d.environment_id WHERE d.id=?")
+    let row = sqlx::query("SELECT d.id,d.release_id,d.environment_id,d.engine,d.runtime_name,d.status,d.active,d.candidate,d.observed_state_json,d.started_at,d.stopped_at,d.created_at,d.updated_at,r.commit_sha,p.name project_name,e.name environment_name,dd.id docker_destination_id,dd.name docker_destination_name FROM deployments d JOIN releases r ON r.id=d.release_id JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=d.environment_id LEFT JOIN docker_destinations dd ON dd.id=r.docker_destination_id WHERE d.id=?")
         .bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Deployment not found"))?;
     let services = sqlx::query("SELECT id,name,container_id,internal_port,host_address,host_port,health_status FROM deployment_services WHERE deployment_id=? ORDER BY name")
         .bind(&id).fetch_all(&state.db).await?.into_iter().map(|service| json!({
@@ -3454,7 +3713,9 @@ async fn get_deployment(
         "observed_state":serde_json::from_str::<Value>(row.get::<String,_>("observed_state_json").as_str()).unwrap_or(json!({})),
         "started_at":row.get::<Option<String>,_>("started_at"),"stopped_at":row.get::<Option<String>,_>("stopped_at"),
         "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at"),
-        "commit_sha":row.get::<String,_>("commit_sha"),"project_name":row.get::<String,_>("project_name"),"environment_name":row.get::<String,_>("environment_name")
+        "commit_sha":row.get::<String,_>("commit_sha"),"project_name":row.get::<String,_>("project_name"),"environment_name":row.get::<String,_>("environment_name"),
+        "docker_destination_id":row.get::<Option<String>,_>("docker_destination_id"),
+        "docker_destination_name":row.get::<Option<String>,_>("docker_destination_name").unwrap_or_else(||"This DEPLj host".into())
     },"services":services,"health_checks":checks})))
 }
 
@@ -3500,7 +3761,7 @@ async fn deployment_log_events(
 }
 
 async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> ApiResult<Value> {
-    let deployment = sqlx::query("SELECT d.runtime_name,d.engine,e.project_id,e.name environment_name,p.name project_name FROM deployments d JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id WHERE d.id=?")
+    let deployment = sqlx::query("SELECT d.runtime_name,d.engine,e.project_id,e.name environment_name,p.name project_name,dd.context_name FROM deployments d JOIN releases r ON r.id=d.release_id JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations dd ON dd.id=r.docker_destination_id WHERE d.id=?")
         .bind(id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Deployment not found"))?;
     let containers = sqlx::query_scalar::<_, Option<String>>(
         "SELECT container_id FROM deployment_services WHERE deployment_id=? ORDER BY name",
@@ -3527,6 +3788,10 @@ async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> Api
         secrets.push(String::from_utf8_lossy(&plaintext).into_owned());
     }
     let engine: String = deployment.get("engine");
+    let docker_env = deployment
+        .get::<Option<String>, _>("context_name")
+        .map(|context| BTreeMap::from([("DOCKER_CONTEXT".into(), context)]))
+        .unwrap_or_default();
     let tail_arg = tail.clamp(1, 2000).to_string();
     let mut combined = String::new();
     let mut entries = Vec::new();
@@ -3543,7 +3808,7 @@ async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> Api
                     target.clone(),
                 ],
                 &state.config.data_dir,
-                &BTreeMap::new(),
+                &docker_env,
                 Duration::from_secs(20),
             )
             .await
@@ -3699,9 +3964,20 @@ async fn github_webhook(
         .and_then(Value::as_str)
         .unwrap_or("github");
     validate_sha(sha)?;
-    let env=sqlx::query("SELECT e.id,e.auto_deploy FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.id=? AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
+    let env=sqlx::query("SELECT e.id,e.auto_deploy,e.docker_destination_id,d.status docker_destination_status FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
     let result = if let Some(env) = env {
         let environment_id: String = env.get("id");
+        let docker_destination_id: Option<String> = env.get("docker_destination_id");
+        if docker_destination_id.is_some()
+            && env
+                .get::<Option<String>, _>("docker_destination_status")
+                .as_deref()
+                != Some("connected")
+        {
+            return Err(ApiError::conflict(
+                "Test the selected Docker destination successfully before accepting a release",
+            ));
+        }
         let existing:Option<String>=sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=? AND status='queued' ORDER BY created_at DESC LIMIT 1").bind(&environment_id).fetch_optional(&state.db).await?;
         if let Some(old) = existing {
             sqlx::query("UPDATE releases SET status='superseded',updated_at=? WHERE id=?")
@@ -3725,7 +4001,7 @@ async fn github_webhook(
         })?;
         let secret_snapshot = secret_snapshot(&state, &environment_id).await?;
         let now = Utc::now().to_rfc3339();
-        sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?)").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(project.get::<i64,_>("source_strategy_version")).bind(source_config).bind(secret_snapshot).bind(&now).bind(&now).execute(&state.db).await?;
+        sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?,?)").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(project.get::<i64,_>("source_strategy_version")).bind(source_config).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await?;
         sqlx::query("INSERT INTO release_events(release_id,to_status,message,created_at) VALUES (?,'queued','Release queued by GitHub webhook',?)")
             .bind(&rid).bind(&now).execute(&state.db).await?;
         jobs::enqueue(
@@ -3845,6 +4121,18 @@ mod tests {
     }
 
     #[test]
+    fn remote_docker_context_names_are_explicit_and_cli_safe() {
+        assert_eq!(
+            validate_docker_context_name("edge-prod_1.example").unwrap(),
+            "edge-prod_1.example"
+        );
+        assert!(validate_docker_context_name("default").is_err());
+        assert!(validate_docker_context_name("").is_err());
+        assert!(validate_docker_context_name("edge/server").is_err());
+        assert!(validate_docker_context_name("--host=tcp://evil").is_err());
+    }
+
+    #[test]
     fn first_run_claim_requires_the_exact_out_of_band_token() {
         assert!(verify_setup_token(
             "correct-test-setup-token-value",
@@ -3913,6 +4201,7 @@ mod tests {
             readiness_timeout_seconds: Some(120),
             retention_count: Some(5),
             resource_limits: Some(json!({})),
+            docker_destination_id: None,
         };
         assert!(validate_environment(&input).is_ok());
 

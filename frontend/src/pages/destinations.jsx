@@ -1,25 +1,33 @@
-import { useQueries } from '@tanstack/react-query'
+import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { ArrowRight, Boxes, CheckCircle2, CloudCog, Container, Cpu, Network, Package, Plus, Server, ShieldCheck, Workflow } from 'lucide-react'
 import { Link } from 'react-router'
 import { useAuth } from '../app/providers'
-import { Card, ErrorState, LoadingState, Status } from '../components/ui'
-import { queries } from '../lib/api'
+import { Button, Card, Dialog, ErrorState, Input, LoadingState, Status } from '../components/ui'
+import { api, queries } from '../lib/api'
 import { formatTime } from '../lib/utils'
 
 export function DestinationsPage() {
   const auth = useAuth()
+  const client = useQueryClient()
+  const [serverOpen, setServerOpen] = useState(false)
+  const [serverForm, setServerForm] = useState({ name: 'Edge server', context_name: 'deplj-edge', advertised_address: '192.168.1.20', bind_address: '0.0.0.0' })
   const demoMode = Boolean(auth.bootstrap?.demo_mode)
-  const [diagnostics, deployments, clusters] = useQueries({ queries: [
+  const [diagnostics, deployments, clusters, dockerDestinations] = useQueries({ queries: [
     { queryKey: ['diagnostics'], queryFn: queries.diagnostics, refetchInterval: 15_000 },
     { queryKey: ['deployments'], queryFn: queries.deployments, refetchInterval: 10_000 },
     { queryKey: ['clusters'], queryFn: queries.clusters, refetchInterval: 15_000 },
+    { queryKey: ['docker-destinations'], queryFn: queries.dockerDestinations, refetchInterval: 15_000 },
   ] })
-  if ([diagnostics, deployments, clusters].some((query) => query.isLoading)) return <LoadingState label="Loading deployment destinations" />
-  const failed = [diagnostics, deployments, clusters].find((query) => query.error)
+  const createServer = useMutation({ mutationFn: () => api('/docker-destinations', { body: serverForm }), onSuccess: () => { client.invalidateQueries({ queryKey: ['docker-destinations'] }); setServerOpen(false) } })
+  const testServer = useMutation({ mutationFn: (id) => api(`/docker-destinations/${id}/test`, { method: 'POST' }), onSuccess: () => client.invalidateQueries({ queryKey: ['docker-destinations'] }) })
+  if ([diagnostics, deployments, clusters, dockerDestinations].some((query) => query.isLoading)) return <LoadingState label="Loading deployment destinations" />
+  const failed = [diagnostics, deployments, clusters, dockerDestinations].find((query) => query.error)
   if (failed) return <ErrorState error={failed.error} retry={() => failed.refetch()} />
 
   const local = diagnostics.data
   const clusterItems = clusters.data.items || []
+  const serverItems = dockerDestinations.data.items || []
   const deploymentItems = deployments.data.items || []
   const active = deploymentItems.filter((item) => item.active || ['active', 'ready', 'verifying'].includes(item.status))
   const docker = local.dependencies.find((item) => item.name === 'docker')
@@ -27,16 +35,17 @@ export function DestinationsPage() {
   const portCapacity = local.port_range.end - local.port_range.start + 1
   const observedServices = active.reduce((total, item) => total + (item.service_count || 0), 0)
   const readyClusters = clusterItems.filter((item) => item.status === 'connected').length
-  const readyDestinations = (dockerReady ? 1 : 0) + readyClusters
+  const readyServers = serverItems.filter((item) => item.status === 'connected').length
+  const readyDestinations = (dockerReady ? 1 : 0) + readyServers + readyClusters
 
   return <div className="space-y-6 signal-in">
     <header className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end">
       <div>
         <div className="mb-3 flex items-center gap-3"><span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-accent">Placement control</span><span className="h-px w-10 bg-border-strong" /></div>
         <h1 className="text-4xl font-semibold tracking-[-0.045em] sm:text-5xl">Deployment destinations</h1>
-        <p className="mt-3 max-w-[68ch] text-sm leading-6 text-muted">Run directly on this Docker host or place a guarded application plan on Kubernetes. The runtime is an explicit choice, not a platform-wide commitment.</p>
+        <p className="mt-3 max-w-[68ch] text-sm leading-6 text-muted">Run on this Docker host, connect another standalone engine, or place a guarded application plan on Kubernetes. Runtime placement stays an explicit per-environment choice.</p>
       </div>
-      <div className="flex flex-wrap gap-2"><LinkButton to="/clusters?connect=true" secondary><Plus className="size-4" aria-hidden="true" />Connect cluster</LinkButton><LinkButton to="/applications"><Package className="size-4" aria-hidden="true" />Deploy application</LinkButton></div>
+      <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setServerOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect server</Button><LinkButton to="/clusters?connect=true" secondary><Plus className="size-4" aria-hidden="true" />Connect cluster</LinkButton><LinkButton to="/applications"><Package className="size-4" aria-hidden="true" />Deploy application</LinkButton></div>
     </header>
 
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,0.65fr)]" aria-labelledby="placement-overview">
@@ -47,10 +56,10 @@ export function DestinationsPage() {
             <h2 id="placement-overview" className="mt-4 text-2xl font-semibold tracking-tight">Choose placement per application</h2>
             <p className="mt-2 max-w-[58ch] text-sm leading-6 text-muted">Docker keeps setup short. Kubernetes adds scheduling, replicas, and stateful workload controls when the application needs them.</p>
           </div>
-          <DestinationGauge ready={readyDestinations} total={1 + clusterItems.length} />
+          <DestinationGauge ready={readyDestinations} total={1 + serverItems.length + clusterItems.length} />
         </div>
         <div className="grid border-t md:grid-cols-[1fr_auto_1fr] md:items-stretch">
-          <PlacementLane icon={Container} label="Direct Docker" detail={`${active.length} active deployments`} ready={dockerReady} />
+          <PlacementLane icon={Container} label="Direct Docker" detail={`${1 + serverItems.length} standalone engine${serverItems.length ? 's' : ''}`} ready={dockerReady || readyServers > 0} />
           <div className="hidden w-px bg-border md:block" />
           <PlacementLane icon={CloudCog} label="Kubernetes" detail={`${readyClusters} connected clusters`} ready={readyClusters > 0} optional />
         </div>
@@ -65,6 +74,11 @@ export function DestinationsPage() {
           <FlowStep icon={Network} label="Traffic" detail="Health-gated route switch" />
         </div>
       </Card>
+    </section>
+
+    <section aria-labelledby="remote-docker-heading">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-3"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Remote runtimes</p><h2 id="remote-docker-heading" className="mt-2 text-2xl font-semibold tracking-tight">Standalone Docker servers</h2></div><Button size="sm" variant="secondary" onClick={() => setServerOpen(true)}><Plus className="size-3.5" />Connect server</Button></div>
+      {serverItems.length ? <div className="grid gap-3 lg:grid-cols-2">{serverItems.map((server) => <Card key={server.id} className="p-5"><div className="flex items-start justify-between gap-4"><span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent"><Server className="size-5" aria-hidden="true" /></span><Status value={server.status} /></div><h3 className="mt-5 text-lg font-semibold">{server.name}</h3><p className="mt-2 font-mono text-xs text-muted">{server.advertised_address} · context {server.context_name}</p><div className="mt-5 grid grid-cols-3 gap-3 border-t pt-4"><Fact label="Docker" value={server.docker_version || 'Unknown'} /><Fact label="Bind" value={server.bind_address} /><Fact label="Checked" value={server.last_checked_at ? formatTime(server.last_checked_at) : 'Never'} /></div>{server.last_error && <p className="mt-4 rounded-[var(--radius-sm)] border border-danger/30 bg-danger-soft p-3 text-xs leading-5 text-danger">{server.last_error}</p>}<Button className="mt-4" size="sm" variant="secondary" loading={testServer.isPending && testServer.variables === server.id} onClick={() => testServer.mutate(server.id)}>Test connection</Button></Card>)}</div> : <Card tone="inset"><div className="flex flex-wrap items-center justify-between gap-5"><div className="flex items-start gap-3"><Server className="mt-0.5 size-5 text-muted" aria-hidden="true" /><div><h3 className="font-semibold">Add any Docker Engine</h3><p className="mt-1 max-w-[62ch] text-sm leading-6 text-muted">DEPLj uses an isolated Docker context for each server, including contexts backed by SSH or mutual TLS. Releases, rollbacks, cleanup, and logs stay pinned to the selected engine.</p></div></div><Button variant="secondary" onClick={() => setServerOpen(true)}>Connect a server</Button></div></Card>}
     </section>
 
     <section aria-labelledby="local-docker-heading">
@@ -85,6 +99,9 @@ export function DestinationsPage() {
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Scheduled runtimes</p><h2 id="cluster-destinations-heading" className="mt-2 text-2xl font-semibold tracking-tight">Kubernetes clusters</h2></div><Link to="/clusters" className="inline-flex min-h-8 items-center gap-2 text-xs font-semibold text-accent hover:text-accent-strong">Open Kubernetes workspace <ArrowRight className="size-3.5" aria-hidden="true" /></Link></div>
       {clusterItems.length ? <div className="grid gap-3 lg:grid-cols-2">{clusterItems.map((cluster) => <Link key={cluster.id} to="/clusters" className="group rounded-[var(--radius-lg)] border bg-surface p-5 transition-[background-color,border-color,transform] duration-[var(--duration-fast)] hover:-translate-y-0.5 hover:border-accent/60 hover:bg-surface-raised motion-reduce:transform-none"><div className="flex items-start justify-between gap-4"><span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-info-soft text-info"><CloudCog className="size-5" aria-hidden="true" /></span><Status value={cluster.status} /></div><h3 className="mt-5 text-lg font-semibold group-hover:text-accent-strong">{cluster.name}</h3><p className="mt-2 break-all font-mono text-xs text-muted">{cluster.server_url || 'Endpoint stored in kubeconfig'}</p><div className="mt-5 grid grid-cols-3 gap-3 border-t pt-4"><Fact label="Provider" value={cluster.provider} /><Fact label="Nodes" value={cluster.node_count ?? 0} /><Fact label="Checked" value={cluster.last_checked_at ? formatTime(cluster.last_checked_at) : 'Never'} /></div></Link>)}</div> : <Card tone="inset"><div className="flex flex-wrap items-center justify-between gap-5"><div className="flex items-start gap-3"><CloudCog className="mt-0.5 size-5 text-muted" aria-hidden="true" /><div><h3 className="font-semibold">Kubernetes is optional</h3><p className="mt-1 max-w-[62ch] text-sm leading-6 text-muted">Keep deploying directly to Docker, or connect k3s when an application needs scheduling and replica management.</p></div></div><LinkButton to="/clusters?connect=true" secondary>Connect a cluster</LinkButton></div></Card>}
     </section>
+    <Dialog open={serverOpen} onClose={() => setServerOpen(false)} title="Connect a Docker server" description="Reference a Docker context already available to the DEPLj process. SSH and mutual-TLS contexts keep the daemon socket off the public network." actions={<><Button variant="secondary" onClick={() => setServerOpen(false)}>Cancel</Button><Button loading={createServer.isPending} onClick={() => createServer.mutate()}>Save and test</Button></>}>
+      <div className="grid gap-4"><div className="rounded-[var(--radius-sm)] border bg-surface-inset p-4"><p className="text-xs font-semibold">One-time host preparation</p><code className="mt-2 block overflow-x-auto whitespace-nowrap font-mono text-[0.6875rem] text-accent">docker context create --docker host=ssh://docker-user@server deplj-edge</code><p className="mt-2 text-xs leading-5 text-muted">Run this where DEPLj runs, or mount a Docker config containing the context. The SSH user must be allowed to access the remote Docker socket.</p></div><Input label="Display name" value={serverForm.name} onChange={(event) => setServerForm({ ...serverForm, name: event.target.value })} /><Input label="Docker context name" value={serverForm.context_name} onChange={(event) => setServerForm({ ...serverForm, context_name: event.target.value })} /><Input label="Advertised IPv4 address" hint="Reachable from DEPLj and your ingress controller." value={serverForm.advertised_address} onChange={(event) => setServerForm({ ...serverForm, advertised_address: event.target.value })} /><Input label="Container bind address" hint="Use 0.0.0.0 when ingress reaches the server over its advertised address." value={serverForm.bind_address} onChange={(event) => setServerForm({ ...serverForm, bind_address: event.target.value })} />{createServer.error && <ErrorState error={createServer.error} />}</div>
+    </Dialog>
   </div>
 }
 

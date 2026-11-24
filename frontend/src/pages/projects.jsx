@@ -865,10 +865,15 @@ export function EnvironmentsPage() {
     name: "Development",
     slug: "development",
     branch_pattern: "dev",
+    docker_destination_id: "",
   });
   const query = useQuery({
     queryKey: ["environments", project.id],
     queryFn: () => queries.environments(project.id),
+  });
+  const destinations = useQuery({
+    queryKey: ["docker-destinations"],
+    queryFn: queries.dockerDestinations,
   });
   const mutation = useMutation({
     mutationFn: () =>
@@ -891,7 +896,9 @@ export function EnvironmentsPage() {
       setOpen(false);
     },
   });
-  if (query.isLoading) return <LoadingState />;
+  if (query.isLoading || destinations.isLoading) return <LoadingState />;
+  if (query.error || destinations.error)
+    return <ErrorState error={query.error || destinations.error} />;
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
@@ -945,6 +952,12 @@ export function EnvironmentsPage() {
                   {item.retention_count} releases
                 </dd>
               </div>
+              <div className="col-span-2">
+                <dt className="text-xs text-muted">Docker destination</dt>
+                <dd className="mt-1 font-medium">
+                  {item.docker_destination_name || "This DEPLj host"}
+                </dd>
+              </div>
             </dl>
           </Card>
         ))}
@@ -985,6 +998,23 @@ export function EnvironmentsPage() {
             onChange={(e) =>
               setForm({ ...form, branch_pattern: e.target.value })
             }
+          />
+          <SelectField
+            label="Docker destination"
+            hint="A release stays pinned to this engine through promotion, rollback, logs, and cleanup."
+            value={form.docker_destination_id}
+            onChange={(value) =>
+              setForm({ ...form, docker_destination_id: value })
+            }
+            options={[
+              { value: "", label: "This DEPLj host" },
+              ...destinations.data.items
+                .filter((destination) => destination.status === "connected")
+                .map((destination) => ({
+                  value: destination.id,
+                  label: destination.name,
+                })),
+            ]}
           />
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>

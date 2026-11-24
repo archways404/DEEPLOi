@@ -2,6 +2,37 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## 0.7.0 - 2026-11-24
+
+### Added
+
+- Standalone Docker server destinations backed by isolated Docker contexts, including connection probes, Docker version reporting, advertised health/ingress addresses, bind policy, and audited lifecycle changes.
+- Per-environment Docker placement in the GUI. Local Docker remains the default, while only successfully connected remote engines can be selected.
+- Immutable destination snapshots on manual and webhook releases so later environment changes cannot redirect an in-flight release or rollback to another host.
+
+### Changed
+
+- Docker and Compose pulls, builds, staging, health inspection, port discovery, promotion support, logs, rollback, retention, image pruning, and failed-candidate cleanup now execute against the release's selected context.
+- Port leases are scoped by advertised destination address, allowing the same managed port range on independent servers without collisions in the control plane.
+- Deployments report their owning standalone destination, and the Destinations workspace presents local Docker, remote engines, and Kubernetes together.
+
+### Security
+
+- Remote Docker onboarding requires a preconfigured SSH or mutual-TLS Docker context; DEPLj does not enable an unauthenticated TCP daemon or persist raw SSH keys in this release.
+- Context names and IPv4 addresses are bounded and validated, probes time out, connection errors are bounded, and a destination cannot be deleted while an environment or release still references it.
+
+### Verified
+
+- A disposable DEPLj control plane used a non-default loopback Docker context to connect a destination, place an environment, pull a digest-pinned OCI image, stage it with the hardened runtime policy, pass HTTP readiness, automatically promote it, report the immutable destination ID and name, and return live container logs.
+- The accepted service reached `active` on its destination-advertised address and managed port. This proves command isolation and placement against a second context on Docker Desktop 29.8; it is not presented as the still-pending physical Linux host matrix.
+- All 36 Rust tests, 9 frontend model/component tests, 30 Chromium operator/accessibility checks, the production image build, and all four shipped Compose schema validations pass on the release sources.
+
+### Known limitations
+
+- Docker contexts must currently be created or mounted where the DEPLj process runs before they can be selected in the GUI.
+- Host/process resource charts describe the DEPLj control-plane host; remote engine CPU, memory, disk, and network aggregation is planned for the capacity workspace.
+- Remote destination acceptance still needs a second physical or virtual Linux host before a 1.0 production claim.
+
 ## 0.6.0 - 2026-11-24
 
 ### Added
