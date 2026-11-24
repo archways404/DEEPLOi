@@ -52,6 +52,7 @@ export const queries = {
   dashboard: () => api('/dashboard'),
   projects: () => api('/projects'),
   project: (id) => api(`/projects/${id}`),
+  projectXray: (id) => api(`/projects/${id}/xray`),
   environments: (id) => api(`/projects/${id}/environments`),
   allEnvironments: () => api('/environments'),
   releases: (id) => api(`/projects/${id}/releases`),

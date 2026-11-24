@@ -84,6 +84,7 @@ pub fn router(state: AppState) -> Router {
             "/projects/{id}",
             get(get_project).put(update_project).delete(delete_project),
         )
+        .route("/projects/{id}/xray", get(project_xray))
         .route(
             "/projects/{id}/environments",
             get(list_environments).post(create_environment),
@@ -2889,6 +2890,473 @@ async fn get_project(
     Ok(axum::Json(project_json(row)))
 }
 
+async fn project_xray(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let project = sqlx::query("SELECT p.id,p.name,p.slug,p.status,p.source_strategy_json,p.updated_at,r.id repository_id,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.default_branch,r.private FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id WHERE p.id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Project not found"))?;
+
+    let environment_rows = sqlx::query("SELECT e.id,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.health_path,e.updated_at,dd.id destination_id,dd.name destination_name,dd.status destination_status FROM environments e LEFT JOIN docker_destinations dd ON dd.id=e.docker_destination_id WHERE e.project_id=? ORDER BY e.name")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let release_rows = sqlx::query("SELECT r.id,r.environment_id,r.commit_sha,r.ref_name,r.status,r.actor,r.trigger_kind,r.created_at,r.updated_at FROM releases r WHERE r.project_id=? ORDER BY r.created_at DESC LIMIT 12")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let image_rows = sqlx::query("SELECT i.id,i.release_id,i.service_name,i.image_tag,i.image_digest,i.created_at FROM release_images i JOIN releases r ON r.id=i.release_id WHERE r.project_id=? ORDER BY i.created_at DESC")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let deployment_rows = sqlx::query("SELECT d.id,d.release_id,d.environment_id,d.engine,d.runtime_name,d.status,d.active,d.candidate,d.observed_state_json,d.updated_at,dd.name destination_name FROM deployments d JOIN releases r ON r.id=d.release_id LEFT JOIN docker_destinations dd ON dd.id=r.docker_destination_id WHERE r.project_id=? AND (d.active=1 OR d.candidate=1) ORDER BY d.active DESC,d.updated_at DESC")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let service_rows = sqlx::query("SELECT s.id,s.deployment_id,s.name,s.container_id,s.internal_port,s.host_address,s.host_port,s.health_status FROM deployment_services s JOIN deployments d ON d.id=s.deployment_id JOIN releases r ON r.id=d.release_id WHERE r.project_id=? AND (d.active=1 OR d.candidate=1) ORDER BY s.name")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let route_rows = sqlx::query("SELECT ro.id,ro.environment_id,ro.deployment_service_id,ro.domain,ro.path,ro.tls_mode,ro.protection_mode,ro.status,ro.updated_at FROM routes ro JOIN environments e ON e.id=ro.environment_id WHERE e.project_id=? ORDER BY ro.domain,ro.path")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let secret_rows = sqlx::query("SELECT l.environment_id,l.runtime_name,l.use_at_build,s.id secret_id,s.name,s.updated_at FROM environment_secret_links l JOIN environments e ON e.id=l.environment_id JOIN secrets s ON s.id=l.secret_id WHERE e.project_id=? ORDER BY l.runtime_name")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let job_rows = sqlx::query("SELECT j.id,j.job_type,j.status,j.attempts,j.max_attempts,j.error_message,j.updated_at,json_extract(j.payload_json,'$.release_id') release_id FROM jobs j JOIN releases r ON r.id=json_extract(j.payload_json,'$.release_id') WHERE r.project_id=? ORDER BY j.updated_at DESC LIMIT 12")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut issues = Vec::new();
+    let project_id = project.get::<String, _>("id");
+    let project_node_id = format!("project:{project_id}");
+    let repository_id = project.get::<Option<String>, _>("repository_id");
+    if let Some(repository_id) = &repository_id {
+        let repository_node_id = format!("repository:{repository_id}");
+        let owner = project
+            .get::<Option<String>, _>("repository_owner")
+            .unwrap_or_default();
+        let name = project
+            .get::<Option<String>, _>("repository_name")
+            .unwrap_or_else(|| "Repository".into());
+        nodes.push(xray_node(
+            &repository_node_id,
+            "Repository",
+            &format!("{owner}/{name}"),
+            "healthy",
+            "source",
+            &format!(
+                "{} · {}",
+                project
+                    .get::<Option<String>, _>("repository_provider")
+                    .unwrap_or_else(|| "source".into()),
+                project
+                    .get::<Option<String>, _>("default_branch")
+                    .unwrap_or_else(|| "default branch".into())
+            ),
+            "Project source",
+            json!({"private":project.get::<Option<i64>,_>("private").unwrap_or(0)!=0}),
+            None,
+        ));
+        edges.push(xray_edge(
+            &format!("{repository_node_id}->{project_node_id}"),
+            &repository_node_id,
+            &project_node_id,
+            "sources",
+        ));
+    }
+    let project_status = project.get::<String, _>("status");
+    nodes.push(xray_node(
+        &project_node_id,
+        "Project",
+        &project.get::<String, _>("name"),
+        &project_status,
+        "source",
+        &format!(
+            "{} source strategy",
+            serde_json::from_str::<Value>(
+                project
+                    .get::<Option<String>, _>("source_strategy_json")
+                    .as_deref()
+                    .unwrap_or("{}")
+            )
+            .ok()
+            .and_then(|value| value["kind"].as_str().map(ToOwned::to_owned))
+            .unwrap_or_else(|| "unconfigured".into())
+        ),
+        "DEPLj control plane",
+        json!({"slug":project.get::<String,_>("slug"),"updated_at":project.get::<String,_>("updated_at")}),
+        Some(&format!("/projects/{project_id}")),
+    ));
+
+    for row in &environment_rows {
+        let environment_id = row.get::<String, _>("id");
+        let node_id = format!("environment:{environment_id}");
+        let destination_name = row
+            .get::<Option<String>, _>("destination_name")
+            .unwrap_or_else(|| "This DEPLj host".into());
+        nodes.push(xray_node(
+            &node_id,
+            "Environment",
+            &row.get::<String, _>("name"),
+            "configured",
+            "delivery",
+            &format!(
+                "{} → {destination_name}",
+                row.get::<String, _>("branch_pattern")
+            ),
+            "Project release policy",
+            json!({
+                "trigger":row.get::<String,_>("trigger_mode"),
+                "automatic":row.get::<i64,_>("auto_deploy")!=0,
+                "approval_required":row.get::<i64,_>("approval_required")!=0,
+                "health_path":row.get::<String,_>("health_path"),
+                "destination_status":row.get::<Option<String>,_>("destination_status")
+            }),
+            Some(&format!("/projects/{project_id}/environments")),
+        ));
+        edges.push(xray_edge(
+            &format!("{project_node_id}->{node_id}"),
+            &project_node_id,
+            &node_id,
+            "owns",
+        ));
+    }
+
+    for row in &release_rows {
+        let release_id = row.get::<String, _>("id");
+        let node_id = format!("release:{release_id}");
+        let environment_id = row.get::<String, _>("environment_id");
+        let status = row.get::<String, _>("status");
+        let commit = row.get::<String, _>("commit_sha");
+        nodes.push(xray_node(
+            &node_id,
+            "Release",
+            &format!(
+                "{} · {}",
+                row.get::<String, _>("ref_name"),
+                short_identifier(&commit)
+            ),
+            &status,
+            "delivery",
+            &format!(
+                "{} by {}",
+                row.get::<String, _>("trigger_kind"),
+                row.get::<String, _>("actor")
+            ),
+            "Immutable release record",
+            json!({"commit":commit,"created_at":row.get::<String,_>("created_at")}),
+            Some(&format!("/projects/{project_id}/releases/{release_id}")),
+        ));
+        edges.push(xray_edge(
+            &format!("environment:{environment_id}->{node_id}"),
+            &format!("environment:{environment_id}"),
+            &node_id,
+            "releases",
+        ));
+        if xray_needs_attention(&status) {
+            issues.push(xray_issue(
+                &format!("release:{release_id}"),
+                "Release needs attention",
+                &format!("{} is {}", short_identifier(&commit), status),
+                "release",
+                &status,
+                &format!("/projects/{project_id}/releases/{release_id}"),
+            ));
+        }
+    }
+
+    for row in &image_rows {
+        let image_id = row.get::<String, _>("id");
+        let release_id = row.get::<String, _>("release_id");
+        let node_id = format!("image:{image_id}");
+        nodes.push(xray_node(
+            &node_id,
+            "Image",
+            &row.get::<String, _>("service_name"),
+            "built",
+            "delivery",
+            &row.get::<String, _>("image_tag"),
+            "Release artifact",
+            json!({"digest":row.get::<Option<String>,_>("image_digest"),"created_at":row.get::<String,_>("created_at")}),
+            None,
+        ));
+        edges.push(xray_edge(
+            &format!("release:{release_id}->{node_id}"),
+            &format!("release:{release_id}"),
+            &node_id,
+            "builds",
+        ));
+    }
+
+    for row in &deployment_rows {
+        let deployment_id = row.get::<String, _>("id");
+        let release_id = row.get::<String, _>("release_id");
+        let node_id = format!("deployment:{deployment_id}");
+        let status = row.get::<String, _>("status");
+        let observed = serde_json::from_str::<Value>(&row.get::<String, _>("observed_state_json"))
+            .unwrap_or_else(|_| json!({}));
+        nodes.push(xray_node(
+            &node_id,
+            "Deployment",
+            &row.get::<String, _>("runtime_name"),
+            &status,
+            "runtime",
+            &format!(
+                "{} · {}",
+                row.get::<String, _>("engine"),
+                row.get::<Option<String>, _>("destination_name")
+                    .unwrap_or_else(|| "This DEPLj host".into())
+            ),
+            "DEPLj managed runtime",
+            json!({"active":row.get::<i64,_>("active")!=0,"candidate":row.get::<i64,_>("candidate")!=0,"observed":observed,"updated_at":row.get::<String,_>("updated_at")}),
+            Some(&format!("/deployments?focus={deployment_id}")),
+        ));
+        edges.push(xray_edge(
+            &format!("release:{release_id}->{node_id}"),
+            &format!("release:{release_id}"),
+            &node_id,
+            "deploys",
+        ));
+        if xray_needs_attention(&status) {
+            issues.push(xray_issue(
+                &format!("deployment:{deployment_id}"),
+                "Runtime is not healthy",
+                &format!("{} is {}", row.get::<String, _>("runtime_name"), status),
+                "runtime",
+                &status,
+                &format!("/projects/{project_id}/logs"),
+            ));
+        }
+    }
+
+    for row in &service_rows {
+        let service_id = row.get::<String, _>("id");
+        let deployment_id = row.get::<String, _>("deployment_id");
+        let node_id = format!("service:{service_id}");
+        let status = row.get::<String, _>("health_status");
+        nodes.push(xray_node(
+            &node_id,
+            "Service",
+            &row.get::<String, _>("name"),
+            &status,
+            "runtime",
+            &format!(
+                "{}:{} → :{}",
+                row.get::<String, _>("host_address"),
+                row.get::<i64, _>("host_port"),
+                row.get::<i64, _>("internal_port")
+            ),
+            "Deployment service",
+            json!({"container_id":row.get::<Option<String>,_>("container_id"),"host_port":row.get::<i64,_>("host_port"),"internal_port":row.get::<i64,_>("internal_port")}),
+            Some(&format!("/projects/{project_id}/logs")),
+        ));
+        edges.push(xray_edge(
+            &format!("deployment:{deployment_id}->{node_id}"),
+            &format!("deployment:{deployment_id}"),
+            &node_id,
+            "runs",
+        ));
+        if xray_needs_attention(&status) {
+            issues.push(xray_issue(
+                &format!("service:{service_id}"),
+                "Service health check failed",
+                &format!("{} reports {}", row.get::<String, _>("name"), status),
+                "service",
+                &status,
+                &format!("/projects/{project_id}/logs"),
+            ));
+        }
+    }
+
+    for row in &route_rows {
+        let route_id = row.get::<String, _>("id");
+        let node_id = format!("route:{route_id}");
+        let status = row.get::<String, _>("status");
+        nodes.push(xray_node(
+            &node_id,
+            "Route",
+            &format!("{}{}", row.get::<String, _>("domain"), row.get::<String, _>("path")),
+            &status,
+            "edge",
+            &format!("{} TLS · {} access", row.get::<String, _>("tls_mode"), row.get::<String, _>("protection_mode")),
+            "Traffic edge",
+            json!({"domain":row.get::<String,_>("domain"),"path":row.get::<String,_>("path"),"updated_at":row.get::<String,_>("updated_at")}),
+            Some(&format!("/projects/{project_id}/routes")),
+        ));
+        if let Some(service_id) = row.get::<Option<String>, _>("deployment_service_id") {
+            edges.push(xray_edge(
+                &format!("service:{service_id}->{node_id}"),
+                &format!("service:{service_id}"),
+                &node_id,
+                "routes traffic",
+            ));
+        } else {
+            edges.push(xray_edge(
+                &format!(
+                    "environment:{}->{node_id}",
+                    row.get::<String, _>("environment_id")
+                ),
+                &format!("environment:{}", row.get::<String, _>("environment_id")),
+                &node_id,
+                "declares route",
+            ));
+        }
+        if xray_needs_attention(&status) {
+            issues.push(xray_issue(
+                &format!("route:{route_id}"),
+                "Route is not reconciled",
+                &format!("{} is {}", row.get::<String, _>("domain"), status),
+                "route",
+                &status,
+                &format!("/projects/{project_id}/routes"),
+            ));
+        }
+    }
+
+    for row in &secret_rows {
+        let secret_id = row.get::<String, _>("secret_id");
+        let environment_id = row.get::<String, _>("environment_id");
+        let node_id = format!(
+            "secret-binding:{environment_id}:{}",
+            row.get::<String, _>("runtime_name")
+        );
+        nodes.push(xray_node(
+            &node_id,
+            "Secret binding",
+            &row.get::<String, _>("runtime_name"),
+            "healthy",
+            "dependency",
+            if row.get::<i64, _>("use_at_build") != 0 { "Build and runtime" } else { "Runtime only" },
+            "Encrypted project configuration",
+            json!({"secret_id":secret_id,"secret_name":row.get::<String,_>("name"),"value_exposed":false,"updated_at":row.get::<String,_>("updated_at")}),
+            Some(&format!("/projects/{project_id}/secrets")),
+        ));
+        edges.push(xray_edge(
+            &format!("{node_id}->environment:{environment_id}"),
+            &node_id,
+            &format!("environment:{environment_id}"),
+            "injects",
+        ));
+    }
+
+    for row in &job_rows {
+        let job_id = row.get::<String, _>("id");
+        let node_id = format!("job:{job_id}");
+        let status = row.get::<String, _>("status");
+        nodes.push(xray_node(
+            &node_id,
+            "Job",
+            &row.get::<String, _>("job_type"),
+            &status,
+            "delivery",
+            &format!("Attempt {} of {}", row.get::<i64, _>("attempts"), row.get::<i64, _>("max_attempts")),
+            "DEPLj worker queue",
+            json!({"error":row.get::<Option<String>,_>("error_message"),"updated_at":row.get::<String,_>("updated_at")}),
+            Some("/activity"),
+        ));
+        if let Some(release_id) = row.get::<Option<String>, _>("release_id") {
+            edges.push(xray_edge(
+                &format!("{node_id}->release:{release_id}"),
+                &node_id,
+                &format!("release:{release_id}"),
+                "executes",
+            ));
+        }
+    }
+
+    let release_events = sqlx::query("SELECT re.id,re.to_status,re.message,re.created_at,r.id release_id FROM release_events re JOIN releases r ON r.id=re.release_id WHERE r.project_id=? ORDER BY re.id DESC LIMIT 16")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let job_events = sqlx::query("SELECT je.id,je.level,je.event_type,je.message,je.created_at,j.id job_id FROM job_events je JOIN jobs j ON j.id=je.job_id JOIN releases r ON r.id=json_extract(j.payload_json,'$.release_id') WHERE r.project_id=? ORDER BY je.id DESC LIMIT 16")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let mut timeline = release_events
+        .into_iter()
+        .map(|row| json!({"id":format!("release-event:{}",row.get::<i64,_>("id")),"kind":"release","status":row.get::<String,_>("to_status"),"message":row.get::<String,_>("message"),"resource_id":format!("release:{}",row.get::<String,_>("release_id")),"created_at":row.get::<String,_>("created_at")}))
+        .chain(job_events.into_iter().map(|row| json!({"id":format!("job-event:{}",row.get::<i64,_>("id")),"kind":"job","status":row.get::<String,_>("level"),"message":row.get::<String,_>("message"),"resource_id":format!("job:{}",row.get::<String,_>("job_id")),"event_type":row.get::<String,_>("event_type"),"created_at":row.get::<String,_>("created_at")})))
+        .collect::<Vec<_>>();
+    timeline.sort_by(|left, right| {
+        right["created_at"]
+            .as_str()
+            .cmp(&left["created_at"].as_str())
+    });
+    timeline.truncate(20);
+
+    let healthy = nodes
+        .iter()
+        .filter(|node| !xray_needs_attention(node["status"].as_str().unwrap_or("unknown")))
+        .count();
+    let attention = nodes.len().saturating_sub(healthy);
+    let summary = json!({
+        "health":if attention == 0{"healthy"}else{"warning"},
+        "healthy_resources":healthy,
+        "attention_resources":attention,
+        "environments":environment_rows.len(),
+        "releases":release_rows.len(),
+        "active_deployments":deployment_rows.iter().filter(|row|row.get::<i64,_>("active")!=0).count(),
+        "services":service_rows.len(),
+        "routes":route_rows.len(),
+        "secret_bindings":secret_rows.len(),
+    });
+    Ok(axum::Json(
+        json!({"observed_at":Utc::now().to_rfc3339(),"summary":summary,"nodes":nodes,"edges":edges,"issues":issues,"timeline":timeline}),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn xray_node(
+    id: &str,
+    kind: &str,
+    name: &str,
+    status: &str,
+    lane: &str,
+    detail: &str,
+    owner: &str,
+    metadata: Value,
+    href: Option<&str>,
+) -> Value {
+    json!({"id":id,"kind":kind,"name":name,"status":status,"lane":lane,"detail":detail,"owner":owner,"metadata":metadata,"href":href})
+}
+
+fn xray_edge(id: &str, source: &str, target: &str, relationship: &str) -> Value {
+    json!({"id":id,"source":source,"target":target,"relationship":relationship})
+}
+
+fn xray_issue(id: &str, title: &str, detail: &str, kind: &str, status: &str, href: &str) -> Value {
+    json!({"id":id,"title":title,"detail":detail,"kind":kind,"status":status,"href":href})
+}
+
+fn xray_needs_attention(status: &str) -> bool {
+    matches!(
+        status,
+        "failed"
+            | "error"
+            | "critical"
+            | "unhealthy"
+            | "warning"
+            | "drifted"
+            | "manual_action_required"
+            | "canceled"
+    )
+}
+
+fn short_identifier(value: &str) -> &str {
+    value.get(..value.len().min(12)).unwrap_or(value)
+}
+
 fn project_json(row: sqlx::sqlite::SqliteRow) -> Value {
     json!({
         "id": row.try_get::<String,_>("id").ok(), "slug":row.try_get::<String,_>("slug").ok(), "name":row.try_get::<String,_>("name").ok(),
@@ -5038,5 +5506,44 @@ mod tests {
                 .all(|item| item["namespace"] == "orbit-prod")
         );
         assert_eq!(overview["namespaces"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn project_xray_health_classifies_only_actionable_states() {
+        for status in [
+            "failed",
+            "error",
+            "critical",
+            "unhealthy",
+            "warning",
+            "drifted",
+            "manual_action_required",
+            "canceled",
+        ] {
+            assert!(
+                xray_needs_attention(status),
+                "{status} should need attention"
+            );
+        }
+        for status in ["active", "healthy", "built", "configured", "succeeded"] {
+            assert!(!xray_needs_attention(status), "{status} should be healthy");
+        }
+    }
+
+    #[test]
+    fn project_xray_secret_nodes_never_contain_plaintext_values() {
+        let node = xray_node(
+            "secret-binding:production:DATABASE_URL",
+            "Secret binding",
+            "DATABASE_URL",
+            "healthy",
+            "dependency",
+            "Runtime only",
+            "Encrypted project configuration",
+            json!({"secret_id":"secret-1","secret_name":"Database URL","value_exposed":false}),
+            Some("/projects/project-1/secrets"),
+        );
+        assert_eq!(node["metadata"]["value_exposed"], false);
+        assert!(node.to_string().find("postgres://").is_none());
     }
 }

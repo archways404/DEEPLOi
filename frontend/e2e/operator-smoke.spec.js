@@ -68,6 +68,43 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await expect(page.getByRole('link', { name: /Container image/ })).toHaveAttribute('href', '/projects/import?strategy=image')
 })
 
+test('a project X-ray traces source ownership to the public route', async ({ page }) => {
+  await mockDashboard(page)
+  const now = new Date().toISOString()
+  await page.route('**/api/projects/project-1/xray', (route) => route.fulfill({ json: {
+    observed_at: now,
+    summary: { health: 'healthy', healthy_resources: 6, attention_resources: 0, environments: 1, active_deployments: 1, services: 1, routes: 1, secret_bindings: 0 },
+    nodes: [
+      { id: 'repository:one', kind: 'Repository', name: 'northstar/studio', status: 'healthy', lane: 'source', detail: 'github · main', owner: 'Project source', metadata: { private: true } },
+      { id: 'project:project-1', kind: 'Project', name: 'Studio', status: 'active', lane: 'source', detail: 'compose source strategy', owner: 'DEPLj control plane', metadata: { slug: 'studio' } },
+      { id: 'environment:one', kind: 'Environment', name: 'Production', status: 'configured', lane: 'delivery', detail: 'main → This DEPLj host', owner: 'Project release policy', metadata: { approval_required: true } },
+      { id: 'deployment:one', kind: 'Deployment', name: 'studio-production', status: 'active', lane: 'runtime', detail: 'compose · This DEPLj host', owner: 'DEPLj managed runtime', metadata: { active: true }, href: '/deployments?focus=one' },
+      { id: 'service:one', kind: 'Service', name: 'web', status: 'healthy', lane: 'runtime', detail: '192.0.2.10:22010 → :3000', owner: 'Deployment service', metadata: { container_id: 'studio-web-1' }, href: '/projects/project-1/logs' },
+      { id: 'route:one', kind: 'Route', name: 'studio.example.test/', status: 'active', lane: 'edge', detail: 'managed TLS · public access', owner: 'Traffic edge', metadata: { domain: 'studio.example.test' }, href: '/projects/project-1/routes' },
+    ],
+    edges: [
+      { id: 'repo-project', source: 'repository:one', target: 'project:project-1', relationship: 'sources' },
+      { id: 'project-env', source: 'project:project-1', target: 'environment:one', relationship: 'owns' },
+      { id: 'env-deployment', source: 'environment:one', target: 'deployment:one', relationship: 'deploys' },
+      { id: 'deployment-service', source: 'deployment:one', target: 'service:one', relationship: 'runs' },
+      { id: 'service-route', source: 'service:one', target: 'route:one', relationship: 'routes traffic' },
+    ],
+    issues: [],
+    timeline: [{ id: 'event:one', kind: 'release', status: 'active', message: 'Traffic switched after readiness verification', resource_id: 'deployment:one', created_at: now }],
+  } }))
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', source_strategy_version: 1, repository: { provider: 'github', owner: 'northstar', name: 'studio', default_branch: 'main', private: true }, source_strategy: { kind: 'compose' } } }))
+
+  await page.goto('/projects/project-1')
+  await expect(page.getByRole('heading', { name: 'One application, every moving part.' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Service web, healthy/ })).toBeVisible()
+  await page.getByRole('button', { name: /Service web, healthy/ }).click()
+  await expect(page.getByRole('complementary', { name: 'web details' })).toContainText('studio-web-1')
+  await expect(page.getByRole('link', { name: 'Open service workspace' })).toHaveAttribute('href', '/projects/project-1/logs')
+  await page.getByRole('button', { name: 'List' }).click()
+  await expect(page.getByRole('columnheader', { name: 'Observed detail' })).toBeVisible()
+  await expect(page.getByText('studio.example.test/', { exact: true })).toBeVisible()
+})
+
 test('destinations keep direct Docker placement first-class', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, dependencies: [{ name: 'docker', available: true, version: 'Docker 29.1.1' }], host_address: '192.0.2.10', port_range: { start: 22000, end: 22999 } } }))

@@ -59,7 +59,7 @@ export function AppLayout() {
   useEffect(() => {
     const stream = new EventSource('/api/events')
     stream.onmessage = () => {
-      for (const key of ['dashboard', 'issues', 'jobs', 'releases', 'audit', 'clusters']) queryClient.invalidateQueries({ queryKey: [key] })
+      for (const key of ['dashboard', 'issues', 'jobs', 'releases', 'audit', 'clusters', 'project-xray']) queryClient.invalidateQueries({ queryKey: [key] })
     }
     return () => stream.close()
   }, [queryClient])
@@ -96,7 +96,7 @@ function Brand({ inverse = false }) {
   return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v1.0.0</span></NavLink>
 }
 
-const projectTabs = [['', 'Overview'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Secrets'], ['settings', 'Settings']]
+const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Secrets'], ['settings', 'Settings']]
 
 export function ProjectLayout() {
   const { projectId } = useParams()

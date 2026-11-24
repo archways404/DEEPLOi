@@ -68,7 +68,7 @@ export function SelectField({ label, value, onChange, options, placeholder = 'Ch
 }
 
 const statusMap = {
-  active: ['success', CheckCircle2], ready: ['success', CheckCircle2], connected: ['success', CheckCircle2], succeeded: ['success', CheckCircle2], healthy: ['success', CheckCircle2],
+  active: ['success', CheckCircle2], ready: ['success', CheckCircle2], connected: ['success', CheckCircle2], configured: ['success', CheckCircle2], succeeded: ['success', CheckCircle2], healthy: ['success', CheckCircle2],
   failed: ['danger', XCircle], error: ['danger', XCircle], critical: ['danger', XCircle], unhealthy: ['danger', XCircle], canceled: ['danger', XCircle],
   queued: ['muted', Clock3], pending: ['muted', Clock3], not_configured: ['muted', Circle], not_tested: ['muted', Circle],
   running: ['info', LoaderCircle], fetching: ['info', LoaderCircle], validating: ['info', LoaderCircle], building: ['info', LoaderCircle], built: ['info', LoaderCircle], staging: ['info', LoaderCircle], verifying: ['info', LoaderCircle], promoting: ['info', LoaderCircle], retrying: ['warning', LoaderCircle],

@@ -1,0 +1,146 @@
+# DEPLj implementation backlog
+
+This file is the canonical implementation queue for repository automation and
+agent workflows. Keep unfinished work unchecked. Mark an item complete only
+after its implementation, focused tests, documentation, and relevant release
+evidence are present in the same revision.
+
+## Managed Kubernetes and independent component scaling
+
+### 1. Preserve the default single-instance experience
+
+- [ ] Keep an omitted scaling configuration backward compatible with the
+  current behavior: one running instance (`replicas: 1`). Present this as
+  **Single instance** in the UI instead of requiring users to understand
+  Kubernetes replica terminology.
+- [ ] Offer three per-component scaling modes for stateless services:
+  **Single instance**, **Fixed replicas**, and **Automatic scaling**.
+- [ ] Continue to require one replica for generic stateful/database services.
+  Do not imply that increasing a StatefulSet replica count safely configures
+  application-level database or queue replication.
+
+### 2. Add fixed and automatic per-component scaling
+
+- [ ] Extend `deplj.io/v1alpha1` application validation with a backwards-
+  compatible per-service scaling model. Fixed scaling must retain the current
+  validated replica bounds; automatic scaling must define minimum and maximum
+  replicas and at least one supported target metric.
+- [ ] Add CPU and memory requests/limits to stateless component plans. Validate
+  that autoscaling inputs have the resource requests needed for meaningful
+  utilization targets.
+- [ ] Render `autoscaling/v2` `HorizontalPodAutoscaler` resources for automatic
+  components. Each component must scale independently of every other component
+  in the same application or namespace.
+- [ ] Use the existing non-forcing server-side dry-run/apply path for generated
+  autoscaling resources, record their desired hashes, and surface ownership or
+  drift conflicts instead of forcing takeover.
+- [ ] Add UI controls and status for scaling mode, desired/ready replicas,
+  minimum/maximum replicas, current metric values, target values, and a clear
+  unavailable state when the metrics API is missing.
+- [ ] Preserve independent behavior such as `app1/web=2`, `app1/worker=1`,
+  `app2/api=1`, `app2/web=3`, and `app2/worker=3` in one cluster without
+  coupling replica changes between components or applications.
+- [ ] Add manifest, validation, generated-YAML, API, UI, and browser tests for
+  default single-instance, fixed scaling, autoscaling, invalid bounds, absent
+  metrics, rollout observation, and drift handling.
+
+### 3. Make Metrics Server a managed capability
+
+- [ ] Detect the Kubernetes resource metrics API separately from basic cluster
+  health and report whether fixed scaling, utilization display, and automatic
+  scaling are available.
+- [ ] In a DEPLj-managed cluster, install and lifecycle-manage a pinned,
+  checksum/digest-verified Metrics Server version by default.
+- [ ] In an external cluster, never silently install Metrics Server. Offer a
+  reviewed plan and explicit operator action when it is absent.
+- [ ] Prove with an acceptance workload that sustained load changes only the
+  targeted component within its configured min/max range and that it returns
+  toward the minimum after load subsides.
+
+### 4. Ship a complete managed-k3s installation mode
+
+- [ ] Add a **DEPLj Full** installer for a supported clean Linux host. A user of
+  this mode must not have to install k3s or manually paste a local kubeconfig.
+- [ ] Pin and verify the supported k3s binary/version. Run k3s as a separate
+  host service with durable state; do not run it inside the DEPLj application
+  container and do not make the DEPLj web process privileged.
+- [ ] Keep the DEPLj control plane outside the k3s cluster it manages so the UI,
+  diagnostics, backup, and recovery workflow remain available when the local
+  cluster is unhealthy or being upgraded.
+- [ ] Add a narrowly scoped, authenticated host installer/helper boundary for
+  privileged lifecycle operations. Document its exact commands, files,
+  sockets, credentials, and authorization model; the general web worker must
+  not receive unrestricted root command execution.
+- [ ] Have the installer preflight the supported OS, architecture, kernel,
+  cgroups, ports, DNS, storage, memory, CPU, and conflicting Kubernetes
+  installations before changing the host.
+- [ ] Install the local cluster, generate least-privilege DEPLj credentials,
+  encrypt them through the existing vault path, register the cluster as a
+  managed destination, and verify API, scheduling, DNS, storage, and metrics
+  before declaring setup complete.
+- [ ] Record managed-cluster ownership, installed versions, configuration,
+  health, upgrade availability, and last successful backup. Distinguish
+  DEPLj-managed infrastructure from connected external infrastructure in both
+  the API and UI.
+- [ ] Implement reviewed upgrade, rollback, backup, restore, repair, and
+  uninstall flows. Never delete application data or an external cluster merely
+  because DEPLj is removed.
+- [ ] Keep the existing Docker/Portainer distribution as a **DEPLj Connect**
+  mode. It may manage Docker and connect existing clusters, but it must not
+  silently elevate itself or pretend that a Portainer stack installed a safe
+  host-level k3s service.
+- [ ] Consider a version-matched VM appliance artifact for Proxmox/other
+  hypervisors after the clean-Linux installer is accepted. The appliance must
+  use the same lifecycle contracts rather than becoming a separate product
+  implementation.
+
+### 5. Support multiple local and external cluster destinations
+
+- [ ] Allow any application/environment to select a destination cluster and a
+  dedicated non-system namespace. Multiple applications may share a cluster,
+  while applications requiring a harder failure/security boundary may select
+  separate clusters.
+- [ ] Keep **managed k3s** and **external Kubernetes** as lifecycle/ownership
+  classes, with discovered distribution metadata (for example k3s, RKE2, k0s,
+  kubeadm, MicroK8s, Talos, EKS, AKS, GKE, or generic) rather than separate
+  workload engines.
+- [ ] Initially support external certificate-, token-, and service-account-
+  based kubeconfigs. Reject or explicitly gate kubeconfig `exec` authentication
+  instead of executing arbitrary uploaded commands; add cloud-specific auth
+  integrations only with a reviewed credential and plugin model.
+- [ ] Ensure cluster deletion in DEPLj removes only the stored connection and
+  DEPLj-owned bookkeeping unless the operator separately invokes an explicit,
+  reviewed managed-cluster destruction workflow.
+- [ ] Add namespace-scoped service accounts/RBAC, secrets, resource quotas,
+  limit ranges, and network-policy planning so applications sharing a cluster
+  have explicit resource and communication boundaries.
+
+### 6. Add nodes and real availability without confusing it with replicas
+
+- [ ] Add a managed flow for joining additional k3s agent nodes using
+  short-lived enrollment material that is never exposed in logs, audit payloads,
+  browser storage, or support bundles.
+- [ ] Explain in the UI that multiple replicas on one physical node improve
+  rollout/process resilience and throughput but do not survive host failure.
+- [ ] When multiple schedulable nodes exist, support topology-spread or
+  anti-affinity defaults for replicated stateless workloads and show where each
+  replica is running.
+- [ ] Treat highly available k3s servers/control-plane datastore changes as a
+  separate, explicitly planned lifecycle from merely adding worker capacity.
+
+### 7. Release and acceptance gates
+
+- [ ] Add a fresh-host acceptance path that installs DEPLj Full, provisions the
+  managed cluster, claims the DEPLj owner, deploys single/fixed/automatic
+  components, exercises scaling, restarts both services, and proves backup and
+  recovery from pinned artifacts.
+- [ ] Add failure gates for unsupported hosts, occupied ports, interrupted
+  installation, k3s API loss, missing metrics, exhausted capacity, failed HPA
+  reconciliation, credential rotation, and partially completed upgrades.
+- [ ] Prove that attaching, deploying to, observing, disconnecting, upgrading
+  DEPLj beside, and uninstalling DEPLj do not mutate or destroy unrelated
+  resources in an external cluster.
+- [ ] Update the architecture, security boundary, installation, backup/restore,
+  upgrade, Portainer, and release-checklist documentation before presenting
+  managed k3s or autoscaling as production-ready.
+

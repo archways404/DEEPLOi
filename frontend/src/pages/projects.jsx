@@ -37,6 +37,7 @@ import {
 } from "../components/ui";
 import { formatTime, shortSha, titleCase } from "../lib/utils";
 import { useAuth } from "../app/providers";
+import { ProjectXray } from "../components/project-xray";
 
 export function ProjectsPage() {
   const auth = useAuth();
@@ -587,94 +588,8 @@ function Review({ label, value, icon: Icon }) {
 
 export function ProjectOverviewPage({ settings = false }) {
   const { project } = useOutletContext();
-  const envs = useQuery({
-    queryKey: ["environments", project.id],
-    queryFn: () => queries.environments(project.id),
-  });
-  const releases = useQuery({
-    queryKey: ["releases", project.id],
-    queryFn: () => queries.releases(project.id),
-  });
-  if (envs.isLoading || releases.isLoading) return <LoadingState />;
   if (settings) return <ProjectSettings project={project} />;
-  const latest = releases.data.items[0];
-  return (
-    <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
-      <Card className="min-h-72 p-0">
-        <div className="border-b p-5">
-          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">
-            Latest release
-          </p>
-          {latest ? (
-            <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <p className="font-mono text-2xl font-semibold">
-                  {shortSha(latest.commit_sha)}
-                </p>
-                <p className="mt-2 text-sm text-muted">
-                  {latest.environment_name} · {formatTime(latest.created_at)}
-                </p>
-              </div>
-              <Status value={latest.status} />
-            </div>
-          ) : (
-            <p className="mt-4 text-sm text-muted">
-              No release has been built.
-            </p>
-          )}
-        </div>
-        <div className="p-5">
-          <h2 className="font-semibold">Environment tracks</h2>
-          <div className="mt-4 grid gap-3">
-            {envs.data.items.map((environment) => (
-              <Link
-                key={environment.id}
-                to="environments"
-                className="flex items-center justify-between rounded-[var(--radius-sm)] bg-surface-muted p-3 hover:bg-accent-soft"
-              >
-                <div>
-                  <p className="text-sm font-semibold">{environment.name}</p>
-                  <p className="mt-1 font-mono text-xs text-muted">
-                    {environment.branch_pattern}
-                  </p>
-                </div>
-                <span className="text-xs text-muted">
-                  {environment.approval_required ? "Approval" : "Automatic"}
-                </span>
-              </Link>
-            ))}
-          </div>
-        </div>
-      </Card>
-      <div className="grid gap-5">
-        <Card>
-          <h2 className="text-sm font-semibold">Source strategy</h2>
-          <div className="mt-4 flex items-center gap-3">
-            <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent">
-              <FileCode2 className="size-5" />
-            </span>
-            <div>
-              <p className="font-semibold">
-                {titleCase(project.source_strategy?.kind || "not configured")}
-              </p>
-              <p className="mt-1 text-xs text-muted">
-                Version {project.source_strategy_version}
-              </p>
-            </div>
-          </div>
-        </Card>
-        <Card>
-          <h2 className="text-sm font-semibold">Repository</h2>
-          <p className="mt-4 font-mono text-sm">
-            {project.repository.owner}/{project.repository.name}
-          </p>
-          <p className="mt-2 text-xs text-muted">
-            Default branch: {project.repository.default_branch}
-          </p>
-        </Card>
-      </div>
-    </div>
-  );
+  return <ProjectXray project={project} />;
 }
 
 function ProjectSettings({ project }) {
