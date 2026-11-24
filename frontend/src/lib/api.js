@@ -53,6 +53,7 @@ export const queries = {
   projects: () => api('/projects'),
   project: (id) => api(`/projects/${id}`),
   projectXray: (id) => api(`/projects/${id}/xray`),
+  projectKubernetes: (id) => api(`/projects/${id}/kubernetes`),
   environments: (id) => api(`/projects/${id}/environments`),
   allEnvironments: () => api('/environments'),
   releases: (id) => api(`/projects/${id}/releases`),

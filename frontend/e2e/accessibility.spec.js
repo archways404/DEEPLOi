@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings', '/projects/project-1/releases/release-1']
+const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings', '/projects/project-1', '/projects/project-1/releases/release-1']
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '1.0.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
@@ -33,6 +33,39 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/deployments/deployment-1/logs/events?**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [{ id: 'project-1', name: 'Launchpad', description: 'Customer application', status: 'active', environment_count: 2, updated_at: new Date().toISOString(), repository: { owner: 'northstar', name: 'launchpad' }, source_strategy: { kind: 'dockerfile' } }] } }))
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Launchpad', slug: 'launchpad', status: 'active', repository: { provider: 'github', owner: 'northstar', name: 'launchpad', default_branch: 'main', private: true }, source_strategy: { kind: 'dockerfile' } } }))
+  await page.route('**/api/projects/project-1/xray', (route) => route.fulfill({ json: {
+    observed_at: new Date().toISOString(),
+    summary: { health: 'healthy', healthy_resources: 4, attention_resources: 0, environments: 1, active_deployments: 0, services: 0, routes: 0, secret_bindings: 0, kubernetes_applications: 1 },
+    nodes: [
+      { id: 'repository:one', kind: 'Repository', name: 'northstar/launchpad', status: 'healthy', lane: 'source', detail: 'github · main', owner: 'Project source', metadata: { private: true } },
+      { id: 'project:project-1', kind: 'Project', name: 'Launchpad', status: 'active', lane: 'source', detail: 'dockerfile source strategy', owner: 'DEPLj control plane', metadata: { slug: 'launchpad' } },
+      { id: 'environment:one', kind: 'Environment', name: 'Production', status: 'configured', lane: 'delivery', detail: 'main → Edge k3s / launchpad-prod', owner: 'Project release policy', metadata: { runtime_engine: 'kubernetes' } },
+      { id: 'kubernetes-application:one', kind: 'Kubernetes application', name: 'launchpad', status: 'ready', lane: 'runtime', detail: 'Edge k3s / launchpad-prod', owner: 'DEPLj server-side apply', metadata: { drift: 'clear' }, href: '/projects/project-1#kubernetes-runtime' },
+    ],
+    edges: [
+      { id: 'repo-project', source: 'repository:one', target: 'project:project-1', relationship: 'sources' },
+      { id: 'project-env', source: 'project:project-1', target: 'environment:one', relationship: 'owns' },
+      { id: 'env-app', source: 'environment:one', target: 'kubernetes-application:one', relationship: 'runs as' },
+    ],
+    issues: [], timeline: [],
+  } }))
+  await page.route('**/api/projects/project-1/kubernetes', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{
+    available: true,
+    environment: { id: 'environment-1', name: 'Production' },
+    cluster: { id: 'cluster-1', name: 'Edge k3s', status: 'connected', distribution: 'k3s' },
+    namespace: 'launchpad-prod',
+    application: { id: 'app-1', name: 'launchpad', status: 'ready', drift_state: { status: 'clear' } },
+    runtime: {
+      node_pool: { total: 3, ready: 3 },
+      workloads: [{ kind: 'Deployment', name: 'launchpad-web', ready: 2, desired: 2, status: 'healthy' }],
+      nodes: [{ name: 'edge-1', ready: true, pods: 6 }, { name: 'edge-2', ready: true, pods: 5 }],
+      pods: [
+        { name: 'launchpad-web-a', namespace: 'launchpad-prod', node: 'edge-1', phase: 'Running', ready: true, workload_kind: 'Deployment', workload: 'launchpad-web' },
+        { name: 'launchpad-web-b', namespace: 'launchpad-prod', node: 'edge-2', phase: 'Running', ready: true, workload_kind: 'Deployment', workload: 'launchpad-web' },
+      ],
+      issues: [],
+    },
+  }] } }))
   await page.route('**/api/releases/release-1', (route) => route.fulfill({ json: {
     release: { id: 'release-1', commit_sha: '0123456789abcdef0123456789abcdef01234567', ref_name: 'main', actor: 'owner', trigger_kind: 'manual', status: 'failed', error_category: 'build_failed', error_message: 'The production build exited with status 1.', environment_name: 'Production', created_at: '2026-11-24T10:00:00Z', started_at: '2026-11-24T10:00:00Z', finished_at: '2026-11-24T10:00:13Z' },
     events: [{ id: 1, to_status: 'building', message: 'Building container image', created_at: '2026-11-24T10:00:04Z' }, { id: 2, to_status: 'failed', message: 'Build command failed', created_at: '2026-11-24T10:00:13Z' }],

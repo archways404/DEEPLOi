@@ -99,6 +99,7 @@ pub fn router(state: AppState) -> Router {
             get(get_project).put(update_project).delete(delete_project),
         )
         .route("/projects/{id}/xray", get(project_xray))
+        .route("/projects/{id}/kubernetes", get(project_kubernetes))
         .route(
             "/projects/{id}/environments",
             get(list_environments).post(create_environment),
@@ -3431,6 +3432,10 @@ async fn project_xray(
         .bind(&id)
         .fetch_all(&state.db)
         .await?;
+    let application_rows = sqlx::query("SELECT a.id,a.environment_id,a.application,a.namespace,a.manifest_hash,a.components_json,a.desired_state_json,a.observed_state_json,a.drift_state_json,a.status,a.last_error,a.applied_at,a.updated_at,c.id cluster_id,c.name cluster_name FROM kubernetes_applications a JOIN environments e ON e.id=a.environment_id JOIN clusters c ON c.id=a.cluster_id WHERE e.project_id=? ORDER BY a.updated_at DESC")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
     let release_rows = sqlx::query("SELECT r.id,r.environment_id,r.commit_sha,r.ref_name,r.status,r.actor,r.trigger_kind,r.created_at,r.updated_at FROM releases r WHERE r.project_id=? ORDER BY r.created_at DESC LIMIT 12")
         .bind(&id)
         .fetch_all(&state.db)
@@ -3570,6 +3575,75 @@ async fn project_xray(
             &node_id,
             "owns",
         ));
+    }
+
+    for row in &application_rows {
+        let application_id = row.get::<String, _>("id");
+        let environment_id = row.get::<String, _>("environment_id");
+        let node_id = format!("kubernetes-application:{application_id}");
+        let status = row.get::<String, _>("status");
+        let drift = serde_json::from_str::<Value>(&row.get::<String, _>("drift_state_json"))
+            .unwrap_or_else(|_| json!({}));
+        let drift_status = drift
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let effective_status = if matches!(drift_status, "drifted" | "blocked") {
+            drift_status
+        } else {
+            status.as_str()
+        };
+        let desired = serde_json::from_str::<Value>(&row.get::<String, _>("desired_state_json"))
+            .unwrap_or_else(|_| json!({}));
+        let observed = serde_json::from_str::<Value>(&row.get::<String, _>("observed_state_json"))
+            .unwrap_or_else(|_| json!({}));
+        let components = serde_json::from_str::<Value>(&row.get::<String, _>("components_json"))
+            .unwrap_or_else(|_| json!([]));
+        nodes.push(xray_node(
+            &node_id,
+            "Kubernetes application",
+            &row.get::<String, _>("application"),
+            effective_status,
+            "runtime",
+            &format!(
+                "{} / {}",
+                row.get::<String, _>("cluster_name"),
+                row.get::<String, _>("namespace")
+            ),
+            "DEPLj server-side apply",
+            json!({
+                "cluster_id":row.get::<String,_>("cluster_id"),
+                "namespace":row.get::<String,_>("namespace"),
+                "manifest_hash":row.get::<String,_>("manifest_hash"),
+                "components":components.as_array().map_or(0,Vec::len),
+                "desired_resources":desired.get("resources").and_then(Value::as_array).map_or(0,Vec::len),
+                "observed_ready":observed.get("ready").and_then(Value::as_bool),
+                "drift":drift_status,
+                "last_error":row.get::<Option<String>,_>("last_error"),
+                "applied_at":row.get::<Option<String>,_>("applied_at"),
+                "updated_at":row.get::<String,_>("updated_at")
+            }),
+            Some(&format!("/projects/{project_id}#kubernetes-runtime")),
+        ));
+        edges.push(xray_edge(
+            &format!("environment:{environment_id}->{node_id}"),
+            &format!("environment:{environment_id}"),
+            &node_id,
+            "runs as",
+        ));
+        if xray_needs_attention(effective_status) {
+            issues.push(xray_issue(
+                &node_id,
+                "Kubernetes application needs attention",
+                &format!(
+                    "{} reports {effective_status}",
+                    row.get::<String, _>("application")
+                ),
+                "kubernetes_application",
+                effective_status,
+                &format!("/projects/{project_id}#kubernetes-runtime"),
+            ));
+        }
     }
 
     for row in &release_rows {
@@ -3849,10 +3923,134 @@ async fn project_xray(
         "services":service_rows.len(),
         "routes":route_rows.len(),
         "secret_bindings":secret_rows.len(),
+        "kubernetes_applications":application_rows.len(),
     });
     Ok(axum::Json(
         json!({"observed_at":Utc::now().to_rfc3339(),"summary":summary,"nodes":nodes,"edges":edges,"issues":issues,"timeline":timeline}),
     ))
+}
+
+async fn project_kubernetes(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("Project not found"));
+    }
+    let rows = sqlx::query("SELECT e.id environment_id,e.name environment_name,e.kubernetes_namespace,c.id cluster_id,c.name cluster_name,c.status cluster_status,c.distribution,a.id application_id,a.application,a.status application_status,a.manifest_hash,a.components_json,a.desired_state_json,a.observed_state_json,a.drift_state_json,a.last_error,a.applied_at,a.updated_at application_updated_at FROM environments e JOIN clusters c ON c.id=e.cluster_id LEFT JOIN kubernetes_applications a ON a.environment_id=e.id WHERE e.project_id=? AND e.runtime_engine='kubernetes' AND e.kubernetes_namespace IS NOT NULL ORDER BY e.name LIMIT 20")
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+    let observations = join_all(rows.into_iter().map(|row| {
+        let state = state.clone();
+        async move {
+            let environment_id = row.get::<String, _>("environment_id");
+            let environment_name = row.get::<String, _>("environment_name");
+            let namespace = row.get::<String, _>("kubernetes_namespace");
+            let cluster_id = row.get::<String, _>("cluster_id");
+            let cluster_name = row.get::<String, _>("cluster_name");
+            let cluster_status = row.get::<String, _>("cluster_status");
+            let cluster_distribution = row.get::<String, _>("distribution");
+            let application = row.get::<Option<String>, _>("application_id").map(|application_id| json!({
+                "id":application_id,
+                "name":row.get::<Option<String>,_>("application"),
+                "status":row.get::<Option<String>,_>("application_status"),
+                "manifest_hash":row.get::<Option<String>,_>("manifest_hash"),
+                "components":row.get::<Option<String>,_>("components_json").and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(||json!([])),
+                "desired_state":row.get::<Option<String>,_>("desired_state_json").and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(||json!({})),
+                "observed_state":row.get::<Option<String>,_>("observed_state_json").and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(||json!({})),
+                "drift_state":row.get::<Option<String>,_>("drift_state_json").and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or_else(||json!({})),
+                "last_error":row.get::<Option<String>,_>("last_error"),
+                "applied_at":row.get::<Option<String>,_>("applied_at"),
+                "updated_at":row.get::<Option<String>,_>("application_updated_at")
+            }));
+            let common = json!({
+                "environment":{"id":environment_id,"name":environment_name},
+                "cluster":{"id":cluster_id,"name":cluster_name,"status":cluster_status,"distribution":cluster_distribution},
+                "namespace":namespace,
+                "application":application
+            });
+            match load_cluster_overview(&state, &cluster_id, &namespace).await {
+                Ok(overview) => {
+                    let runtime = project_kubernetes_runtime_view(&overview);
+                    json!({"available":true,"runtime":runtime,"environment":common["environment"],"cluster":common["cluster"],"namespace":common["namespace"],"application":common["application"]})
+                }
+                Err(error) => json!({"available":false,"error":{"code":error.code,"message":error.message},"environment":common["environment"],"cluster":common["cluster"],"namespace":common["namespace"],"application":common["application"]}),
+            }
+        }
+    }))
+    .await;
+    Ok(axum::Json(json!({
+        "observed_at":Utc::now().to_rfc3339(),
+        "items":observations
+    })))
+}
+
+fn project_kubernetes_runtime_view(overview: &Value) -> Value {
+    let pods = overview
+        .get("pods")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let used_node_names = pods
+        .iter()
+        .filter_map(|pod| pod.get("node").and_then(Value::as_str))
+        .collect::<HashSet<_>>();
+    let nodes = overview
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|node| {
+            node.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| used_node_names.contains(name))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let workloads = overview
+        .get("workloads")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let visible_resources = workloads
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|workload| workload.get("name").and_then(Value::as_str))
+        .chain(
+            pods.iter()
+                .filter_map(|pod| pod.get("name").and_then(Value::as_str)),
+        )
+        .collect::<HashSet<_>>();
+    let issues = overview
+        .get("issues")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|issue| {
+            issue
+                .get("resource")
+                .and_then(Value::as_str)
+                .is_none_or(|resource| visible_resources.contains(resource))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    json!({
+        "observed_at":overview.get("observed_at"),
+        "summary":overview.get("summary").cloned().unwrap_or_else(||json!({})),
+        "capacity":overview.get("capacity").cloned().unwrap_or_else(||json!({})),
+        "workloads":workloads,
+        "pods":pods,
+        "nodes":nodes,
+        "node_pool":overview.pointer("/summary/nodes").cloned().unwrap_or_else(||json!({})),
+        "issues":issues
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6988,6 +7186,31 @@ mod tests {
                 .all(|item| item["namespace"] == "orbit-prod")
         );
         assert_eq!(overview["namespaces"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn project_kubernetes_runtime_keeps_only_used_nodes_and_visible_issues() {
+        let overview = json!({
+            "observed_at":"now",
+            "summary":{"nodes":{"total":3,"ready":2}},
+            "workloads":[{"name":"studio-web","kind":"Deployment"}],
+            "pods":[{"name":"studio-web-a","node":"edge-2","ready":true}],
+            "nodes":[
+                {"name":"edge-1","ready":true},
+                {"name":"edge-2","ready":true},
+                {"name":"edge-3","ready":false}
+            ],
+            "issues":[
+                {"title":"Visible","resource":"studio-web"},
+                {"title":"Other namespace","resource":"billing-api"},
+                {"title":"Namespace level"}
+            ]
+        });
+        let runtime = project_kubernetes_runtime_view(&overview);
+        assert_eq!(runtime["nodes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(runtime.pointer("/nodes/0/name"), Some(&json!("edge-2")));
+        assert_eq!(runtime["issues"].as_array().map(Vec::len), Some(2));
+        assert_eq!(runtime.pointer("/node_pool/total"), Some(&json!(3)));
     }
 
     #[test]

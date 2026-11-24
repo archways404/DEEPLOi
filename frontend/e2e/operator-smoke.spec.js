@@ -126,11 +126,12 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
   const now = new Date().toISOString()
   await page.route('**/api/projects/project-1/xray', (route) => route.fulfill({ json: {
     observed_at: now,
-    summary: { health: 'healthy', healthy_resources: 6, attention_resources: 0, environments: 1, active_deployments: 1, services: 1, routes: 1, secret_bindings: 0 },
+    summary: { health: 'healthy', healthy_resources: 7, attention_resources: 0, environments: 1, active_deployments: 1, services: 1, routes: 1, secret_bindings: 0, kubernetes_applications: 1 },
     nodes: [
       { id: 'repository:one', kind: 'Repository', name: 'northstar/studio', status: 'healthy', lane: 'source', detail: 'github · main', owner: 'Project source', metadata: { private: true } },
       { id: 'project:project-1', kind: 'Project', name: 'Studio', status: 'active', lane: 'source', detail: 'compose source strategy', owner: 'DEPLj control plane', metadata: { slug: 'studio' } },
       { id: 'environment:one', kind: 'Environment', name: 'Production', status: 'configured', lane: 'delivery', detail: 'main → This DEPLj host', owner: 'Project release policy', metadata: { approval_required: true } },
+      { id: 'kubernetes-application:one', kind: 'Kubernetes application', name: 'studio', status: 'ready', lane: 'runtime', detail: 'Edge k3s / studio-prod', owner: 'DEPLj server-side apply', metadata: { drift: 'clear', desired_resources: 8 }, href: '/projects/project-1#kubernetes-runtime' },
       { id: 'deployment:one', kind: 'Deployment', name: 'studio-production', status: 'active', lane: 'runtime', detail: 'compose · This DEPLj host', owner: 'DEPLj managed runtime', metadata: { active: true }, href: '/deployments?focus=one' },
       { id: 'service:one', kind: 'Service', name: 'web', status: 'healthy', lane: 'runtime', detail: '192.0.2.10:22010 → :3000', owner: 'Deployment service', metadata: { container_id: 'studio-web-1' }, href: '/projects/project-1/logs' },
       { id: 'route:one', kind: 'Route', name: 'studio.example.test/', status: 'active', lane: 'edge', detail: 'managed TLS · public access', owner: 'Traffic edge', metadata: { domain: 'studio.example.test' }, href: '/projects/project-1/routes' },
@@ -138,6 +139,7 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
     edges: [
       { id: 'repo-project', source: 'repository:one', target: 'project:project-1', relationship: 'sources' },
       { id: 'project-env', source: 'project:project-1', target: 'environment:one', relationship: 'owns' },
+      { id: 'env-kubernetes', source: 'environment:one', target: 'kubernetes-application:one', relationship: 'runs as' },
       { id: 'env-deployment', source: 'environment:one', target: 'deployment:one', relationship: 'deploys' },
       { id: 'deployment-service', source: 'deployment:one', target: 'service:one', relationship: 'runs' },
       { id: 'service-route', source: 'service:one', target: 'route:one', relationship: 'routes traffic' },
@@ -145,6 +147,29 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
     issues: [],
     timeline: [{ id: 'event:one', kind: 'release', status: 'active', message: 'Traffic switched after readiness verification', resource_id: 'deployment:one', created_at: now }],
   } }))
+  await page.route('**/api/projects/project-1/kubernetes', (route) => route.fulfill({ json: {
+    observed_at: now,
+    items: [{
+      available: true,
+      environment: { id: 'environment-1', name: 'Production' },
+      cluster: { id: 'cluster-1', name: 'Edge k3s', status: 'connected', distribution: 'k3s' },
+      namespace: 'studio-prod',
+      application: { id: 'app-1', name: 'studio', status: 'ready', manifest_hash: 'cafe1234', drift_state: { status: 'clear' } },
+      runtime: {
+        observed_at: now,
+        node_pool: { total: 3, ready: 3 },
+        workloads: [{ kind: 'Deployment', name: 'studio-worker', namespace: 'studio-prod', ready: 1, desired: 2, status: 'warning' }],
+        nodes: [{ name: 'edge-1', ready: true, pods: 7 }, { name: 'edge-2', ready: true, pods: 6 }],
+        pods: [
+          { name: 'studio-worker-a1', namespace: 'studio-prod', node: 'edge-1', phase: 'Running', ready: true, workload_kind: 'Deployment', workload: 'studio-worker' },
+          { name: 'studio-worker-b2', namespace: 'studio-prod', node: 'edge-2', phase: 'Running', ready: false, workload_kind: 'Deployment', workload: 'studio-worker' },
+        ],
+        issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.' }],
+      },
+    }],
+  } }))
+  await page.route('**/api/clusters/cluster-1/pods/studio-prod/studio-worker-a1/logs?tail=500', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', namespace: 'studio-prod', pod: 'studio-worker-a1', node: 'edge-1', phase: 'Running', containers: ['worker'], items: [{ source: 'studio-worker-a1', engine: 'kubernetes', available: true, logs: '2026-11-24T18:40:00.000Z INFO project pod ready' }], truncated: false } }))
+  await page.route('**/api/clusters/cluster-1/pods/studio-prod/studio-worker-a1/logs/events**', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', source_strategy_version: 1, repository: { provider: 'github', owner: 'northstar', name: 'studio', default_branch: 'main', private: true }, source_strategy: { kind: 'compose' } } }))
 
   await page.goto('/projects/project-1')
@@ -156,6 +181,20 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
   await page.getByRole('button', { name: 'List' }).click()
   await expect(page.getByRole('columnheader', { name: 'Observed detail' })).toBeVisible()
   await expect(page.getByText('studio.example.test/', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Project Kubernetes' })).toBeVisible()
+  await expect(page.getByText('studio-prod', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('edge-2', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Worker is below target')).toBeVisible()
+  await page.getByRole('button', { name: 'Inspect logs' }).first().click()
+  const podDialog = page.getByRole('dialog', { name: 'Inspect project pod' })
+  await expect(podDialog).toContainText('Deployment / studio-worker')
+  await expect(podDialog.getByRole('log')).toContainText('project pod ready')
+  await expect(podDialog).toContainText('external values may still appear')
+  await podDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Project Kubernetes' })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
 test('a failed release exposes its stage, diagnosis, and syntax-aware build log', async ({ page }) => {

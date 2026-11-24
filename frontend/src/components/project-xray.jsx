@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleDot,
   Container,
+  Cpu,
   GitBranch,
   GitFork,
   Globe2,
@@ -18,13 +19,15 @@ import {
   RefreshCw,
   Search,
   ServerCog,
+  TerminalSquare,
   Workflow,
   X,
 } from 'lucide-react'
 import { queries } from '../lib/api'
 import { buildProjectXrayLayout } from '../lib/project-xray-layout'
 import { cn, formatTime, titleCase } from '../lib/utils'
-import { Button, Card, EmptyState, ErrorState, Input, LoadingState, Status } from './ui'
+import { LiveTerminal } from './live-terminal'
+import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, Status } from './ui'
 
 const KIND_ICONS = {
   Repository: GitBranch,
@@ -33,6 +36,7 @@ const KIND_ICONS = {
   Release: PackageCheck,
   Image,
   Deployment: Container,
+  'Kubernetes application': Boxes,
   Service: ServerCog,
   Route: Globe2,
   'Secret binding': KeyRound,
@@ -109,11 +113,73 @@ export function ProjectXray({ project }) {
       {selected && <XrayInspector node={selected} edges={edges.filter((edge) => edge.source === selected.id || edge.target === selected.id)} nodes={filteredNodes} onSelect={(node) => setSelectedId(node.id)} onClose={() => setSelectedId(null)} />}
     </Card>
 
+    <ProjectKubernetesRuntime projectId={project.id} />
+
     <div className="grid gap-5 xl:grid-cols-[0.82fr_1.18fr]">
       <AttentionPanel issues={query.data.issues} />
       <Timeline events={query.data.timeline} onSelect={(id) => { if (visibleIds.has(id)) setSelectedId(id) }} />
     </div>
   </div>
+}
+
+function ProjectKubernetesRuntime({ projectId }) {
+  const query = useQuery({ queryKey: ['project-kubernetes', projectId], queryFn: () => queries.projectKubernetes(projectId), refetchInterval: 10_000 })
+  const [selectedPod, setSelectedPod] = useState(null)
+  const podLogs = useQuery({
+    queryKey: ['project-kubernetes-pod-logs', selectedPod?.clusterId, selectedPod?.namespace, selectedPod?.name],
+    queryFn: () => queries.clusterPodLogs(selectedPod.clusterId, selectedPod.namespace, selectedPod.name, 500),
+    enabled: Boolean(selectedPod),
+  })
+
+  if (query.isLoading) return <LoadingState label="Reading project Kubernetes runtime" />
+  if (query.error) return <Card id="kubernetes-runtime"><ErrorState error={query.error} retry={query.refetch} /></Card>
+  const items = query.data?.items || []
+  if (!items.length) return null
+  const pods = items.reduce((total, item) => total + (item.runtime?.pods?.length || 0), 0)
+  const healthyPods = items.reduce((total, item) => total + (item.runtime?.pods?.filter((pod) => pod.ready).length || 0), 0)
+  const workloads = items.reduce((total, item) => total + (item.runtime?.workloads?.length || 0), 0)
+
+  return <section id="kubernetes-runtime" className="scroll-mt-24" aria-labelledby="project-kubernetes-title">
+    <Card className="overflow-hidden p-0">
+      <div className="grid gap-4 border-b px-5 py-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end">
+        <div><div className="flex items-center gap-2"><Boxes className="size-4 text-accent" aria-hidden="true" /><h2 id="project-kubernetes-title" className="font-semibold">Project Kubernetes</h2><span className="rounded-full bg-info-soft px-2 py-1 font-mono text-[0.625rem] font-semibold text-info">LIVE</span></div><p className="mt-1 max-w-[75ch] text-xs leading-5 text-muted">Only this project’s assigned namespaces are shown. Inspect replica placement and bounded pod output without leaving the project.</p></div>
+        <div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[0.6875rem] text-muted">{healthyPods}/{pods} pods ready · {workloads} workloads</span><Button variant="secondary" size="sm" loading={query.isFetching} onClick={() => query.refetch()}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button></div>
+      </div>
+      <div className="divide-y">{items.map((item) => <ProjectKubernetesEnvironment key={item.environment.id} item={item} onInspect={(pod) => setSelectedPod({ ...pod, clusterId: item.cluster.id, clusterName: item.cluster.name, environmentName: item.environment.name, namespace: item.namespace })} />)}</div>
+    </Card>
+    <Dialog open={Boolean(selectedPod)} onClose={() => setSelectedPod(null)} title="Inspect project pod" description={selectedPod ? `${selectedPod.environmentName} · ${selectedPod.namespace}/${selectedPod.name} · ${selectedPod.clusterName}` : 'Read bounded pod output.'} size="lg" actions={<Button variant="secondary" onClick={() => setSelectedPod(null)}>Close</Button>}>
+      {podLogs.isLoading ? <LoadingState label="Reading pod logs" /> : podLogs.error ? <ErrorState error={podLogs.error} retry={podLogs.refetch} /> : selectedPod && podLogs.data && <div className="grid gap-4"><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-3"><div><dt className="text-muted">Workload</dt><dd className="mt-1 font-mono font-semibold">{selectedPod.workload_kind} / {selectedPod.workload}</dd></div><div><dt className="text-muted">Node</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.node || selectedPod.node || 'Pending'}</dd></div><div><dt className="text-muted">Containers</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.containers?.join(', ') || 'Unavailable'}</dd></div></dl><LiveTerminal title={`kubernetes.${selectedPod.namespace}.${selectedPod.name}`} initialEntries={podLogs.data.items || []} streamUrl={`/api/clusters/${encodeURIComponent(selectedPod.clusterId)}/pods/${encodeURIComponent(selectedPod.namespace)}/${encodeURIComponent(selectedPod.name)}/logs/events?tail=500`} redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" /></div>}
+    </Dialog>
+  </section>
+}
+
+function ProjectKubernetesEnvironment({ item, onInspect }) {
+  const runtime = item.runtime || {}
+  const pods = runtime.pods || []
+  const workloads = runtime.workloads || []
+  const nodes = runtime.nodes || []
+  const nodePool = runtime.node_pool || {}
+  const drift = item.application?.drift_state?.status || 'unknown'
+  const status = !item.available ? 'error' : ['drifted', 'blocked'].includes(drift) ? drift : item.application?.status || (pods.every((pod) => pod.ready) ? 'healthy' : 'warning')
+  return <article className="p-5">
+    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-start">
+      <div><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{item.environment.name}</h3><Status value={status} /><span className="rounded-full bg-surface-inset px-2 py-1 font-mono text-[0.625rem] text-muted">{item.namespace}</span>{drift === 'clear' && <span className="rounded-full bg-success-soft px-2 py-1 text-[0.625rem] font-semibold text-success">desired state matches</span>}</div><p className="mt-2 text-xs text-muted"><span className="font-semibold text-foreground">{item.application?.name || 'No managed application yet'}</span> on {item.cluster.name} · {item.cluster.distribution}</p></div>
+      <Link to={`/clusters?focus=${encodeURIComponent(item.cluster.id)}`} className="inline-flex min-h-9 items-center gap-2 justify-self-start rounded-[var(--radius-sm)] border bg-surface px-3 text-xs font-semibold hover:border-border-strong">Open cluster workspace<ChevronRight className="size-3.5" aria-hidden="true" /></Link>
+    </div>
+    {!item.available ? <div className="mt-4 rounded-[var(--radius-sm)] border border-danger/40 bg-danger-soft p-4"><p className="text-sm font-semibold text-danger">Live namespace state unavailable</p><p className="mt-1 text-xs leading-5 text-muted">{item.error?.message || 'The assigned cluster could not be observed.'}</p></div> : <>
+      <div className="mt-4 grid gap-2 sm:grid-cols-3"><RuntimeMetric icon={Boxes} label="Workloads" value={workloads.length} detail={`${workloads.filter((workload) => workload.status === 'healthy').length} healthy`} /><RuntimeMetric icon={Container} label="Pods" value={`${pods.filter((pod) => pod.ready).length}/${pods.length}`} detail="ready now" /><RuntimeMetric icon={Cpu} label="Placement" value={`${nodes.length}/${nodePool.ready ?? nodePool.total ?? 0}`} detail="nodes used / ready" /></div>
+      {nodePool.total === 1 && pods.length > 1 && <div className="mt-3 flex items-start gap-2 rounded-[var(--radius-sm)] bg-warning-soft px-3 py-2 text-xs text-warning"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>Replicas share one host failure domain. Add a ready node before treating replica count as host resilience.</span></div>}
+      <div className="mt-4 grid gap-4 2xl:grid-cols-[minmax(16rem,0.7fr)_minmax(0,1.3fr)]">
+        <div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.1em] text-muted">Workload readiness</p><div className="mt-3 grid gap-2">{workloads.length ? workloads.map((workload) => <div key={`${workload.kind}/${workload.name}`} className="flex items-center justify-between gap-3 text-xs"><span className="min-w-0 truncate"><span className="font-mono font-semibold">{workload.name}</span><span className="ml-2 text-muted">{workload.kind}</span></span><span className="shrink-0 font-mono text-muted">{workload.ready ?? 0}/{workload.desired ?? 0} ready</span></div>) : <p className="text-xs text-muted">No workload objects are visible in this namespace.</p>}</div>{nodes.length > 0 && <div className="mt-4 border-t pt-3"><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.1em] text-muted">Nodes in use</p><div className="mt-2 flex flex-wrap gap-2">{nodes.map((node) => <span key={node.name} className="rounded-[var(--radius-sm)] border bg-surface px-2 py-1 font-mono text-[0.625rem]">{node.name} · {node.pods} cluster pods</span>)}</div></div>}</div>
+        <div className="overflow-hidden rounded-[var(--radius-md)] border"><div className="border-b bg-surface-inset px-4 py-3"><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.1em] text-muted">Replica placement</p></div>{pods.length ? <div className="scroll-cue overflow-x-auto"><table className="w-full min-w-[42rem] text-left"><thead className="font-mono text-[0.625rem] uppercase tracking-[0.08em] text-muted"><tr><th className="px-4 py-2.5">Pod</th><th className="px-4 py-2.5">Workload</th><th className="px-4 py-2.5">Node</th><th className="px-4 py-2.5">State</th><th className="px-4 py-2.5"><span className="sr-only">Inspect</span></th></tr></thead><tbody className="divide-y">{pods.map((pod) => <tr key={`${pod.namespace}/${pod.name}`} className="text-xs hover:bg-surface-muted/60"><td className="px-4 py-3 font-mono font-semibold">{pod.name}</td><td className="px-4 py-3"><p className="font-mono">{pod.workload}</p><p className="mt-1 text-[0.625rem] text-muted">{pod.workload_kind}</p></td><td className="px-4 py-3 font-mono text-muted">{pod.node || 'Pending'}</td><td className="px-4 py-3"><Status value={pod.ready ? 'healthy' : 'warning'} /><p className="mt-1 text-[0.625rem] text-muted">{pod.phase}</p></td><td className="px-4 py-3 text-right"><Button variant="ghost" size="sm" onClick={() => onInspect(pod)}><TerminalSquare className="size-3.5" aria-hidden="true" />Inspect logs</Button></td></tr>)}</tbody></table></div> : <p className="p-4 text-xs text-muted">No pods are scheduled in this namespace.</p>}</div>
+      </div>
+      {(runtime.issues || []).length > 0 && <div className="mt-4 grid gap-2">{runtime.issues.map((issue) => <div key={`${issue.resource}/${issue.title}`} className="flex items-start gap-2 rounded-[var(--radius-sm)] bg-warning-soft px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" /><div><p className="font-semibold">{issue.title}</p><p className="mt-1 text-muted">{issue.detail}</p></div></div>)}</div>}
+    </>}
+  </article>
+}
+
+function RuntimeMetric({ icon: Icon, label, value, detail }) {
+  return <div className="flex items-center gap-3 rounded-[var(--radius-sm)] border bg-surface-raised px-3 py-2.5"><span className="grid size-8 place-items-center rounded-[var(--radius-sm)] bg-accent-soft text-accent"><Icon className="size-4" aria-hidden="true" /></span><div><p className="font-mono text-sm font-semibold">{value}</p><p className="text-[0.625rem] text-muted">{label} · {detail}</p></div></div>
 }
 
 function SummaryValue({ label, value }) {
