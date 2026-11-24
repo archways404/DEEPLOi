@@ -484,6 +484,15 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
     capabilities: { fixed_scaling: true, resource_metrics: true, automatic_scaling: true, detail: 'Resource metrics API is available; automatic scaling can evaluate utilization targets' },
     namespaces: [{ name: 'studio-prod', workloads: 4, services: 3, pods: 9 }],
     workloads: [{ kind: 'Deployment', name: 'studio-worker', namespace: 'studio-prod', ready: 1, desired: 2, status: 'warning' }],
+    nodes: [
+      { name: 'edge-1', ready: true, status: 'healthy', pods: 10, internal_ip: '192.0.2.11', kubelet_version: 'v1.32.3+k3s1', architecture: 'amd64', operating_system: 'linux' },
+      { name: 'edge-2', ready: true, status: 'healthy', pods: 6, internal_ip: '192.0.2.12', kubelet_version: 'v1.32.3+k3s1', architecture: 'arm64', operating_system: 'linux' },
+      { name: 'edge-3', ready: true, status: 'healthy', pods: 4, internal_ip: '192.0.2.13', kubelet_version: 'v1.32.3+k3s1', architecture: 'amd64', operating_system: 'linux' },
+    ],
+    pods: [
+      { name: 'studio-worker-a1', namespace: 'studio-prod', node: 'edge-1', phase: 'Running', ready: true, status: 'healthy', workload_kind: 'Deployment', workload: 'studio-worker' },
+      { name: 'studio-worker-b2', namespace: 'studio-prod', node: 'edge-2', phase: 'Running', ready: false, status: 'warning', workload_kind: 'Deployment', workload: 'studio-worker' },
+    ],
     autoscalers: [{ name: 'studio-web', namespace: 'studio-prod', target: 'studio-web', min_replicas: 2, max_replicas: 8, current_replicas: 3, desired_replicas: 4, scaling_active: true, status: 'healthy', metrics_available: true, metrics: [{ name: 'cpu', current_utilization: 82, target_utilization: 70 }] }],
     issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
   } }))
@@ -527,6 +536,10 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(page.getByRole('heading', { name: 'Automatic scaling' })).toBeVisible()
   await expect(page.getByText('3 current · 4 desired · range 2 to 8')).toBeVisible()
   await expect(page.getByText('CPU 82% / 70%')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Replica placement' })).toBeVisible()
+  await expect(page.getByText('2 scheduler nodes currently carry these pods')).toBeVisible()
+  await expect(page.getByText('studio-worker-a1')).toBeVisible()
+  await expect(page.getByText('edge-2', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('What these words mean')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
   const app1Scaling = page.getByRole('list', { name: 'app1 component scaling' })

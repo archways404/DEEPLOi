@@ -26,6 +26,12 @@ Egress remains unrestricted. This preserves connections to external database ser
 
 NetworkPolicy enforcement depends on the cluster's CNI. The plan describes and applies the Kubernetes policy objects but does not claim enforcement when the connected cluster lacks a policy-capable CNI.
 
+## Replica placement
+
+When a stateless component can run more than one replica, DEPLj adds a soft topology-spread constraint for `kubernetes.io/hostname` and preferred pod anti-affinity for that component's labels. The scheduler should distribute replicas across available nodes, while `ScheduleAnyway` prevents a small one-node cluster from deadlocking.
+
+The cluster overview resolves Pod owners through ReplicaSets to their Deployment, shows the assigned node for every observed Pod, and summarizes pod counts on each node. The UI warns when several replicas still share one scheduler node. This distinction matters: more replicas on one machine improve process replacement, rolling updates, and throughput, but they cannot survive loss of that machine.
+
 ## Secret prerequisites
 
 `deplj.yaml` may reference a Kubernetes Secret name and key through `secretKeyRef`. DEPLj deduplicates those references and shows them as prerequisites. It does not accept or render Secret values, does not create placeholder Secret objects, and does not overwrite an existing Secret.

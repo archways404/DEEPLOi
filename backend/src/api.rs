@@ -2107,8 +2107,29 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
     let mut horizontal_pod_autoscalers = 0_u64;
     let mut workloads = Vec::new();
     let mut autoscalers = Vec::new();
+    let mut pod_placements = Vec::new();
+    let mut pods_per_node = HashMap::<String, u64>::new();
     let mut issues = Vec::new();
     let mut namespaces: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    let replica_set_owners = items
+        .iter()
+        .filter(|item| item.get("kind").and_then(Value::as_str) == Some("ReplicaSet"))
+        .filter_map(|item| {
+            let namespace = item.pointer("/metadata/namespace")?.as_str()?;
+            let name = item.pointer("/metadata/name")?.as_str()?;
+            let deployment = item
+                .pointer("/metadata/ownerReferences")?
+                .as_array()?
+                .iter()
+                .find(|owner| owner.get("kind").and_then(Value::as_str) == Some("Deployment"))?
+                .get("name")?
+                .as_str()?;
+            Some((
+                (namespace.to_owned(), name.to_owned()),
+                deployment.to_owned(),
+            ))
+        })
+        .collect::<HashMap<_, _>>();
 
     for item in &items {
         let kind = item
@@ -2143,6 +2164,50 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
                 pods += 1;
                 aggregate.2 += 1;
                 let ready = condition_is_true(item, "Ready");
+                let node = item
+                    .pointer("/spec/nodeName")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(node) = &node {
+                    *pods_per_node.entry(node.clone()).or_default() += 1;
+                }
+                let (owner_kind, owner_name) = item
+                    .pointer("/metadata/ownerReferences")
+                    .and_then(Value::as_array)
+                    .and_then(|owners| owners.first())
+                    .map(|owner| {
+                        let kind = owner.get("kind").and_then(Value::as_str).unwrap_or("Pod");
+                        let name = owner
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unowned");
+                        if kind == "ReplicaSet" {
+                            (
+                                "Deployment".to_owned(),
+                                replica_set_owners
+                                    .get(&(item_namespace.to_owned(), name.to_owned()))
+                                    .cloned()
+                                    .unwrap_or_else(|| name.to_owned()),
+                            )
+                        } else {
+                            (kind.to_owned(), name.to_owned())
+                        }
+                    })
+                    .unwrap_or_else(|| ("Pod".to_owned(), "unowned".to_owned()));
+                let phase = item
+                    .pointer("/status/phase")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unknown");
+                pod_placements.push(json!({
+                    "name":name,
+                    "namespace":item_namespace,
+                    "node":node,
+                    "phase":phase,
+                    "ready":ready,
+                    "status":if ready{"healthy"}else{"warning"},
+                    "workload_kind":owner_kind,
+                    "workload":owner_name
+                }));
                 ready_pods += u64::from(ready);
                 let reason = pod_problem_reason(item);
                 if let Some(reason) = reason {
@@ -2203,7 +2268,56 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
             })
     });
     workloads.truncate(30);
+    pod_placements.sort_by(|left, right| {
+        left.get("status")
+            .and_then(Value::as_str)
+            .cmp(&right.get("status").and_then(Value::as_str))
+            .then_with(|| {
+                left.get("namespace")
+                    .and_then(Value::as_str)
+                    .cmp(&right.get("namespace").and_then(Value::as_str))
+            })
+            .then_with(|| {
+                left.get("name")
+                    .and_then(Value::as_str)
+                    .cmp(&right.get("name").and_then(Value::as_str))
+            })
+    });
+    pod_placements.truncate(100);
     issues.truncate(12);
+    let mut node_inventory = items
+        .iter()
+        .filter(|item| item.get("kind").and_then(Value::as_str) == Some("Node"))
+        .map(|item| {
+            let name = item
+                .pointer("/metadata/name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let internal_ip = item
+                .pointer("/status/addresses")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|address| address.get("type").and_then(Value::as_str) == Some("InternalIP"))
+                .and_then(|address| address.get("address"))
+                .and_then(Value::as_str);
+            json!({
+                "name":name,
+                "ready":condition_is_true(item,"Ready"),
+                "status":if condition_is_true(item,"Ready"){"healthy"}else{"warning"},
+                "pods":pods_per_node.get(name).copied().unwrap_or(0),
+                "internal_ip":internal_ip,
+                "kubelet_version":item.pointer("/status/nodeInfo/kubeletVersion").and_then(Value::as_str),
+                "architecture":item.pointer("/status/nodeInfo/architecture").and_then(Value::as_str),
+                "operating_system":item.pointer("/status/nodeInfo/operatingSystem").and_then(Value::as_str)
+            })
+        })
+        .collect::<Vec<_>>();
+    node_inventory.sort_by(|left, right| {
+        left.get("name")
+            .and_then(Value::as_str)
+            .cmp(&right.get("name").and_then(Value::as_str))
+    });
     let namespace_items = namespaces
         .into_iter()
         .filter(|(name, _)| name != "cluster")
@@ -2227,6 +2341,8 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
         "capacity":{"metrics_available":metrics_available,"cpu_percent":cpu_percent,"memory_percent":memory_percent,"detail":if metrics_available{"Metrics Server is reporting node use"}else{"Install Metrics Server to see live CPU and memory"}},
         "capabilities":{"fixed_scaling":true,"resource_metrics":metrics_available,"automatic_scaling":metrics_available,"detail":if metrics_available{"Resource metrics API is available; automatic scaling can evaluate utilization targets"}else{"The Kubernetes API is healthy, but the resource metrics API is unavailable"}},
         "autoscalers":autoscalers,
+        "nodes":node_inventory,
+        "pods":pod_placements,
         "workloads":workloads,
         "issues":issues,
         "namespaces":namespace_items,
@@ -2850,6 +2966,14 @@ fn demo_cluster_overview(namespace: &str) -> Value {
         json!({"kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","ready":3,"desired":3,"status":"healthy"}),
         json!({"kind":"StatefulSet","name":"orbit-redis","namespace":"orbit-prod","ready":1,"desired":1,"status":"healthy"}),
     ];
+    let pod_placements = [
+        json!({"name":"studio-web-74d9-1","namespace":"studio-prod","node":"edge-1","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-web"}),
+        json!({"name":"studio-web-74d9-2","namespace":"studio-prod","node":"edge-2","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-web"}),
+        json!({"name":"studio-web-74d9-3","namespace":"studio-prod","node":"edge-3","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-web"}),
+        json!({"name":"studio-worker-5cc8-1","namespace":"studio-prod","node":"edge-2","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-worker"}),
+        json!({"name":"studio-worker-5cc8-2","namespace":"studio-prod","node":"edge-3","phase":"Running","ready":false,"status":"warning","workload_kind":"Deployment","workload":"studio-worker"}),
+        json!({"name":"orbit-api-779b-1","namespace":"orbit-prod","node":"edge-1","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"orbit-api"}),
+    ];
     let filter_namespace = |value: &&Value| {
         namespace == "all"
             || value.get("namespace").and_then(Value::as_str) == Some(namespace)
@@ -2867,6 +2991,12 @@ fn demo_cluster_overview(namespace: &str) -> Value {
         "capacity":{"metrics_available":true,"cpu_percent":42.0,"memory_percent":61.0,"detail":"Metrics Server is reporting node use"},
         "capabilities":{"fixed_scaling":true,"resource_metrics":true,"automatic_scaling":true,"detail":"Resource metrics API is available; automatic scaling can evaluate utilization targets"},
         "autoscalers":[{"name":"studio-web","namespace":"studio-prod","target":"studio-web","min_replicas":2,"max_replicas":8,"current_replicas":3,"desired_replicas":3,"scaling_active":true,"status":"healthy","metrics_available":true,"metrics":[{"name":"cpu","current_utilization":64,"target_utilization":70},{"name":"memory","current_utilization":68,"target_utilization":75}]}],
+        "nodes":[
+            {"name":"edge-1","ready":true,"status":"healthy","pods":7,"internal_ip":"192.168.1.30","kubelet_version":"v1.32.3+k3s1","architecture":"amd64","operating_system":"linux"},
+            {"name":"edge-2","ready":true,"status":"healthy","pods":7,"internal_ip":"192.168.1.31","kubelet_version":"v1.32.3+k3s1","architecture":"amd64","operating_system":"linux"},
+            {"name":"edge-3","ready":true,"status":"healthy","pods":6,"internal_ip":"192.168.1.32","kubelet_version":"v1.32.3+k3s1","architecture":"amd64","operating_system":"linux"}
+        ],
+        "pods":pod_placements.iter().filter(filter_namespace).cloned().collect::<Vec<_>>(),
         "workloads":workloads.iter().filter(filter_namespace).cloned().collect::<Vec<_>>(),
         "issues":[
             {"severity":"warning","title":"Worker is below target","resource":"studio-worker","detail":"1 of 2 instances are ready in studio-prod. The API remains available.","action":"Inspect workload and pod logs"},
@@ -6307,7 +6437,8 @@ mod tests {
     fn cluster_overview_explains_unhealthy_workloads() {
         let resources = json!({"items":[
             {"kind":"Node","metadata":{"name":"edge-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
-            {"kind":"Pod","metadata":{"name":"api-1","namespace":"prod"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[{"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+            {"kind":"ReplicaSet","metadata":{"name":"api-abc","namespace":"prod","ownerReferences":[{"kind":"Deployment","name":"api"}]}},
+            {"kind":"Pod","metadata":{"name":"api-1","namespace":"prod","ownerReferences":[{"kind":"ReplicaSet","name":"api-abc"}]},"spec":{"nodeName":"edge-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[{"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
             {"kind":"Deployment","metadata":{"name":"api","namespace":"prod"},"spec":{"replicas":2},"status":{"readyReplicas":1}},
             {"kind":"Service","metadata":{"name":"api","namespace":"prod"}},
             {"kind":"HorizontalPodAutoscaler","metadata":{"name":"api","namespace":"prod"},"spec":{"scaleTargetRef":{"apiVersion":"apps/v1","kind":"Deployment","name":"api"},"minReplicas":2,"maxReplicas":8,"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":70}}}]},"status":{"currentReplicas":3,"desiredReplicas":4,"currentMetrics":[{"type":"Resource","resource":{"name":"cpu","current":{"averageUtilization":82}}}],"conditions":[{"type":"ScalingActive","status":"True"}]}}
@@ -6321,6 +6452,10 @@ mod tests {
         );
         assert_eq!(overview["issues"].as_array().map(Vec::len), Some(2));
         assert_eq!(overview.pointer("/topology/counts/Pod"), Some(&json!(1)));
+        assert_eq!(overview.pointer("/nodes/0/name"), Some(&json!("edge-1")));
+        assert_eq!(overview.pointer("/nodes/0/pods"), Some(&json!(1)));
+        assert_eq!(overview.pointer("/pods/0/node"), Some(&json!("edge-1")));
+        assert_eq!(overview.pointer("/pods/0/workload"), Some(&json!("api")));
         assert_eq!(
             overview.pointer("/capabilities/automatic_scaling"),
             Some(&json!(true))

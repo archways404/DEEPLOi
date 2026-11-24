@@ -120,9 +120,9 @@ evidence are present in the same revision.
 - [ ] Add a managed flow for joining additional k3s agent nodes using
   short-lived enrollment material that is never exposed in logs, audit payloads,
   browser storage, or support bundles.
-- [ ] Explain in the UI that multiple replicas on one physical node improve
+- [x] Explain in the UI that multiple replicas on one physical node improve
   rollout/process resilience and throughput but do not survive host failure.
-- [ ] When multiple schedulable nodes exist, support topology-spread or
+- [x] When multiple schedulable nodes exist, support topology-spread or
   anti-affinity defaults for replicated stateless workloads and show where each
   replica is running.
 - [ ] Treat highly available k3s servers/control-plane datastore changes as a

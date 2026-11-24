@@ -215,6 +215,7 @@ pub struct ComponentPlan {
     pub resources: Option<ResourceSpec>,
     pub persistent: bool,
     pub public_ports: Vec<String>,
+    pub scheduling: &'static str,
     pub update_behavior: &'static str,
 }
 
@@ -739,9 +740,31 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
             container["readinessProbe"] = probe.clone();
             container["livenessProbe"] = probe;
         }
+        let replicated = service.role == ServiceRole::Stateless && scaling.max_replicas > 1;
+        let topology_spread_constraints = if replicated {
+            vec![json!({
+                "maxSkew":1,
+                "topologyKey":"kubernetes.io/hostname",
+                "whenUnsatisfiable":"ScheduleAnyway",
+                "labelSelector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}}
+            })]
+        } else {
+            Vec::new()
+        };
+        let affinity = if replicated {
+            json!({"podAntiAffinity":{"preferredDuringSchedulingIgnoredDuringExecution":[{
+                "weight":100,
+                "podAffinityTerm":{
+                    "topologyKey":"kubernetes.io/hostname",
+                    "labelSelector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}}
+                }
+            }]}})
+        } else {
+            json!({})
+        };
         let (workload, update_behavior) = match service.role {
             ServiceRole::Stateless => {
-                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":scaling.desired_replicas,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"serviceAccountName":service_account,"automountServiceAccountToken":false,"containers":[container]}}}}));
+                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":scaling.desired_replicas,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"serviceAccountName":service_account,"automountServiceAccountToken":false,"topologySpreadConstraints":topology_spread_constraints,"affinity":affinity,"containers":[container]}}}}));
                 if scaling.mode == ScalingMode::Automatic {
                     let mut metrics = Vec::new();
                     if let Some(target) = scaling.cpu_utilization {
@@ -804,6 +827,11 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
                 .filter(|port| port.public)
                 .map(|port| port.name.clone())
                 .collect(),
+            scheduling: if replicated {
+                "Preferred across physical nodes; remains schedulable on one node"
+            } else {
+                "One pod; no host-failure redundancy"
+            },
             update_behavior,
         });
     }
@@ -961,6 +989,19 @@ spec:
         assert!(plan.manifest_yaml.contains("kind: ResourceQuota"));
         assert!(plan.manifest_yaml.contains("kind: LimitRange"));
         assert!(plan.manifest_yaml.contains("studio-web-public-ingress"));
+        assert!(
+            plan.manifest_yaml
+                .contains("topologyKey: kubernetes.io/hostname")
+        );
+        assert!(
+            plan.manifest_yaml
+                .contains("whenUnsatisfiable: ScheduleAnyway")
+        );
+        assert!(
+            plan.components[0]
+                .scheduling
+                .contains("Preferred across physical nodes")
+        );
     }
 
     #[test]
@@ -1046,6 +1087,15 @@ spec:
         assert_eq!(plan.components[0].scaling.mode, ScalingMode::Single);
         assert_eq!(plan.components[0].scaling.min_replicas, 1);
         assert_eq!(plan.components[0].scaling.max_replicas, 1);
+        assert_eq!(
+            plan.components[0].scheduling,
+            "One pod; no host-failure redundancy"
+        );
+        assert!(
+            !plan
+                .manifest_yaml
+                .contains("topologyKey: kubernetes.io/hostname")
+        );
     }
 
     #[test]
