@@ -37,6 +37,8 @@ The control plane now provides that receiver at `POST /api/managed-host/register
 
 The Kubernetes UI now drives this contract as a five-stage setup rail: host evidence, reviewed content-addressed plan, explicitly confirmed service installation, disposable acceptance, and encrypted registration. Its authenticated API surface is a typed proxy over the helper socket rather than host command execution. The UI displays the exact pinned version, digest, and file/service actions, refuses installation until `install:<plan-id>` is typed, and does not claim success before the acceptance and registration responses complete. An unavailable helper is presented as a recoverable packaging/configuration state while Connect mode remains usable.
 
+The helper also defines content-addressed `plan_namespace_grant` and `apply_namespace_grant` operations for post-install application isolation. A grant accepts only a canonical cluster UUID and dedicated non-system DNS namespace, refuses pre-existing namespaces without matching DEPLj ownership labels, and applies a fixed Namespace, Role, and RoleBinding. Permission probes require the control-plane service account to manage workloads, Secrets, and PVCs only inside that namespace while namespace deletion remains denied. The exact confirmation binds cluster, namespace, and plan identities, and the general helper CLI cannot invoke the mutation.
+
 Every future privileged operation must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;

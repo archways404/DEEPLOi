@@ -9,6 +9,9 @@ use crate::host_credentials::{
 };
 use crate::host_executor::{ExecuteInstallInput, execute_install_bootstrap};
 use crate::host_install::{InstallPlanInput, plan_install};
+use crate::host_namespace::{
+    ApplyNamespaceGrantInput, PlanNamespaceGrantInput, apply_namespace_grant, plan_namespace_grant,
+};
 use crate::host_preflight::{HostPreflightReport, K3S_AMD64_SHA256, K3S_VERSION};
 
 pub const HOST_PROTOCOL: &str = "deplj.host.v1";
@@ -34,6 +37,8 @@ pub enum HostOperation {
     VerifyInstall(VerifyInstallInput),
     ProvisionCredentials(ProvisionCredentialsInput),
     CompleteRegistration(CompleteRegistrationInput),
+    PlanNamespaceGrant(PlanNamespaceGrantInput),
+    ApplyNamespaceGrant(ApplyNamespaceGrantInput),
 }
 
 impl HostOperation {
@@ -46,6 +51,8 @@ impl HostOperation {
             Self::VerifyInstall(_) => "verify_install",
             Self::ProvisionCredentials(_) => "provision_credentials",
             Self::CompleteRegistration(_) => "complete_registration",
+            Self::PlanNamespaceGrant(_) => "plan_namespace_grant",
+            Self::ApplyNamespaceGrant(_) => "apply_namespace_grant",
         }
     }
 }
@@ -193,6 +200,21 @@ pub async fn handle_request_async(bytes: &[u8]) -> HostResponse {
                 error.to_string(),
             ),
         },
+        HostOperation::ApplyNamespaceGrant(input) => match apply_namespace_grant(input).await {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(result) => HostResponse::success(request.request_id, result),
+                Err(_) => HostResponse::error(
+                    Some(request.request_id),
+                    "internal_error",
+                    "Namespace grant evidence could not be serialized",
+                ),
+            },
+            Err(error) => HostResponse::error(
+                Some(request.request_id),
+                "namespace_grant_failed",
+                error.to_string(),
+            ),
+        },
         _ => handle_request(bytes),
     }
 }
@@ -232,7 +254,7 @@ fn handle_request_with(
                 "protocol":HOST_PROTOCOL,
                 "socket":HOST_SOCKET,
                 "mutating":true,
-                "operations":["status","preflight","plan_install","execute_install","verify_install","provision_credentials","complete_registration"],
+                "operations":["status","preflight","plan_install","execute_install","verify_install","provision_credentials","complete_registration","plan_namespace_grant","apply_namespace_grant"],
                 "target":{"distribution":"k3s","version":K3S_VERSION,"sha256":K3S_AMD64_SHA256}
             }),
         ),
@@ -259,10 +281,26 @@ fn handle_request_with(
                 error,
             ),
         },
+        HostOperation::PlanNamespaceGrant(input) => match plan_namespace_grant(input) {
+            Ok(plan) => match serde_json::to_value(plan) {
+                Ok(plan) => HostResponse::success(request.request_id, plan),
+                Err(_) => HostResponse::error(
+                    Some(request.request_id),
+                    "internal_error",
+                    "Namespace grant plan could not be serialized",
+                ),
+            },
+            Err(error) => HostResponse::error(
+                Some(request.request_id),
+                "invalid_namespace_grant",
+                error.to_string(),
+            ),
+        },
         HostOperation::ExecuteInstall(_)
         | HostOperation::VerifyInstall(_)
         | HostOperation::ProvisionCredentials(_)
-        | HostOperation::CompleteRegistration(_) => HostResponse::error(
+        | HostOperation::CompleteRegistration(_)
+        | HostOperation::ApplyNamespaceGrant(_) => HostResponse::error(
             Some(request.request_id),
             "async_operation_required",
             "mutating operations must be handled by the asynchronous host service",
@@ -313,7 +351,9 @@ mod tests {
                 "execute_install",
                 "verify_install",
                 "provision_credentials",
-                "complete_registration"
+                "complete_registration",
+                "plan_namespace_grant",
+                "apply_namespace_grant"
             ])
         );
 
@@ -325,6 +365,11 @@ mod tests {
         let response = handle_request_with(plan, test_report);
         assert!(response.ok);
         assert_eq!(response.result.unwrap()["mode"], "install_plan");
+
+        let namespace_plan = br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":{"plan_namespace_grant":{"cluster_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0010","namespace":"studio-production"}}}"#;
+        let response = handle_request_with(namespace_plan, test_report);
+        assert!(response.ok);
+        assert_eq!(response.result.unwrap()["mode"], "namespace_grant_plan");
     }
 
     #[tokio::test]

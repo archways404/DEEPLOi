@@ -11,6 +11,7 @@ pub mod host_credentials;
 pub mod host_executor;
 pub mod host_install;
 pub mod host_journal;
+pub mod host_namespace;
 pub mod host_preflight;
 pub mod host_protocol;
 pub mod ingress;
