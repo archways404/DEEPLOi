@@ -4098,7 +4098,22 @@ fn release_stage_for_event(job_type: &str, created_at: &str, events: &[Value]) -
                 .is_some_and(|time| time <= created_at)
         })
         .filter_map(|event| event["to_status"].as_str())
-        .next_back();
+        .rfind(|status| {
+            matches!(
+                *status,
+                "fetching"
+                    | "validating"
+                    | "building"
+                    | "built"
+                    | "staging"
+                    | "verifying"
+                    | "ready"
+                    | "promoting"
+                    | "active"
+                    | "retired"
+                    | "rolled_back"
+            )
+        });
     match status {
         Some("validating") => "validate",
         Some("building" | "built") => "build",
@@ -4182,7 +4197,12 @@ fn build_release_pipeline(release: &Value, events: &[Value], jobs: &[Value]) -> 
         .collect::<Vec<_>>();
     let active_stage = stages
         .iter()
-        .find(|stage| stage["state"] == "running" || stage["state"] == "failed")
+        .find(|stage| {
+            matches!(
+                stage["state"].as_str(),
+                Some("running" | "failed" | "canceled")
+            )
+        })
         .and_then(|stage| stage["id"].as_str());
     let pipeline_status = if stages.iter().any(|stage| stage["state"] == "failed") {
         "failed"
@@ -5584,6 +5604,37 @@ mod tests {
     }
 
     #[test]
+    fn release_pipeline_marks_the_interrupted_stage_canceled() {
+        let release = json!({
+            "status":"canceled",
+            "error_category":null,
+            "error_message":null,
+            "finished_at":"2026-11-24T10:00:08Z"
+        });
+        let events = vec![
+            json!({"to_status":"fetching","created_at":"2026-11-24T10:00:00Z"}),
+            json!({"to_status":"canceled","created_at":"2026-11-24T10:00:08Z"}),
+        ];
+        let jobs = vec![json!({
+            "job_type":"release.pipeline",
+            "status":"canceled",
+            "attempts":1,
+            "max_attempts":1,
+            "finished_at":"2026-11-24T10:00:08Z"
+        })];
+
+        let pipeline = build_release_pipeline(&release, &events, &jobs);
+        let stages = pipeline["stages"].as_array().unwrap();
+
+        assert_eq!(stages[0]["state"], "canceled");
+        assert_eq!(stages[0]["duration_ms"], 8_000);
+        assert_eq!(stages[1]["state"], "skipped");
+        assert_eq!(stages[5]["state"], "skipped");
+        assert_eq!(pipeline["active_stage"], "source");
+        assert_eq!(pipeline["status"], "canceled");
+    }
+
+    #[test]
     fn release_pipeline_pins_failure_to_the_last_started_stage() {
         let release = json!({
             "status":"failed",
@@ -5619,6 +5670,8 @@ mod tests {
             json!({"to_status":"fetching","created_at":"2026-11-24T10:00:00Z"}),
             json!({"to_status":"validating","created_at":"2026-11-24T10:00:02Z"}),
             json!({"to_status":"building","created_at":"2026-11-24T10:00:03Z"}),
+            json!({"to_status":"verifying","created_at":"2026-11-24T10:00:05Z"}),
+            json!({"to_status":"failed","created_at":"2026-11-24T10:00:08Z"}),
         ];
 
         assert_eq!(
@@ -5628,6 +5681,10 @@ mod tests {
         assert_eq!(
             release_stage_for_event("release.promote", "2026-11-24T10:00:04Z", &events),
             "promote"
+        );
+        assert_eq!(
+            release_stage_for_event("release.pipeline", "2026-11-24T10:00:08Z", &events),
+            "verify"
         );
     }
 

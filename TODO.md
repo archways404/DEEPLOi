@@ -156,7 +156,7 @@ evidence are present in the same revision.
 - [x] Preserve structured failure details, exit status, attempt number, retry
   context, and the last safe operator action instead of reducing failures to a
   generic message.
-- [ ] Cover successful builds, compilation failures, runtime failures,
+- [x] Cover successful builds, compilation failures, runtime failures,
   cancellation, retry, reconnect, redaction, log truncation, keyboard use, and
   narrow-screen reflow in unit, API, browser, and disposable-lab tests.
 

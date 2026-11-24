@@ -52,4 +52,24 @@ describe('live terminal', () => {
     fireEvent.click(terminal.getByRole('button', { name: 'Resume' }))
     expect(terminal.getByText('exited with status 1')).toHaveClass('text-danger')
   })
+
+  it('reports a dropped stream and reconnects after an operator pause', () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    render(<LiveTerminal title="reconnect.runtime" streamUrl="/api/logs/events" initialEntries={[]} />)
+    const terminal = within(screen.getByRole('region', { name: 'reconnect.runtime live terminal' }))
+    const firstStream = MockEventSource.latest
+
+    act(() => firstStream.onerror())
+    expect(terminal.getByRole('status')).toHaveTextContent('reconnecting')
+
+    fireEvent.click(terminal.getByRole('button', { name: 'Pause' }))
+    expect(firstStream.close).toHaveBeenCalledOnce()
+    expect(terminal.getByRole('status')).toHaveTextContent('paused')
+
+    fireEvent.click(terminal.getByRole('button', { name: 'Resume' }))
+    const replacementStream = MockEventSource.latest
+    expect(replacementStream).not.toBe(firstStream)
+    act(() => replacementStream.onopen())
+    expect(terminal.getByRole('status')).toHaveTextContent('live')
+  })
 })

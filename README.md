@@ -90,7 +90,7 @@ The demo runs without owner setup and does not require the Docker socket:
 docker compose -f compose.demo.yaml up --build
 ```
 
-Open `http://localhost:8081`. The workspace contains three projects, including the private `archways404/homelab-demo-app` test repository modeled without stored credentials, four environments, active Docker and Kubernetes deployments, managed routes, integrations, release history, audit events, and a simulated three-node k3s cluster. The overview controls change sample state only. Ordinary deploy, route, secret, integration, and configuration mutations are blocked. Do not enable `DEPLJ_DEMO_MODE` on a production installation.
+Open `http://localhost:8081`. The workspace contains three projects, including the private `archways404/homelab-demo-app` test repository modeled without stored credentials, four environments, active Docker and Kubernetes deployments, managed routes, integrations, release history, audit events, and a simulated three-node k3s cluster. Release history includes one complete successful pipeline and one readiness failure with stage-linked, syntax-highlighted terminal output. The overview controls change sample state only. Ordinary deploy, route, secret, integration, and configuration mutations are blocked. Do not enable `DEPLJ_DEMO_MODE` on a production installation.
 
 ## Kubernetes technical preview
 
@@ -158,6 +158,8 @@ Open **Observability** to inspect the installation as it runs. The live stream r
 The combined terminal can show all projects, one project, or one runtime source. It streams bounded snapshots every two seconds and supports pause, follow, filter, copy and download controls. Timestamps, log levels, HTTP methods and response status are highlighted without interpreting arbitrary output as HTML. Docker-backed deployments read recent container output; Kubernetes output reports unavailable until deployments are associated with a connected cluster. The resource view samples the DEPLj process and host, Docker containers when the socket is present, and SQLite pool occupancy, probe latency, page allocation, and WAL size. SQLite does not expose server-style query load, so these are pressure indicators rather than a query profiler.
 
 Every release detail screen reconstructs the durable execution path as **Source → Validate → Build → Stage → Verify → Promote**. The stage rail distinguishes queued, running, succeeded, failed, canceled, and skipped work; selecting a stage filters the terminal without losing the full-run view. Worker output is polled from redacted, bounded job events every two seconds and highlights timestamps, severity, stage, common build tools, HTTP status, and process exit status. Failure panels preserve the category, message, attempt/max-attempt context, and the last safe operator action instead of reducing the run to a generic failed badge.
+
+The detailed execution contract and its unit, browser, and disposable-lab evidence are recorded in [`docs/release-execution.md`](docs/release-execution.md).
 
 ## Managed routes
 

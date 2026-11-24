@@ -75,6 +75,7 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
                 .await?;
         if demo_owner > 0 {
             seed_homelab_demo_data(pool).await?;
+            seed_demo_release_execution_data(pool).await?;
         }
         return Ok(());
     }
@@ -130,6 +131,277 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
         .bind(&earlier).bind(&recent).bind(&yesterday).execute(&mut *tx).await?;
     tx.commit().await?;
     seed_homelab_demo_data(pool).await?;
+    seed_demo_release_execution_data(pool).await?;
+    Ok(())
+}
+
+async fn seed_demo_release_execution_data(pool: &SqlitePool) -> Result<()> {
+    let now = Utc::now();
+    let failed_started = now - chrono::Duration::minutes(18);
+    let successful_started = now - chrono::Duration::minutes(36);
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(r#"UPDATE jobs SET job_type='release.pipeline',payload_json='{"release_id":"demo-release-failed"}',status='failed',attempts=1,max_attempts=1,error_category='readiness',error_message='Candidate returned HTTP 503 during the readiness window.',next_retry_at=NULL,created_at=?,updated_at=?,finished_at=? WHERE id='demo-job-release'"#)
+        .bind(failed_started.to_rfc3339())
+        .bind((failed_started + chrono::Duration::seconds(21)).to_rfc3339())
+        .bind((failed_started + chrono::Duration::seconds(21)).to_rfc3339())
+        .execute(&mut *tx).await?;
+    sqlx::query(r#"UPDATE jobs SET job_type='release.pipeline',payload_json='{"release_id":"demo-release-homelab"}',status='succeeded',attempts=1,max_attempts=1,error_category=NULL,error_message=NULL,next_retry_at=NULL,created_at=?,updated_at=?,finished_at=? WHERE id='demo-job-homelab-release'"#)
+        .bind(successful_started.to_rfc3339())
+        .bind((successful_started + chrono::Duration::seconds(34)).to_rfc3339())
+        .bind((successful_started + chrono::Duration::seconds(34)).to_rfc3339())
+        .execute(&mut *tx).await?;
+
+    let failed_events: [(&str, &str, &str, i64); 8] = [
+        ("", "queued", "Release queued from the develop branch", 0),
+        (
+            "queued",
+            "fetching",
+            "Fetching immutable source revision",
+            1,
+        ),
+        (
+            "fetching",
+            "validating",
+            "Source and deployment policy validated",
+            4,
+        ),
+        ("validating", "building", "Building the candidate image", 6),
+        (
+            "building",
+            "built",
+            "Candidate image built successfully",
+            12,
+        ),
+        (
+            "built",
+            "staging",
+            "Starting the isolated candidate runtime",
+            14,
+        ),
+        (
+            "staging",
+            "verifying",
+            "Checking container and HTTP readiness",
+            17,
+        ),
+        ("verifying", "failed", "Readiness verification failed", 21),
+    ];
+    let failed_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM release_events WHERE release_id='demo-release-failed'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if failed_count < failed_events.len() as i64 {
+        sqlx::query("DELETE FROM release_events WHERE release_id='demo-release-failed'")
+            .execute(&mut *tx)
+            .await?;
+        for (from, to, message, seconds) in failed_events {
+            sqlx::query("INSERT INTO release_events(release_id,from_status,to_status,message,metadata_json,created_at) VALUES ('demo-release-failed',?,?,?,?,?)")
+                .bind((!from.is_empty()).then_some(from))
+                .bind(to)
+                .bind(message)
+                .bind(json!({"simulated":true}).to_string())
+                .bind((failed_started + chrono::Duration::seconds(seconds)).to_rfc3339())
+                .execute(&mut *tx).await?;
+        }
+        sqlx::query("UPDATE releases SET started_at=?,finished_at=?,updated_at=? WHERE id='demo-release-failed'")
+            .bind((failed_started + chrono::Duration::seconds(1)).to_rfc3339())
+            .bind((failed_started + chrono::Duration::seconds(21)).to_rfc3339())
+            .bind((failed_started + chrono::Duration::seconds(21)).to_rfc3339())
+            .execute(&mut *tx).await?;
+    }
+
+    let successful_events: [(&str, &str, &str, i64); 10] = [
+        (
+            "",
+            "queued",
+            "Private source accepted without persisting its credential",
+            0,
+        ),
+        (
+            "queued",
+            "fetching",
+            "Checking out the exact requested commit",
+            1,
+        ),
+        (
+            "fetching",
+            "validating",
+            "Dockerfile and runtime policy validated",
+            5,
+        ),
+        (
+            "validating",
+            "building",
+            "Building the immutable homelab image",
+            7,
+        ),
+        (
+            "building",
+            "built",
+            "Immutable image and digest recorded",
+            18,
+        ),
+        (
+            "built",
+            "staging",
+            "Starting the hardened candidate container",
+            20,
+        ),
+        (
+            "staging",
+            "verifying",
+            "Checking container and HTTP readiness",
+            24,
+        ),
+        (
+            "verifying",
+            "ready",
+            "Candidate passed every readiness check",
+            29,
+        ),
+        (
+            "ready",
+            "promoting",
+            "Switching traffic to the verified candidate",
+            31,
+        ),
+        (
+            "promoting",
+            "active",
+            "Health checks passed and traffic switched",
+            34,
+        ),
+    ];
+    let successful_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM release_events WHERE release_id='demo-release-homelab'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if successful_count < successful_events.len() as i64 {
+        sqlx::query("DELETE FROM release_events WHERE release_id='demo-release-homelab'")
+            .execute(&mut *tx)
+            .await?;
+        for (from, to, message, seconds) in successful_events {
+            sqlx::query("INSERT INTO release_events(release_id,from_status,to_status,message,metadata_json,created_at) VALUES ('demo-release-homelab',?,?,?,?,?)")
+                .bind((!from.is_empty()).then_some(from))
+                .bind(to)
+                .bind(message)
+                .bind(json!({"simulated":true}).to_string())
+                .bind((successful_started + chrono::Duration::seconds(seconds)).to_rfc3339())
+                .execute(&mut *tx).await?;
+        }
+        sqlx::query("UPDATE releases SET started_at=?,finished_at=?,updated_at=? WHERE id='demo-release-homelab'")
+            .bind((successful_started + chrono::Duration::seconds(1)).to_rfc3339())
+            .bind((successful_started + chrono::Duration::seconds(34)).to_rfc3339())
+            .bind((successful_started + chrono::Duration::seconds(34)).to_rfc3339())
+            .execute(&mut *tx).await?;
+    }
+
+    let failed_job_event_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM job_events WHERE job_id='demo-job-release'")
+            .fetch_one(&mut *tx)
+            .await?;
+    if failed_job_event_count != 5 {
+        sqlx::query("DELETE FROM job_events WHERE job_id='demo-job-release'")
+            .execute(&mut *tx)
+            .await?;
+        let failed_job_events = [
+            ("info", "started", "Started release.pipeline", json!({}), 1),
+            (
+                "info",
+                "process_output",
+                "Checked out f8a33d94c72d",
+                json!({"program":"git","stream":"stdout","exit_code":0,"simulated":true}),
+                3,
+            ),
+            (
+                "info",
+                "process_output",
+                "npm run build\nBuild secret [REDACTED] supplied through BuildKit",
+                json!({"program":"docker","stream":"stderr","exit_code":0,"simulated":true}),
+                10,
+            ),
+            (
+                "info",
+                "candidate_staged",
+                "Candidate container started on an isolated port",
+                json!({"program":"docker","simulated":true}),
+                15,
+            ),
+            (
+                "error",
+                "readiness_failed",
+                "GET /health status=503 after the readiness window",
+                json!({"program":"curl","stream":"stderr","exit_code":22,"status_code":503,"simulated":true}),
+                21,
+            ),
+        ];
+        for (level, kind, message, metadata, seconds) in failed_job_events {
+            sqlx::query("INSERT INTO job_events(job_id,level,event_type,message,metadata_json,created_at) VALUES ('demo-job-release',?,?,?,?,?)")
+                .bind(level).bind(kind).bind(message).bind(metadata.to_string())
+                .bind((failed_started + chrono::Duration::seconds(seconds)).to_rfc3339())
+                .execute(&mut *tx).await?;
+        }
+    }
+
+    let successful_job_event_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM job_events WHERE job_id='demo-job-homelab-release'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if successful_job_event_count != 6 {
+        sqlx::query("DELETE FROM job_events WHERE job_id='demo-job-homelab-release'")
+            .execute(&mut *tx)
+            .await?;
+        let successful_job_events = [
+            ("info", "started", "Started release.pipeline", json!({}), 1),
+            (
+                "info",
+                "process_output",
+                "Checked out 5cb58b5edf96",
+                json!({"program":"git","stream":"stdout","exit_code":0,"simulated":true}),
+                4,
+            ),
+            (
+                "info",
+                "process_output",
+                "npm ci\nnpm run build\nBuild completed",
+                json!({"program":"docker","stream":"stderr","exit_code":0,"simulated":true}),
+                17,
+            ),
+            (
+                "info",
+                "candidate_staged",
+                "Hardened candidate container started",
+                json!({"program":"docker","simulated":true}),
+                22,
+            ),
+            (
+                "info",
+                "readiness_passed",
+                "GET /health status=200",
+                json!({"program":"curl","stream":"stdout","exit_code":0,"status_code":200,"simulated":true}),
+                28,
+            ),
+            (
+                "info",
+                "succeeded",
+                "Job completed",
+                json!({"simulated":true}),
+                34,
+            ),
+        ];
+        for (level, kind, message, metadata, seconds) in successful_job_events {
+            sqlx::query("INSERT INTO job_events(job_id,level,event_type,message,metadata_json,created_at) VALUES ('demo-job-homelab-release',?,?,?,?,?)")
+                .bind(level).bind(kind).bind(message).bind(metadata.to_string())
+                .bind((successful_started + chrono::Duration::seconds(seconds)).to_rfc3339())
+                .execute(&mut *tx).await?;
+        }
+    }
+
+    tx.commit().await?;
     Ok(())
 }
 
@@ -285,7 +557,31 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let failed_stage_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM release_events WHERE release_id='demo-release-failed'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let failed_terminal_events: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_events WHERE job_id='demo-job-release'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let failed_job: (String, String, String) = sqlx::query_as(
+            "SELECT job_type,status,payload_json FROM jobs WHERE id='demo-job-release'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!((release, runtime, route, cluster, job), (1, 1, 1, 1, 1));
+        assert_eq!((failed_stage_events, failed_terminal_events), (8, 5));
+        assert_eq!(failed_job.0, "release.pipeline");
+        assert_eq!(failed_job.1, "failed");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&failed_job.2).unwrap()["release_id"],
+            "demo-release-failed"
+        );
     }
 
     #[tokio::test]
@@ -328,6 +624,30 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let execution_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM release_events WHERE release_id='demo-release-homelab'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let terminal_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM job_events WHERE job_id='demo-job-homelab-release'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let release_job: (String, String, String) = sqlx::query_as(
+            "SELECT job_type,status,payload_json FROM jobs WHERE id='demo-job-homelab-release'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let observable_job_events: String = sqlx::query_scalar(
+            "SELECT GROUP_CONCAT(message || metadata_json, '\n') FROM job_events WHERE job_id='demo-job-homelab-release'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
         assert_eq!(project_count, 1);
         assert_eq!(
@@ -343,5 +663,13 @@ mod tests {
         );
         assert_eq!(runtime, ("docker".into(), 1, 8080, "healthy".into()));
         assert_eq!(stored_credentials, 0);
+        assert_eq!((execution_events, terminal_events), (10, 6));
+        assert_eq!(release_job.0, "release.pipeline");
+        assert_eq!(release_job.1, "succeeded");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&release_job.2).unwrap()["release_id"],
+            "demo-release-homelab"
+        );
+        assert!(!observable_job_events.contains("github_pat_"));
     }
 }
