@@ -28,7 +28,7 @@ This checklist is the release gate. A tag is a production release only when ever
 - [x] A disposable non-default Docker context passes connection probing, environment placement, build, stage, readiness, promotion, log streaming, rollback, retention, cancellation, and cleanup without changing the CLI default context.
 
 - [x] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
-- [ ] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, and emits redacted events.
+- [x] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, emits redacted stdout/stderr events, and cleans up. `deploy/lab/Invoke-PublicDockerfileAcceptance.ps1` passed against anonymous commit `59de32fd44f50ba06926a43d90b567e33aa39236` on the private lab daemon.
 - [ ] Private GitHub project performs the same lifecycle without credentials appearing in process arguments, Git config, events, or container logs.
 - [ ] Compose project rejects every forbidden authority expansion and accepts a digest-pinned, policy-compliant multi-service application.
 - [x] Digest-pinned OCI image pulls from a disposable registry, enters the normal release lifecycle, stages under the hardened runtime policy, passes HTTP readiness, promotes, and serves traffic on the managed port range.

@@ -15,7 +15,8 @@
     "test:acceptance:leased-prepare": "node e2e/live-leased-restart-prepare.mjs",
     "test:acceptance:leased-verify": "node e2e/live-leased-restart-verify.mjs",
     "test:acceptance:kubernetes-ui": "node e2e/live-kubernetes-ui.mjs",
-    "test:acceptance:issue-recovery": "node e2e/live-issue-recovery.mjs"
+    "test:acceptance:issue-recovery": "node e2e/live-issue-recovery.mjs",
+    "test:acceptance:public-dockerfile": "node e2e/live-public-dockerfile.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",

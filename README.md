@@ -34,6 +34,7 @@ Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separat
 - An observability workspace with live request metadata, a streaming syntax-highlighted terminal for combined or per-deployment output, route topology, host/process CPU, memory and disk I/O, Docker container samples, and SQLite pressure signals.
 - One multi-stage production image, a Portainer stack, health endpoints, CI, and backup/restore documentation.
 - A disposable Docker Compose acceptance lab with isolated DEPLj, a private mTLS Linux Docker daemon, private OCI registry, k3s, Nginx UI, generated credentials, host and in-network kubeconfigs, and seeded healthy/degraded workloads.
+- A pinned public-source acceptance path that performs an exact-SHA Dockerfile build on the separate Linux daemon, proves successful stdout and stderr remain bounded and secret-redacted, waits for HTTP readiness and promotion, then removes every owned fixture resource.
 
 ## Security boundary
 

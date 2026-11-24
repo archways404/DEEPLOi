@@ -1300,7 +1300,18 @@ async fn run_checked(
             "info",
             "process_output",
             &bounded(&stdout),
-            json!({"program":program}),
+            json!({"program":program,"stream":"stdout"}),
+        )
+        .await?;
+    }
+    if !stderr.trim().is_empty() {
+        event(
+            state,
+            job_id,
+            "info",
+            "process_output",
+            &bounded(&stderr),
+            json!({"program":program,"stream":"stderr"}),
         )
         .await?;
     }
