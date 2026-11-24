@@ -39,6 +39,12 @@ Every future privileged operation must:
 
 No UI endpoint may claim to install, upgrade, repair, restore, or uninstall a managed cluster before the corresponding typed operation, journal, filesystem policy, recovery behavior, and failure tests exist. See [`../deploy/full/README.md`](../deploy/full/README.md) for the exact binary, config, socket, service, and client commands.
 
+## Operation journal contract
+
+The host library now has a bounded, versioned install journal rooted at `/var/lib/deplj-host/operations`. A new operation records its UUID, content-addressed plan, exact k3s version/digest, and the complete preflight-to-registration stage list before any stage may start. Every transition is validated as a sequential state machine and persisted through a same-directory temporary file, file sync, atomic rename on Linux, and directory sync. A restart converts a running operation or between-stage run into `interrupted`; it never infers success. Failure evidence is a fixed enum rather than arbitrary process output, so credentials cannot accidentally enter the journal through an error string. The loader bounds file size, rejects links, non-canonical IDs, path traversal, artifact drift, missing/reordered stages, and cross-field status contradictions.
+
+This journal is implemented and tested but is not yet exposed as a mutating protocol operation. The helper unit therefore still has no write access to `/var/lib/deplj-host`, and installation remains blocked. The eventual executor must create this journal first, then persist every stage transition around its typed filesystem and service actions.
+
 ## Durable ownership record
 
 The database has a separate `managed_cluster_installations` record for helper-owned lifecycle evidence: helper instance, lifecycle state, exact k3s version and digest, non-secret configuration, current operation summary, last backup identity/time, and available upgrade version. A cluster cannot be relabeled `managed` until that record exists. The public external-cluster endpoint refuses to update a managed record, and the ordinary disconnect path refuses managed ownership even when no workloads are assigned. The UI shows lifecycle and backup state and disables external disconnect. A future authenticated helper must be the only writer that creates and advances this record.

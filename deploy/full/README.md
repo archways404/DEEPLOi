@@ -39,6 +39,8 @@ The two client examples assume the example `allowed_uid` of `991`; replace both 
 
 The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. It does not write any of them. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. The checked-in helper unit intentionally gives the current service write access only to its runtime socket directory and drops privilege-expansion paths. Adding an install, upgrade, backup, restore, repair, or uninstall operation requires a separately reviewed typed request, operation journal, filesystem policy, recovery behavior, and acceptance test; it must not be smuggled in as a shell string or generic command runner.
 
+The operation-journal library is already implemented for that next step. It writes fixed install stages and pinned artifact identity beneath `/var/lib/deplj-host/operations` using atomic Linux replacement and fsync, and it marks incomplete work interrupted after restart. It is deliberately not connected to the service or granted a writable host path yet.
+
 The first supported installer target is Ubuntu 24.04 LTS or Debian 12/13 on x86_64 with systemd, cgroups, at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB available below `/var/lib`. DEPLj intentionally sets a higher RAM/storage floor than the upstream k3s bare minimum because the host must also carry application workloads and recovery data.
 
 The target artifact is pinned in source:

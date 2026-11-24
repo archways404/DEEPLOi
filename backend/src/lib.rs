@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod domain;
 pub mod host_install;
+pub mod host_journal;
 pub mod host_preflight;
 pub mod host_protocol;
 pub mod ingress;
