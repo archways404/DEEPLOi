@@ -2,7 +2,7 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
-## 0.9.0 - 2026-11-24
+## 1.0.0 - 2026-11-24
 
 ### Added
 

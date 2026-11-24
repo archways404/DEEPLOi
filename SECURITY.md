@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest tagged release. The current 0.9.0 line is a release candidate until the release checklist is complete.
+Security fixes are provided for the latest tagged release. Version 1.0.0 is the first production-ready line governed by the release checklist.
 
 ## Reporting a vulnerability
 

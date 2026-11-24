@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and Kubernetes environments. It turns Git repositories, Compose applications, reviewed Kubernetes manifests, and immutable OCI images into observable releases while keeping development and production policies distinct and external infrastructure explicitly verified.
 
-Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separate Linux Docker daemon gate. The lab provisions a private mTLS context and private registry, completes a digest-pinned release on that daemon, restarts only the DEPLj control plane, then proves the destination, active workload, logs, capacity, database, and worker all recover without duplicating the service.
+Version 1.0.0 is the first production-ready DEPLj release. Its reproducible disposable lab covers direct and remote Docker, Compose, private GitHub source, immutable OCI images, k3s/Kubernetes, managed Nginx UI ingress, fail-closed VoidAuth guidance, recovery, observability, and the audited host trust boundary.
 
 ## What is implemented
 
