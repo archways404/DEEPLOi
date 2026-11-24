@@ -37,10 +37,10 @@ evidence are present in the same revision.
 - [x] Add UI controls and status for scaling mode, desired/ready replicas,
   minimum/maximum replicas, current metric values, target values, and a clear
   unavailable state when the metrics API is missing.
-- [ ] Preserve independent behavior such as `app1/web=2`, `app1/worker=1`,
+- [x] Preserve independent behavior such as `app1/web=2`, `app1/worker=1`,
   `app2/api=1`, `app2/web=3`, and `app2/worker=3` in one cluster without
   coupling replica changes between components or applications.
-- [ ] Add manifest, validation, generated-YAML, API, UI, and browser tests for
+- [x] Add manifest, validation, generated-YAML, API, UI, and browser tests for
   default single-instance, fixed scaling, autoscaling, invalid bounds, absent
   metrics, rollout observation, and drift handling.
 

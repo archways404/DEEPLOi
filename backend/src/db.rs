@@ -76,6 +76,7 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
         if demo_owner > 0 {
             seed_homelab_demo_data(pool).await?;
             seed_demo_release_execution_data(pool).await?;
+            seed_demo_kubernetes_scaling_data(pool).await?;
         }
         return Ok(());
     }
@@ -132,6 +133,64 @@ async fn seed_demo_data(pool: &SqlitePool) -> Result<()> {
     tx.commit().await?;
     seed_homelab_demo_data(pool).await?;
     seed_demo_release_execution_data(pool).await?;
+    seed_demo_kubernetes_scaling_data(pool).await?;
+    Ok(())
+}
+
+async fn seed_demo_kubernetes_scaling_data(pool: &SqlitePool) -> Result<()> {
+    let now = Utc::now().to_rfc3339();
+    let components = json!([
+        {
+            "name":"web","role":"stateless","workload":"Deployment","replicas":2,
+            "scaling":{"mode":"automatic","desired_replicas":2,"min_replicas":2,"max_replicas":8,"cpu_utilization":70,"memory_utilization":75},
+            "resources":{"requests":{"cpu":"200m","memory":"256Mi"},"limits":{"cpu":"1","memory":"512Mi"}},
+            "persistent":false,"public_ports":["http"],"update_behavior":"rolling update; unchanged components remain running"
+        },
+        {
+            "name":"api","role":"stateless","workload":"Deployment","replicas":3,
+            "scaling":{"mode":"fixed","desired_replicas":3,"min_replicas":3,"max_replicas":3,"cpu_utilization":null,"memory_utilization":null},
+            "resources":null,"persistent":false,"public_ports":[],"update_behavior":"rolling update; unchanged components remain running"
+        },
+        {
+            "name":"database","role":"database","workload":"StatefulSet","replicas":1,
+            "scaling":{"mode":"single","desired_replicas":1,"min_replicas":1,"max_replicas":1,"cpu_utilization":null,"memory_utilization":null},
+            "resources":null,"persistent":true,"public_ports":[],"update_behavior":"stable identity and PVC; replacement requires explicit pod deletion"
+        }
+    ]);
+    let observed_state = json!({
+        "deployments":2,"statefulsets":1,"services":3,"jobs":1,"ready":true,
+        "workloads":[
+            {"identity":"orbit-prod/Deployment/orbit-web","kind":"Deployment","name":"orbit-web","namespace":"orbit-prod","present":true,"managed_by_deplj":true,"ready_replicas":2,"target_replicas":2},
+            {"identity":"orbit-prod/Deployment/orbit-api","kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","present":true,"managed_by_deplj":true,"ready_replicas":3,"target_replicas":3},
+            {"identity":"orbit-prod/StatefulSet/orbit-database","kind":"StatefulSet","name":"orbit-database","namespace":"orbit-prod","present":true,"managed_by_deplj":true,"ready_replicas":1,"target_replicas":1}
+        ],
+        "autoscalers":[{
+            "identity":"orbit-prod/HorizontalPodAutoscaler/orbit-web","kind":"HorizontalPodAutoscaler","name":"orbit-web","namespace":"orbit-prod","desired_hash":"0d1875b9ce5d325ec67d1fc76eacdc9235cf2424f1a7af7c8f5096983a2be6d1","present":true,"managed_by_deplj":true,"generation":2,"current_replicas":2,"desired_replicas":2
+        }]
+    });
+    let desired_state = json!({
+        "field_manager":"deplj","force_conflicts":false,"manifest_hash":"demo-orbit-7f84",
+        "resources":[
+            {"api_version":"apps/v1","kind":"Deployment","namespace":"orbit-prod","name":"orbit-web","desired_hash":"6b25b8057f8433d5c075fc7d598293f5d257fb808ef3f6045f3a7da037093269"},
+            {"api_version":"apps/v1","kind":"Deployment","namespace":"orbit-prod","name":"orbit-api","desired_hash":"8045a91985d176694e20dd35d3c8f60cd7dcb78f2e47dba385898bda4d5924f6"},
+            {"api_version":"autoscaling/v2","kind":"HorizontalPodAutoscaler","namespace":"orbit-prod","name":"orbit-web","desired_hash":"0d1875b9ce5d325ec67d1fc76eacdc9235cf2424f1a7af7c8f5096983a2be6d1"},
+            {"api_version":"apps/v1","kind":"StatefulSet","namespace":"orbit-prod","name":"orbit-database","desired_hash":"adca42f6c7553c3750cb8e7c250aa0f1d4e1dcd394b2fd2b4a42a870f99718c7"}
+        ]
+    });
+    let drift_state = json!({
+        "status":"clear","field_manager":"deplj","force_conflicts":false,
+        "missing":[],"ownership_conflicts":[]
+    });
+    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,observed_state_json,status,applied_at,created_at,updated_at,desired_state_json,drift_state_json) VALUES ('demo-k8s-orbit','demo-cluster-edge','orbit','orbit-prod','# Simulated application state. Use Plan application to inspect and apply a full manifest.','demo-orbit-7f84',?,'[\"orbit-schema-4d21ab90\"]',?,'ready',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET components_json=excluded.components_json,observed_state_json=excluded.observed_state_json,desired_state_json=excluded.desired_state_json,drift_state_json=excluded.drift_state_json,status='ready',updated_at=excluded.updated_at")
+        .bind(components.to_string())
+        .bind(observed_state.to_string())
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .bind(desired_state.to_string())
+        .bind(drift_state.to_string())
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -574,6 +633,12 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let kubernetes_application: (String, String) = sqlx::query_as(
+            "SELECT components_json,observed_state_json FROM kubernetes_applications WHERE id='demo-k8s-orbit'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!((release, runtime, route, cluster, job), (1, 1, 1, 1, 1));
         assert_eq!((failed_stage_events, failed_terminal_events), (8, 5));
         assert_eq!(failed_job.0, "release.pipeline");
@@ -582,6 +647,15 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&failed_job.2).unwrap()["release_id"],
             "demo-release-failed"
         );
+        let components =
+            serde_json::from_str::<serde_json::Value>(&kubernetes_application.0).unwrap();
+        let observed =
+            serde_json::from_str::<serde_json::Value>(&kubernetes_application.1).unwrap();
+        assert_eq!(components[0]["scaling"]["mode"], "automatic");
+        assert_eq!(components[1]["scaling"]["desired_replicas"], 3);
+        assert_eq!(components[2]["scaling"]["mode"], "single");
+        assert_eq!(observed["workloads"].as_array().map(Vec::len), Some(3));
+        assert_eq!(observed["workloads"][1]["ready_replicas"], 3);
     }
 
     #[tokio::test]

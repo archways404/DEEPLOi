@@ -898,6 +898,128 @@ spec:
     }
 
     #[test]
+    fn two_applications_keep_every_component_scaling_policy_independent() {
+        let app1 = r#"
+apiVersion: deplj.io/v1alpha1
+kind: Application
+metadata:
+  name: app1
+  namespace: shared
+spec:
+  services:
+    - name: web
+      image: example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      scaling:
+        mode: fixed
+        replicas: 2
+    - name: worker
+      image: example/worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+"#;
+        let app2 = r#"
+apiVersion: deplj.io/v1alpha1
+kind: Application
+metadata:
+  name: app2
+  namespace: shared
+spec:
+  services:
+    - name: api
+      image: example/api@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    - name: web
+      image: example/web@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+      scaling:
+        mode: fixed
+        replicas: 3
+    - name: worker
+      image: example/worker@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+      scaling:
+        mode: automatic
+        minReplicas: 3
+        maxReplicas: 9
+        cpuUtilization: 70
+      resources:
+        requests:
+          cpu: 200m
+"#;
+
+        let app1_plan = parse_and_plan(app1).unwrap();
+        let app2_plan = parse_and_plan(app2).unwrap();
+        let app1_counts = app1_plan
+            .components
+            .iter()
+            .map(|component| (component.name.as_str(), component.replicas))
+            .collect::<Vec<_>>();
+        let app2_counts = app2_plan
+            .components
+            .iter()
+            .map(|component| (component.name.as_str(), component.replicas))
+            .collect::<Vec<_>>();
+
+        assert_eq!(app1_counts, vec![("web", 2), ("worker", 1)]);
+        assert_eq!(app2_counts, vec![("api", 1), ("web", 3), ("worker", 3)]);
+        assert_eq!(app2_plan.components[2].scaling.mode, ScalingMode::Automatic);
+        assert_eq!(app2_plan.components[2].scaling.max_replicas, 9);
+        assert!(
+            !app1_plan
+                .manifest_yaml
+                .contains("kind: HorizontalPodAutoscaler")
+        );
+        assert_eq!(
+            app2_plan
+                .resources
+                .iter()
+                .filter(|resource| resource.kind == "HorizontalPodAutoscaler")
+                .map(|resource| resource.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["app2-worker"]
+        );
+        assert!(app1_plan.manifest_yaml.contains("name: app1-web"));
+        assert!(app2_plan.manifest_yaml.contains("name: app2-web"));
+    }
+
+    #[test]
+    fn automatic_scaling_rejects_each_invalid_bound_and_metric_shape() {
+        let base = EXAMPLE.replace(
+            "      replicas: 2\n      dependencies: [api]",
+            "      scaling:\n        mode: automatic\n        minReplicas: 2\n        maxReplicas: 8\n        cpuUtilization: 70\n      resources:\n        requests:\n          cpu: 200m\n      dependencies: [api]",
+        );
+        for (invalid, expected) in [
+            (
+                base.replace("minReplicas: 2", "minReplicas: 0"),
+                "1 <= minReplicas",
+            ),
+            (
+                base.replace("maxReplicas: 8", "maxReplicas: 1"),
+                "1 <= minReplicas",
+            ),
+            (
+                base.replace("maxReplicas: 8", "maxReplicas: 51"),
+                "1 <= minReplicas",
+            ),
+            (
+                base.replace("cpuUtilization: 70", "cpuUtilization: 0"),
+                "between 1 and 100",
+            ),
+            (
+                base.replace("cpuUtilization: 70", "cpuUtilization: 101"),
+                "between 1 and 100",
+            ),
+            (
+                base.replace("        cpuUtilization: 70\n", ""),
+                "requires a CPU or memory target",
+            ),
+        ] {
+            assert!(
+                parse_and_plan(&invalid)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(expected),
+                "expected invalid autoscaling manifest to report {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn stateful_services_cannot_enable_automatic_scaling() {
         let automatic = EXAMPLE.replace(
             "      replicas: 1\n      storage:",

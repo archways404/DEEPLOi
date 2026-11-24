@@ -434,20 +434,66 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
     autoscalers: [{ name: 'studio-web', namespace: 'studio-prod', target: 'studio-web', min_replicas: 2, max_replicas: 8, current_replicas: 3, desired_replicas: 4, scaling_active: true, status: 'healthy', metrics_available: true, metrics: [{ name: 'cpu', current_utilization: 82, target_utilization: 70 }] }],
     issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
   } }))
-  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'studio', namespace: 'studio-prod', manifest_hash: 'cafe1234beef5678', components: [{ name: 'web' }, { name: 'api' }, { name: 'database' }], migrations: ['studio-schema'], desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'studio-web', desired_hash: 'hash-1' }, { kind: 'HorizontalPodAutoscaler', name: 'studio-web', desired_hash: 'hash-2' }] }, observed_state: { ready: true, autoscalers: [{ identity: 'studio-prod/HorizontalPodAutoscaler/studio-web', current_replicas: 3, desired_replicas: 4 }] }, drift_state: { status: 'clear' }, status: 'ready', applied_at: new Date().toISOString() }, { id: 'app-2', application: 'payments', namespace: 'payments-prod', manifest_hash: 'deadbeef12345678', components: [{ name: 'api' }], migrations: [], desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'payments-api', desired_hash: 'hash-3' }] }, observed_state: {}, drift_state: { status: 'blocked', code: 'ownership_conflict' }, status: 'failed', last_error: 'Kubernetes field ownership conflict during server-side apply; DEPLj did not force takeover', applied_at: null }] } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [
+    {
+      id: 'app-1', application: 'app1', namespace: 'shared', manifest_hash: 'cafe1234beef5678',
+      components: [
+        { name: 'web', replicas: 2, scaling: { mode: 'fixed', desired_replicas: 2, min_replicas: 2, max_replicas: 2 } },
+        { name: 'worker', replicas: 1, scaling: { mode: 'single', desired_replicas: 1, min_replicas: 1, max_replicas: 1 } },
+      ],
+      migrations: [],
+      desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'app1-web', desired_hash: 'hash-1' }, { kind: 'Deployment', name: 'app1-worker', desired_hash: 'hash-2' }] },
+      observed_state: { ready: true, workloads: [{ name: 'app1-web', ready_replicas: 2, target_replicas: 2 }, { name: 'app1-worker', ready_replicas: 1, target_replicas: 1 }], autoscalers: [] },
+      drift_state: { status: 'clear' }, status: 'ready', applied_at: new Date().toISOString(),
+    },
+    {
+      id: 'app-2', application: 'app2', namespace: 'shared', manifest_hash: 'feed1234beef5678',
+      components: [
+        { name: 'api', replicas: 1, scaling: { mode: 'single', desired_replicas: 1, min_replicas: 1, max_replicas: 1 } },
+        { name: 'web', replicas: 3, scaling: { mode: 'fixed', desired_replicas: 3, min_replicas: 3, max_replicas: 3 } },
+        { name: 'worker', replicas: 3, scaling: { mode: 'automatic', desired_replicas: 3, min_replicas: 3, max_replicas: 9, cpu_utilization: 70 } },
+      ],
+      migrations: [],
+      desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'app2-api', desired_hash: 'hash-3' }, { kind: 'Deployment', name: 'app2-web', desired_hash: 'hash-4' }, { kind: 'Deployment', name: 'app2-worker', desired_hash: 'hash-5' }, { kind: 'HorizontalPodAutoscaler', name: 'app2-worker', desired_hash: 'hash-6' }] },
+      observed_state: { ready: true, workloads: [{ name: 'app2-api', ready_replicas: 1, target_replicas: 1 }, { name: 'app2-web', ready_replicas: 3, target_replicas: 3 }, { name: 'app2-worker', ready_replicas: 3, target_replicas: 3 }], autoscalers: [{ identity: 'shared/HorizontalPodAutoscaler/app2-worker', name: 'app2-worker', current_replicas: 3, desired_replicas: 5 }] },
+      drift_state: { status: 'clear' }, status: 'ready', applied_at: new Date().toISOString(),
+    },
+    {
+      id: 'app-3', application: 'payments', namespace: 'payments-prod', manifest_hash: 'deadbeef12345678',
+      components: [{ name: 'api', replicas: 1, scaling: { mode: 'single', desired_replicas: 1, min_replicas: 1, max_replicas: 1 } }], migrations: [],
+      desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'payments-api', desired_hash: 'hash-7' }] },
+      observed_state: {}, drift_state: { status: 'blocked', code: 'ownership_conflict' }, status: 'failed', last_error: 'Kubernetes field ownership conflict during server-side apply; DEPLj did not force takeover', applied_at: null,
+    },
+  ] } }))
 
   await page.goto('/clusters')
   await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
   await expect(page.getByText('19 of 20 pods are ready')).toBeVisible()
   await expect(page.getByText('Worker is below target')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Automatic scaling' })).toBeVisible()
-  await expect(page.getByText('3 current · 4 desired · range 2–8')).toBeVisible()
+  await expect(page.getByText('3 current · 4 desired · range 2 to 8')).toBeVisible()
   await expect(page.getByText('CPU 82% / 70%')).toBeVisible()
   await expect(page.getByText('What these words mean')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
-  await expect(page.getByText('studio', { exact: true })).toBeVisible()
-  await expect(page.getByText('2 desired resources')).toBeVisible()
-  await expect(page.getByText('HPA 3 → 4')).toBeVisible()
+  const app1Scaling = page.getByRole('list', { name: 'app1 component scaling' })
+  const app1Web = app1Scaling.getByRole('listitem').filter({ hasText: 'web' })
+  await expect(app1Web).toContainText('Fixed · 2')
+  await expect(app1Web).toContainText('2/2 ready')
+  const app1Worker = app1Scaling.getByRole('listitem').filter({ hasText: 'worker' })
+  await expect(app1Worker).toContainText('Single instance')
+  await expect(app1Worker).toContainText('1/1 ready')
+  const app2Scaling = page.getByRole('list', { name: 'app2 component scaling' })
+  const app2Api = app2Scaling.getByRole('listitem').filter({ hasText: 'api' })
+  await expect(app2Api).toContainText('Single instance')
+  await expect(app2Api).toContainText('1/1 ready')
+  const app2Web = app2Scaling.getByRole('listitem').filter({ hasText: 'web' })
+  await expect(app2Web).toContainText('Fixed · 3')
+  await expect(app2Web).toContainText('3/3 ready')
+  const app2Worker = app2Scaling.getByRole('listitem').filter({ hasText: 'worker' })
+  await expect(app2Worker).toContainText('Automatic · 3 to 9')
+  await expect(app2Worker).toContainText('3/3 ready')
+  await expect(app2Worker).toContainText('HPA 3 → 5')
+  await expect(page.getByText('4 desired resources')).toBeVisible()
   await expect(page.getByText('Ownership conflict', { exact: true })).toBeVisible()
   await expect(page.getByText('Apply blocked without force takeover')).toBeVisible()
 })
@@ -514,7 +560,7 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await page.getByRole('button', { name: 'Plan application' }).first().click()
   await page.getByRole('button', { name: 'Validate and render' }).click()
   await expect(page.getByText('Valid application plan')).toBeVisible()
-  await expect(page.getByText('Automatic · 2–8')).toBeVisible()
+  await expect(page.getByText('Automatic · 2 to 8')).toBeVisible()
   await expect(page.getByText('CPU 70% · Memory 75%')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Component scaling' })).toBeVisible()
   await page.getByText('Generated Kubernetes YAML').click()

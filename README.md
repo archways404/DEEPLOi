@@ -136,6 +136,8 @@ services:
 
 Automatic scaling requires at least one CPU or memory utilization target and a matching resource request. Targets are limited to 1–100%, replica bounds remain 1–50, and `minReplicas` cannot exceed `maxReplicas`. Stateful and database roles remain **Single instance**; a StatefulSet replica count alone does not configure safe database or queue replication. A cluster may accept the HPA resource while still reporting metrics as unavailable, so production acceptance must verify Metrics Server separately before relying on automatic scaling.
 
+The exact isolation, validation, rollout-observation, drift, UI, and browser evidence for component scaling is recorded in [`docs/kubernetes-scaling.md`](docs/kubernetes-scaling.md). Real sustained-load HPA behavior and managed Metrics Server lifecycle remain separate release gates.
+
 When an external cluster has no resource metrics API, **Review Metrics Server plan** selects a release from the upstream compatibility matrix rather than using a moving `latest` URL. Kubernetes 1.31–1.33 receives the pinned v0.8.1 manifest; Kubernetes 1.34+ receives v0.9.1. The dialog exposes the release URL, official SHA-256, verification, `kubectl diff`, non-forcing server-side apply, rollout wait, and `kubectl top` checks. DEPLj only copies this reviewed command sequence—the operator must run it explicitly, and unknown or unsupported Kubernetes versions are blocked.
 
 ## Standalone Docker servers

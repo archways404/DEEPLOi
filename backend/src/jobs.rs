@@ -497,9 +497,23 @@ async fn apply_cluster_application(
         })
         .cloned()
         .collect::<Vec<_>>();
+    let workloads = drift_state
+        .get("resources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|resource| {
+            matches!(
+                resource.get("kind").and_then(Value::as_str),
+                Some("Deployment" | "StatefulSet")
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     let observed_state = json!({
         "ready":true,
         "resource_count":document.get("items").and_then(Value::as_array).map_or(0, Vec::len),
+        "workloads":workloads,
         "autoscalers":autoscalers,
         "manifest_hash":manifest_hash
     });
@@ -612,6 +626,8 @@ fn build_application_drift_state(desired_state: &Value, observed_document: &Valu
             "desired_hash":desired.get("desired_hash"),"present":true,
             "managed_by_deplj":managed_by_deplj,
             "generation":observed.pointer("/metadata/generation").and_then(Value::as_u64),
+            "ready_replicas":observed.pointer("/status/readyReplicas").and_then(Value::as_u64),
+            "target_replicas":observed.pointer("/spec/replicas").and_then(Value::as_u64),
             "current_replicas":observed.pointer("/status/currentReplicas").and_then(Value::as_u64),
             "desired_replicas":observed.pointer("/status/desiredReplicas").and_then(Value::as_u64)
         }));
@@ -1092,6 +1108,41 @@ mod tests {
         assert_eq!(state["resources"][1]["desired_hash"], json!("hpa-hash"));
         assert_eq!(state["resources"][1]["current_replicas"], json!(3));
         assert_eq!(state["resources"][1]["desired_replicas"], json!(5));
+    }
+
+    #[test]
+    fn application_drift_preserves_independent_workload_rollout_counts() {
+        let desired = json!({"resources":[
+            {"kind":"Deployment","name":"app1-web","namespace":"shared","desired_hash":"app1-web-hash"},
+            {"kind":"Deployment","name":"app1-worker","namespace":"shared","desired_hash":"app1-worker-hash"},
+            {"kind":"Deployment","name":"app2-web","namespace":"shared","desired_hash":"app2-web-hash"}
+        ]});
+        let observed = json!({"items":[
+            {"kind":"Deployment","metadata":{"name":"app1-web","namespace":"shared","managedFields":[{"manager":"deplj"}]},"spec":{"replicas":2},"status":{"readyReplicas":2}},
+            {"kind":"Deployment","metadata":{"name":"app1-worker","namespace":"shared","managedFields":[{"manager":"deplj"}]},"spec":{"replicas":1},"status":{"readyReplicas":1}},
+            {"kind":"Deployment","metadata":{"name":"app2-web","namespace":"shared","managedFields":[{"manager":"deplj"}]},"spec":{"replicas":3},"status":{"readyReplicas":2}}
+        ]});
+        let state = build_application_drift_state(&desired, &observed);
+        assert_eq!(state["status"], json!("clear"));
+        let resources = state["resources"].as_array().unwrap();
+        let counts = resources
+            .iter()
+            .map(|resource| {
+                (
+                    resource["name"].as_str().unwrap(),
+                    resource["ready_replicas"].as_u64().unwrap(),
+                    resource["target_replicas"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            counts,
+            vec![
+                ("app1-web", 2, 2),
+                ("app1-worker", 1, 1),
+                ("app2-web", 2, 3)
+            ]
+        );
     }
 
     #[test]
