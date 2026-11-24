@@ -97,7 +97,7 @@ function IssueCard({ issue, index }) {
       <div className="flex flex-wrap items-center gap-2"><span className={cn('rounded-full px-2 py-1 font-mono text-[0.625rem] font-semibold uppercase tracking-[0.08em]', critical ? 'bg-danger-soft text-danger' : 'bg-warning-soft text-warning')}>{issue.severity}</span><span className="font-mono text-[0.6875rem] uppercase tracking-[0.08em] text-muted">{issue.kind}</span><span className="text-xs text-muted">{issue.context}</span></div>
       <h3 className="mt-3 text-lg font-semibold tracking-tight group-hover:text-accent-strong">{issue.title}</h3>
       <p className="mt-2 text-sm leading-6 text-muted">{issue.summary}</p>
-      <div className="mt-4 rounded-[var(--radius-sm)] border-l-2 border-accent bg-surface-inset px-3 py-2"><p className="text-xs font-semibold">Recommended next step</p><p className="mt-1 text-xs leading-5 text-muted">{issue.suggestion}</p></div>
+      <div className="mt-4 flex items-start gap-3 rounded-[var(--radius-sm)] border bg-surface-inset px-3 py-3"><Wrench className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /><div><p className="text-xs font-semibold">Recommended next step</p><p className="mt-1 text-xs leading-5 text-muted">{issue.suggestion}</p></div></div>
     </div>
     <div className="flex items-center justify-between gap-3 sm:block sm:text-right"><p className="font-mono text-[0.6875rem] text-muted">{formatTime(issue.occurred_at)}</p><span className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-accent">Open <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden="true" /></span></div>
   </Link>

@@ -90,6 +90,8 @@ Open **Kubernetes** in the console to connect an existing cluster or follow the 
 
 Connected clusters have a guided operations overview for nodes, pods, Deployments, StatefulSets, DaemonSets, Services, Jobs, namespaces, capacity and actionable health issues. DEPLj reads resource state through the encrypted kubeconfig. Metrics Server is optional; health remains available when live CPU and memory usage are not.
 
+Existing cluster workloads are discovered automatically and appear alongside Docker and Compose projects in Applications. System namespaces stay out of the default portfolio, unhealthy owning workloads are prioritized without duplicating every child-pod symptom, and recovery links open the exact resource in Topology. The disposable lab includes a live browser gate for the seeded application graph and 320 px through desktop layouts.
+
 ### Multi-component application plans
 
 Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:

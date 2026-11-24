@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     convert::Infallible,
     fs,
     time::Duration,
@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use tokio::sync::Semaphore;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use uuid::Uuid;
 
@@ -203,6 +204,8 @@ impl IntoResponse for ApiError {
 }
 
 type ApiResult<T> = Result<T, ApiError>;
+
+static KUBERNETES_OBSERVATION_LIMIT: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone)]
 struct UserSession {
@@ -780,6 +783,41 @@ async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<
             "occurred_at":row.get::<String,_>("updated_at"),
             "href":format!("/clusters?focus={}", row.get::<String,_>("id")),
         }));
+    }
+
+    let connected_clusters = sqlx::query(
+        "SELECT id,name,provider,updated_at FROM clusters WHERE status='connected' ORDER BY name LIMIT 25",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let observations = join_all(connected_clusters.into_iter().map(|row| {
+        let state = state.clone();
+        async move {
+            let id: String = row.get("id");
+            let name: String = row.get("name");
+            let provider: String = row.get("provider");
+            let updated_at: String = row.get("updated_at");
+            let overview = load_cluster_overview(&state, &id, "all").await;
+            (id, name, provider, updated_at, overview)
+        }
+    }))
+    .await;
+    for (id, name, provider, updated_at, observation) in observations {
+        match observation {
+            Ok(overview) => items.extend(cluster_observation_issues(&id, &name, &overview)),
+            Err(error) => items.push(json!({
+                "id":format!("cluster-observation:{id}"),
+                "severity":"warning",
+                "kind":"cluster",
+                "title":format!("{name} live state is unavailable"),
+                "summary":error.message,
+                "context":provider,
+                "suggestion":"Open Kubernetes, test the connection, and verify that the stored credentials can list cluster resources.",
+                "status":error.code,
+                "occurred_at":updated_at,
+                "href":format!("/clusters?focus={id}"),
+            })),
+        }
     }
 
     for row in sqlx::query("SELECT id,job_type,status,error_category,error_message,attempts,max_attempts,updated_at FROM jobs WHERE status='failed' AND job_type NOT LIKE 'release.%' AND job_type NOT LIKE 'route.%' ORDER BY updated_at DESC LIMIT 25")
@@ -1536,10 +1574,19 @@ async fn cluster_overview(
     if exists.is_none() {
         return Err(ApiError::not_found("Cluster not found"));
     }
-    if state.config.demo_mode && id == "demo-cluster-edge" {
-        return Ok(axum::Json(demo_cluster_overview(namespace)));
-    }
+    Ok(axum::Json(
+        load_cluster_overview(&state, &id, namespace).await?,
+    ))
+}
 
+async fn load_cluster_overview(state: &AppState, id: &str, namespace: &str) -> ApiResult<Value> {
+    if state.config.demo_mode && id == "demo-cluster-edge" {
+        return Ok(demo_cluster_overview(namespace));
+    }
+    let _observation_permit = KUBERNETES_OBSERVATION_LIMIT
+        .acquire()
+        .await
+        .expect("the Kubernetes observation semaphore is never closed");
     let mut args = vec![
         "get".to_owned(),
         "nodes,pods,deployments,statefulsets,daemonsets,replicasets,services,ingresses,jobs,configmaps,persistentvolumeclaims".to_owned(),
@@ -1553,7 +1600,7 @@ async fn cluster_overview(
         "--output=json".to_owned(),
         "--request-timeout=10s".to_owned(),
     ]);
-    let resources = run_cluster_kubectl(&state, &id, &args).await?;
+    let resources = run_cluster_kubectl(state, id, &args).await?;
     if !resources.success {
         return Err(ApiError {
             status: StatusCode::BAD_GATEWAY,
@@ -1565,8 +1612,8 @@ async fn cluster_overview(
         ApiError::bad_request(format!("kubectl returned invalid JSON: {error}"))
     })?;
     let metrics = run_cluster_kubectl(
-        &state,
-        &id,
+        state,
+        id,
         &[
             "top".to_owned(),
             "nodes".to_owned(),
@@ -1577,11 +1624,11 @@ async fn cluster_overview(
     .await
     .ok()
     .filter(|output| output.success);
-    Ok(axum::Json(build_cluster_overview(
+    Ok(build_cluster_overview(
         &document,
         metrics.as_ref().map(|output| output.stdout.as_str()),
         namespace,
-    )))
+    ))
 }
 
 async fn run_cluster_kubectl(
@@ -2152,6 +2199,111 @@ fn ready_replicas(item: &Value, kind: &str) -> u64 {
 
 fn cluster_issue(severity: &str, title: &str, resource: &str, detail: &str, action: &str) -> Value {
     json!({"severity":severity,"title":title,"resource":resource,"detail":detail,"action":action})
+}
+
+fn cluster_observation_issues(
+    cluster_id: &str,
+    cluster_name: &str,
+    overview: &Value,
+) -> Vec<Value> {
+    let observed_at = overview
+        .get("observed_at")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let nodes = overview
+        .pointer("/topology/nodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let unhealthy_workloads = nodes
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.get("kind").and_then(Value::as_str),
+                Some("Deployment" | "StatefulSet" | "DaemonSet" | "Job")
+            ) && node.get("status").and_then(Value::as_str) != Some("healthy")
+        })
+        .filter_map(|node| node.get("id").and_then(Value::as_str))
+        .collect::<HashSet<_>>();
+    let covered_pods = overview
+        .pointer("/topology/edges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|edge| {
+            let source = edge.get("source").and_then(Value::as_str)?;
+            let target = edge.get("target").and_then(Value::as_str)?;
+            unhealthy_workloads.contains(source).then_some(target)
+        })
+        .collect::<HashSet<_>>();
+    nodes
+        .iter()
+        .filter(|node| node.get("status").and_then(Value::as_str) != Some("healthy"))
+        .filter(|node| {
+            node.get("kind").and_then(Value::as_str) != Some("Pod")
+                || !node
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| covered_pods.contains(id))
+        })
+        .take(25)
+        .map(|node| {
+            let id = node.get("id").and_then(Value::as_str).unwrap_or("resource");
+            let kind = node
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("Resource");
+            let name = node
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let namespace = node
+                .get("namespace")
+                .and_then(Value::as_str)
+                .unwrap_or("cluster");
+            let status = node
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("warning");
+            let detail = node
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("Kubernetes reported a resource that needs attention.");
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("cluster", cluster_id)
+                .append_pair("namespace", namespace)
+                .append_pair("focus", id)
+                .finish();
+            json!({
+                "id":format!("cluster-resource:{cluster_id}:{id}"),
+                "severity":if status == "critical" {"critical"} else {"warning"},
+                "kind":"cluster",
+                "title":format!("{kind} {name} needs attention"),
+                "summary":detail,
+                "context":format!("{cluster_name} · {namespace}"),
+                "suggestion":cluster_resource_suggestion(kind),
+                "status":status,
+                "occurred_at":observed_at,
+                "href":format!("/topology?{query}"),
+            })
+        })
+        .collect()
+}
+
+fn cluster_resource_suggestion(kind: &str) -> &'static str {
+    match kind {
+        "Node" => "Inspect node conditions and capacity before scheduling another workload.",
+        "Pod" => {
+            "Open the owning workload, inspect its container output and events, then verify its readiness signal."
+        }
+        "Deployment" | "StatefulSet" | "DaemonSet" => {
+            "Inspect the workload's unavailable pods, rollout state, events, and recent container output."
+        }
+        "Job" => "Inspect the job's pod output and events before retrying it.",
+        _ => {
+            "Open the resource path in Topology and inspect its observed state and direct relationships."
+        }
+    }
 }
 
 fn parse_node_metrics(metrics: Option<&str>) -> (Option<f64>, Option<f64>, bool) {
@@ -4333,6 +4485,29 @@ mod tests {
                 .iter()
                 .any(|edge| edge["source"] == "prod/Deployment/web"
                     && edge["target"] == "prod/Pod/web-abc-1")
+        );
+    }
+
+    #[test]
+    fn live_cluster_warnings_become_actionable_central_issues() {
+        let resources = json!({"items":[
+            {"kind":"Deployment","metadata":{"name":"worker","namespace":"studio"},"spec":{"replicas":1},"status":{"readyReplicas":0}},
+            {"kind":"ReplicaSet","metadata":{"name":"worker-abc","namespace":"studio","ownerReferences":[{"kind":"Deployment","name":"worker"}]}},
+            {"kind":"Pod","metadata":{"name":"worker-1","namespace":"studio","ownerReferences":[{"kind":"ReplicaSet","name":"worker-abc"}]},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[{"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}
+        ]});
+        let overview = build_cluster_overview(&resources, None, "all");
+        let issues = cluster_observation_issues("edge/one", "Edge one", &overview);
+        assert_eq!(issues.len(), 1);
+        assert!(issues.iter().all(|issue| issue["kind"] == "cluster"));
+        assert!(issues.iter().all(|issue| {
+            issue["href"]
+                .as_str()
+                .is_some_and(|href| href.starts_with("/topology?cluster=edge%2Fone"))
+        }));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue["title"] == "Deployment worker needs attention")
         );
     }
 

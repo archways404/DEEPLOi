@@ -5,6 +5,7 @@ import { queries } from '../lib/api'
 import { Button, Card, EmptyState, ErrorState, Input, LoadingState, SelectField, Status } from '../components/ui'
 import { cn, formatTime } from '../lib/utils'
 import { buildTopologyLayout } from '../lib/topology-layout'
+import { useSearchParams } from 'react-router'
 
 const KIND_ICONS = {
   Ingress: Cable,
@@ -20,12 +21,14 @@ const KIND_ICONS = {
 }
 
 export function TopologyPage() {
+  const [searchParams] = useSearchParams()
   const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
-  const [selectedClusterId, setSelectedClusterId] = useState(null)
-  const [namespace, setNamespace] = useState('all')
+  const [selectedClusterId, setSelectedClusterId] = useState(() => searchParams.get('cluster'))
+  const [namespace, setNamespace] = useState(() => searchParams.get('namespace') || 'all')
   const clusters = clustersQuery.data?.items || []
-  const selectedId = selectedClusterId || clusters[0]?.id
+  const selectedId = clusters.some((cluster) => cluster.id === selectedClusterId) ? selectedClusterId : clusters[0]?.id
   const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
+  const focusedResourceId = searchParams.get('focus')
   const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
 
   if (clustersQuery.isLoading) return <LoadingState label="Loading topology" />
@@ -50,17 +53,17 @@ export function TopologyPage() {
       <Button variant="secondary" size="sm" loading={overview.isFetching} onClick={() => overview.refetch()}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button>
     </Card>
 
-    {overview.isLoading ? <LoadingState label="Reading cluster relationships" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <TopologyExplorer topology={overview.data.topology} cluster={selectedCluster} namespace={namespace} />}
+    {overview.isLoading ? <LoadingState label="Reading cluster relationships" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <TopologyExplorer key={`${selectedId}:${namespace}`} topology={overview.data.topology} cluster={selectedCluster} namespace={namespace} focusedResourceId={focusedResourceId} />}
   </div>
 }
 
-function TopologyExplorer({ topology, cluster, namespace }) {
+function TopologyExplorer({ topology, cluster, namespace, focusedResourceId }) {
   const [search, setSearch] = useState('')
   const [kind, setKind] = useState('all')
   const [grouping, setGrouping] = useState('flow')
   const [view, setView] = useState('graph')
   const [zoom, setZoom] = useState(1)
-  const [selectedId, setSelectedId] = useState(null)
+  const [selectedId, setSelectedId] = useState(focusedResourceId)
   const kinds = useMemo(() => Object.entries(topology?.counts || {}).sort(([left], [right]) => left.localeCompare(right)), [topology])
   const filteredNodes = useMemo(() => {
     const needle = search.trim().toLowerCase()
@@ -76,7 +79,6 @@ function TopologyExplorer({ topology, cluster, namespace }) {
   const layout = useMemo(() => buildTopologyLayout(filteredNodes, grouping), [filteredNodes, grouping])
   const connectedEdges = selected ? filteredEdges.filter((edge) => edge.source === selected.id || edge.target === selected.id) : []
   const warningCount = filteredNodes.filter((node) => node.status !== 'healthy').length
-
   return <Card className="overflow-hidden p-0">
     <div className="grid border-b xl:grid-cols-[15rem_minmax(0,1fr)_auto]">
       <div className="border-b p-4 xl:border-b-0 xl:border-r"><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted">{cluster?.name}</p><p className="mt-1 text-sm font-semibold">{namespace === 'all' ? 'Entire cluster' : namespace}</p></div>
@@ -98,7 +100,7 @@ function TopologyExplorer({ topology, cluster, namespace }) {
         <div className="mt-5 border-t pt-4"><p className="px-2 font-mono text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted">Snapshot health</p><div className="mt-3 grid gap-2 px-2 text-xs"><span className="flex items-center justify-between"><span className="flex items-center gap-2"><CheckCircle2 className="size-3.5 text-success" aria-hidden="true" />Healthy</span><strong className="font-mono">{filteredNodes.length - warningCount}</strong></span><span className="flex items-center justify-between"><span className="flex items-center gap-2"><AlertTriangle className="size-3.5 text-warning" aria-hidden="true" />Attention</span><strong className="font-mono">{warningCount}</strong></span></div></div>
       </aside>
 
-      <section className="min-w-0" aria-label="Cluster topology">
+      <section className="min-w-0 overflow-hidden" aria-label="Cluster topology">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-surface px-3 py-2">
           <div className="flex items-center gap-1" role="group" aria-label="Group resources">
             <span className="mr-2 text-xs text-muted">Group</span>
@@ -137,7 +139,7 @@ function TopologyNode({ node, selected, dimmed, onClick }) {
 }
 
 function TopologyList({ nodes, onSelect }) {
-  return <div className="scroll-cue overflow-x-auto"><table className="w-full min-w-[44rem] text-left"><thead className="bg-surface-inset font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted"><tr><th className="px-4 py-3">Resource</th><th className="px-4 py-3">Namespace</th><th className="px-4 py-3">Health</th><th className="px-4 py-3">Observed state</th><th className="px-4 py-3"><span className="sr-only">Inspect</span></th></tr></thead><tbody className="divide-y">{nodes.map((node) => <tr key={node.id} className="text-xs hover:bg-surface-muted/60"><td className="px-4 py-3"><p className="font-mono font-semibold">{node.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{displayKind(node.kind)}</p></td><td className="px-4 py-3 font-mono text-muted">{node.namespace}</td><td className="px-4 py-3"><Status value={node.status === 'healthy' ? 'healthy' : 'manual_action_required'} /></td><td className="px-4 py-3 text-muted">{node.detail}</td><td className="px-4 py-3 text-right"><Button variant="ghost" size="sm" onClick={() => onSelect(node)}>Inspect</Button></td></tr>)}</tbody></table></div>
+  return <div className="scroll-cue min-w-0 max-w-full overflow-x-auto"><table className="w-full min-w-[44rem] text-left"><thead className="bg-surface-inset font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted"><tr><th className="px-4 py-3">Resource</th><th className="px-4 py-3">Namespace</th><th className="px-4 py-3">Health</th><th className="px-4 py-3">Observed state</th><th className="px-4 py-3"><span className="sr-only">Inspect</span></th></tr></thead><tbody className="divide-y">{nodes.map((node) => <tr key={node.id} className="text-xs hover:bg-surface-muted/60"><td className="px-4 py-3"><p className="font-mono font-semibold">{node.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{displayKind(node.kind)}</p></td><td className="px-4 py-3 font-mono text-muted">{node.namespace}</td><td className="px-4 py-3"><Status value={node.status === 'healthy' ? 'healthy' : 'manual_action_required'} /></td><td className="px-4 py-3 text-muted">{node.detail}</td><td className="px-4 py-3 text-right"><Button variant="ghost" size="sm" onClick={() => onSelect(node)}>Inspect</Button></td></tr>)}</tbody></table></div>
 }
 
 function ResourceInspector({ node, edges, nodes, onClose }) {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { Activity, ArrowRight, Box, Boxes, CloudCog, Container, FileCode2, GitBranch, Layers3, Network, Package, Plus, Radio, Route, Search, Server, Workflow } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowRight, Box, Boxes, CloudCog, Container, FileCode2, GitBranch, Layers3, Network, Package, Plus, Radio, Route, Search, Server, Workflow } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
 import { queries } from '../lib/api'
 import { buildApplicationInventory, filterApplications, summarizeApplications } from '../lib/applications-model'
@@ -44,13 +44,27 @@ export function ApplicationsPage() {
   const clusterApplications = clusterApplicationQueries.flatMap((query, index) =>
     (query.data?.items || []).map((application) => ({ application, cluster: clusterItems[index] })),
   )
+  const observableClusters = clusterItems.filter((cluster) => cluster.status === 'connected')
+  const clusterOverviewQueries = useQueries({
+    queries: observableClusters.map((cluster) => ({
+      queryKey: ['cluster-overview', cluster.id, 'all'],
+      queryFn: () => queries.clusterOverview(cluster.id, 'all'),
+      refetchInterval: 10_000,
+      retry: false,
+    })),
+  })
+  const discoveredWorkloads = clusterOverviewQueries.flatMap((query, index) =>
+    (query.data?.workloads || []).map((workload) => ({ workload, cluster: observableClusters[index], observedAt: query.data.observed_at })),
+  )
+  const unavailableInventories = clusterOverviewQueries.filter((query) => query.error).length
   const inventory = useMemo(() => buildApplicationInventory({
     projects: projects.data?.items,
     deployments: deployments.data?.items,
     routes: routes.data?.items,
     clusters: clusterItems,
     clusterApplications,
-  }), [projects.data, deployments.data, routes.data, clusterItems, clusterApplications])
+    discoveredWorkloads,
+  }), [projects.data, deployments.data, routes.data, clusterItems, clusterApplications, discoveredWorkloads])
   const filtered = useMemo(() => filterApplications(inventory, search, runtime), [inventory, search, runtime])
   const summary = useMemo(() => summarizeApplications(inventory), [inventory])
   const selected = filtered.find((item) => item.id === selectedId) || filtered[0]
@@ -70,12 +84,14 @@ export function ApplicationsPage() {
       <div className="flex flex-wrap gap-2"><Link to="/projects" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><GitBranch className="size-4" aria-hidden="true" />Source catalog</Link><Button onClick={() => setDeployRequested(true)}><Plus className="size-4" aria-hidden="true" />Deploy application</Button></div>
     </header>
 
+    {unavailableInventories > 0 && <div className="flex items-start gap-3 rounded-[var(--radius-md)] border border-warning/40 bg-warning-soft p-4 text-warning" role="status"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><div><p className="text-sm font-semibold">Some Kubernetes inventory is temporarily unavailable</p><p className="mt-1 text-xs leading-5">{unavailableInventories} connected cluster{unavailableInventories === 1 ? '' : 's'} could not be observed. Docker applications and available clusters remain usable.</p></div><Link to="/clusters" className="ml-auto shrink-0 text-xs font-semibold underline-offset-4 hover:underline">Review clusters</Link></div>}
+
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(18rem,0.45fr)]">
       <Card tone="raised" className="overflow-hidden p-0">
         <div className="grid gap-0 lg:grid-cols-[minmax(18rem,0.78fr)_minmax(0,1.22fr)]">
           <div className="border-b p-5 lg:border-b-0 lg:border-r sm:p-6">
             <div className="flex items-start justify-between gap-4"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Runtime portfolio</p><p className="mt-2 text-3xl font-semibold tracking-[-0.04em]">{summary.healthy}/{summary.total}</p><p className="mt-1 text-xs text-muted">applications reporting healthy state</p></div><RuntimeRing docker={summary.docker} kubernetes={summary.kubernetes} total={summary.total} /></div>
-            <div className="mt-6 grid grid-cols-2 gap-3"><RuntimeStat icon={Container} value={summary.docker} label="Docker" /><RuntimeStat icon={CloudCog} value={summary.kubernetes} label="Kubernetes" /><RuntimeStat icon={Route} value={summary.routes} label="Routes" /><RuntimeStat icon={Layers3} value={summary.services} label="Services" /></div>
+            <div className="mt-6 grid grid-cols-2 gap-3"><RuntimeStat icon={Container} value={summary.docker} label="Docker" /><RuntimeStat icon={CloudCog} value={summary.kubernetes} label="Kubernetes" /><RuntimeStat icon={Route} value={summary.routes} label="Routes" /><RuntimeStat icon={Layers3} value={summary.services} label="Components" /></div>
             {summary.attention > 0 && <div className="mt-4 flex items-center gap-2 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning"><Activity className="size-4 shrink-0" aria-hidden="true" /><span>{summary.attention} application{summary.attention === 1 ? '' : 's'} need operator attention.</span></div>}
           </div>
           <div className="p-5 sm:p-6">
@@ -91,18 +107,18 @@ export function ApplicationsPage() {
       </Card>
     </section>
 
-    <section className="grid gap-4 xl:grid-cols-[minmax(18rem,0.62fr)_minmax(0,1.38fr)]">
+    <section className="grid items-start gap-4 xl:grid-cols-[minmax(18rem,0.62fr)_minmax(0,1.38fr)]">
       <Card className="p-4">
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_13rem] xl:grid-cols-1"><Input label="Search applications" hideLabel value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, source, namespace" /><SelectField label="Runtime" value={runtime} onChange={setRuntime} options={runtimeOptions} /></div>
         <div className="scroll-cue mt-4 max-h-[34rem] space-y-2 overflow-y-auto pr-1" aria-label="Applications">
-          {filtered.map((application) => <button key={application.id} type="button" aria-pressed={application.id === selected?.id} onClick={() => setSelectedId(application.id)} className={cn('group w-full rounded-[var(--radius-md)] border p-4 text-left transition-[background-color,border-color,transform] duration-[var(--duration-fast)] hover:-translate-y-px hover:border-border-strong hover:bg-surface-raised motion-reduce:transform-none', application.id === selected?.id && 'border-accent/60 bg-accent-soft')}><div className="flex items-start gap-3"><span className={cn('mt-0.5 grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)]', application.runtime === 'kubernetes' ? 'bg-info-soft text-info' : 'bg-surface-muted text-muted')}>{application.runtime === 'kubernetes' ? <CloudCog className="size-4" aria-hidden="true" /> : <Container className="size-4" aria-hidden="true" />}</span><span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-3"><span className="truncate text-sm font-semibold">{application.name}</span><Status value={application.status} className="scale-90" /></span><span className="mt-1 block truncate font-mono text-[0.6875rem] text-muted">{application.source}</span><span className="mt-3 flex items-center justify-between gap-3 text-[0.6875rem] text-muted"><span>{titleCase(application.runtime)} · {application.environment}</span><span>{application.serviceCount} services</span></span></span></div></button>)}
+          {filtered.map((application) => <button key={application.id} type="button" aria-pressed={application.id === selected?.id} onClick={() => setSelectedId(application.id)} className={cn('group w-full rounded-[var(--radius-md)] border p-4 text-left transition-[background-color,border-color,transform] duration-[var(--duration-fast)] hover:-translate-y-px hover:border-border-strong hover:bg-surface-raised motion-reduce:transform-none', application.id === selected?.id && 'border-accent/60 bg-accent-soft')}><div className="flex items-start gap-3"><span className={cn('mt-0.5 grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)]', application.runtime === 'kubernetes' ? 'bg-info-soft text-info' : 'bg-surface-muted text-muted')}>{application.runtime === 'kubernetes' ? <CloudCog className="size-4" aria-hidden="true" /> : <Container className="size-4" aria-hidden="true" />}</span><span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-3"><span className="truncate text-sm font-semibold">{application.name}</span><Status value={application.status} className="scale-90" /></span><span className="mt-1 block truncate font-mono text-[0.6875rem] text-muted">{application.source}</span><span className="mt-3 flex items-center justify-between gap-3 text-[0.6875rem] text-muted"><span>{titleCase(application.runtime)} · {application.environment}</span><span>{application.serviceCount} component{application.serviceCount === 1 ? '' : 's'}</span></span></span></div></button>)}
           {!filtered.length && <div className="p-2"><EmptyState icon={Search} title="No matching applications" description="Try a shorter search or include both runtimes." /></div>}
         </div>
       </Card>
 
       <Card className="overflow-hidden p-0">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b px-5 py-4"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Operating view</p><h2 className="mt-1 text-xl font-semibold tracking-tight">Runtime detail without the context switch</h2></div><Link to="/observability" className="inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted">Open live operations <ArrowRight className="size-3.5" aria-hidden="true" /></Link></div>
-        {selected ? <div className="grid gap-0 lg:grid-cols-[minmax(0,1.2fr)_minmax(16rem,0.8fr)]"><div className="p-5"><h3 className="text-sm font-semibold">Traffic destinations</h3><p className="mt-1 text-xs text-muted">Public routes remain attached to the application when the runtime changes.</p><div className="mt-4 grid gap-2">{selected.routes.length ? selected.routes.map((route) => <div key={route.id} className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm)] border bg-surface-raised px-3 py-3"><div className="flex min-w-0 items-center gap-3"><Network className="size-4 shrink-0 text-accent" aria-hidden="true" /><div className="min-w-0"><p className="truncate font-mono text-xs font-semibold">{route.domain}{route.path}</p><p className="mt-1 text-[0.6875rem] text-muted">{route.protection_mode === 'voidauth' ? 'Identity protected' : 'Public'} · {route.tls_mode} TLS</p></div></div><Status value={route.status} /></div>) : <div className="rounded-[var(--radius-sm)] border border-dashed p-4 text-xs leading-5 text-muted">No public route is attached. The runtime remains private until a route is configured.</div>}</div></div><div className="border-t bg-surface-inset p-5 lg:border-l lg:border-t-0"><h3 className="text-sm font-semibold">Deployment facts</h3><div className="mt-4 grid gap-3"><Fact label="Source type" value={titleCase(selected.sourceKind)} /><Fact label="Runtime" value={selected.runtime === 'kubernetes' ? 'Kubernetes' : 'Docker / Compose'} /><Fact label="Services" value={selected.serviceCount} /><Fact label="Public routes" value={selected.routeCount} /></div><Link to={selected.runtime === 'kubernetes' ? '/topology' : '/deployments'} className="mt-5 inline-flex min-h-6 items-center gap-2 text-xs font-semibold text-accent hover:text-accent-strong">{selected.runtime === 'kubernetes' ? 'Inspect cluster topology' : 'Inspect deployments'} <ArrowRight className="size-3.5" aria-hidden="true" /></Link></div></div> : null}
+        {selected ? <div className="grid gap-0 lg:grid-cols-[minmax(0,1.2fr)_minmax(16rem,0.8fr)]"><div className="p-5"><h3 className="text-sm font-semibold">Traffic destinations</h3><p className="mt-1 text-xs text-muted">Public routes remain attached to the application when the runtime changes.</p><div className="mt-4 grid gap-2">{selected.routes.length ? selected.routes.map((route) => <div key={route.id} className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm)] border bg-surface-raised px-3 py-3"><div className="flex min-w-0 items-center gap-3"><Network className="size-4 shrink-0 text-accent" aria-hidden="true" /><div className="min-w-0"><p className="truncate font-mono text-xs font-semibold">{route.domain}{route.path}</p><p className="mt-1 text-[0.6875rem] text-muted">{route.protection_mode === 'voidauth' ? 'Identity protected' : 'Public'} · {route.tls_mode} TLS</p></div></div><Status value={route.status} /></div>) : <div className="rounded-[var(--radius-sm)] border border-dashed p-4 text-xs leading-5 text-muted">No public route is attached. The runtime remains private until a route is configured.</div>}</div></div><div className="border-t bg-surface-inset p-5 lg:border-l lg:border-t-0"><h3 className="text-sm font-semibold">Deployment facts</h3><div className="mt-4 grid gap-3"><Fact label="Source type" value={titleCase(selected.sourceKind)} /><Fact label="Runtime" value={selected.runtime === 'kubernetes' ? 'Kubernetes' : 'Docker / Compose'} /><Fact label="Components" value={selected.serviceCount} /><Fact label="Public routes" value={selected.routeCount} /></div><Link to={selected.runtime === 'kubernetes' ? selected.href : '/deployments'} className="mt-5 inline-flex min-h-6 items-center gap-2 text-xs font-semibold text-accent hover:text-accent-strong">{selected.runtime === 'kubernetes' ? 'Inspect cluster topology' : 'Inspect deployments'} <ArrowRight className="size-3.5" aria-hidden="true" /></Link></div></div> : null}
       </Card>
     </section>
 
@@ -123,7 +139,7 @@ function DeployApplicationDialog({ open, onClose }) {
 
 function ApplicationFlow({ application }) {
   const RuntimeIcon = application.runtime === 'kubernetes' ? CloudCog : Container
-  return <div className="mt-6 rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1fr)_1rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-1.5" role="img" aria-label={`${application.name} flows from source through ${application.runtime} to ${application.routeCount} routes`}><FlowNode icon={GitBranch} label={titleCase(application.sourceKind)} detail="Source" /><FlowLink /><FlowNode icon={Workflow} label="Release" detail={application.environment} /><FlowLink active /><FlowNode icon={RuntimeIcon} label={application.runtime === 'kubernetes' ? 'K8s' : 'Docker'} detail={`${application.serviceCount} services`} /><FlowLink /><FlowNode icon={Network} label={`${application.routeCount} routes`} detail="Traffic" /></div></div>
+  return <div className="mt-6 rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1fr)_1rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-1.5" role="img" aria-label={`${application.name} flows from source through ${application.runtime} to ${application.routeCount} routes`}><FlowNode icon={GitBranch} label={titleCase(application.sourceKind)} detail="Source" /><FlowLink /><FlowNode icon={Workflow} label="Release" detail={application.environment} /><FlowLink active /><FlowNode icon={RuntimeIcon} label={application.runtime === 'kubernetes' ? 'K8s' : 'Docker'} detail={`${application.serviceCount} components`} /><FlowLink /><FlowNode icon={Network} label={`${application.routeCount} routes`} detail="Traffic" /></div></div>
 }
 
 function FlowNode({ icon: Icon, label, detail }) { return <div className="min-w-0 flex-1"><span className="grid size-8 place-items-center rounded-[var(--radius-sm)] bg-surface-raised text-muted"><Icon className="size-4" aria-hidden="true" /></span><p className="mt-2 truncate text-xs font-semibold">{label}</p><p className="mt-0.5 truncate font-mono text-[0.625rem] text-muted">{detail}</p></div> }

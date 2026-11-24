@@ -16,9 +16,9 @@ This checklist is the release gate. A tag is a production release only when ever
 
 - [x] `deploy/lab/Start-DepljLab.ps1` creates only the `deplj-acceptance` Compose project, reports generated setup material, seeds `lab-studio`, and writes working in-network and host kubeconfigs.
 - [x] `deploy/lab/Stop-DepljLab.ps1` removes only lab containers, network, and named volumes; existing DEPLj, k3s, and Nginx UI environments remain unchanged.
-- [ ] Topology shows Ingress → Service → Deployment → Pod relationships plus ConfigMap and PVC dependencies for the seeded fixture.
-- [ ] Search, kind filtering, namespace filtering, relationship focus, grouping, zoom, and list view remain keyboard operable at 320 px through wide desktop layouts.
-- [ ] Applications combines Docker/Compose and Kubernetes inventory, retains route ownership, opens every deployment path, and remains keyboard operable at 320 px through wide desktop layouts.
+- [x] Topology shows Ingress → Service → Deployment → Pod relationships plus pod-level ConfigMap and PVC dependencies for the seeded fixture. `npm run test:acceptance:kubernetes-ui` verifies the live k3s resource graph.
+- [x] Search, kind filtering, namespace filtering, relationship focus, grouping, zoom, and list view remain keyboard operable at 320 px through wide desktop layouts. The live gate also rejects page-level horizontal overflow.
+- [x] Applications combines Docker/Compose and Kubernetes inventory, retains route ownership, opens every deployment path, and remains keyboard operable at 320 px through wide desktop layouts. The model/unit and operator suites cover mixed runtimes; the live gate discovers existing k3s workloads without requiring a DEPLj manifest.
 - [ ] Issues ranks release, runtime, route, cluster, and job failures consistently and every recovery link opens a real operator workspace.
 - [x] The command center opens from the pointer and `Ctrl`/`Cmd`+`K`, filters commands, supports arrow and Enter keys, and starts the deployment chooser without a dead-end action.
 - [x] A disposable non-default loopback Docker context passes connection probing, environment placement, digest-pinned pull, hardened staging, readiness, automatic promotion, immutable destination reporting, and live log retrieval.

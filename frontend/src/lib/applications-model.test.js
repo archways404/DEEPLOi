@@ -22,4 +22,28 @@ describe('application inventory', () => {
     expect(filterApplications(items, 'team/store', 'docker')).toHaveLength(1)
     expect(filterApplications(items, '', 'kubernetes')).toHaveLength(0)
   })
+
+  it('promotes discovered cluster workloads and deep-links their exact resource', () => {
+    const items = buildApplicationInventory({
+      discoveredWorkloads: [{
+        cluster: { id: 'c1', name: 'Edge' },
+        workload: { kind: 'Deployment', name: 'catalog', namespace: 'store-prod', ready: 1, desired: 2, status: 'warning' },
+        observedAt: '2026-11-24T14:00:00Z',
+      }],
+    })
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ name: 'catalog', kind: 'discovered-kubernetes', status: 'warning', runtime: 'kubernetes' })
+    expect(items[0].href).toContain('cluster=c1')
+    expect(items[0].href).toContain('focus=store-prod%2FDeployment%2Fcatalog')
+    expect(summarizeApplications(items).attention).toBe(1)
+  })
+
+  it('does not duplicate a discovered workload already owned by a DEPLj manifest', () => {
+    const cluster = { id: 'c1', name: 'Edge' }
+    const items = buildApplicationInventory({
+      clusterApplications: [{ cluster, application: { id: 'a1', application: 'catalog', namespace: 'store-prod', status: 'ready', components: [{ name: 'catalog' }] } }],
+      discoveredWorkloads: [{ cluster, workload: { kind: 'Deployment', name: 'catalog', namespace: 'store-prod', ready: 1, desired: 1, status: 'healthy' } }],
+    })
+    expect(items.map((item) => item.name)).toEqual(['catalog'])
+  })
 })

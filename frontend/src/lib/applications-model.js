@@ -1,7 +1,7 @@
 const activeStates = new Set(['active', 'ready', 'running', 'connected', 'healthy', 'succeeded'])
-const attentionStates = new Set(['failed', 'error', 'drifted', 'manual_action_required', 'retrying'])
+const attentionStates = new Set(['failed', 'error', 'warning', 'critical', 'unhealthy', 'drifted', 'manual_action_required', 'retrying'])
 
-export function buildApplicationInventory({ projects = [], deployments = [], routes = [], clusterApplications = [] }) {
+export function buildApplicationInventory({ projects = [], deployments = [], routes = [], clusterApplications = [], discoveredWorkloads = [] }) {
   const projectItems = projects.map((project) => {
     const projectDeployments = deployments
       .filter((deployment) => deployment.project_id === project.id)
@@ -54,7 +54,46 @@ export function buildApplicationInventory({ projects = [], deployments = [], rou
       href: '/clusters',
     }))
 
-  return [...projectItems, ...managedItems].sort((left, right) => {
+  const managedWorkloads = new Set(clusterApplications.flatMap(({ application, cluster }) => {
+    const namespace = application.namespace || 'default'
+    const keys = [`${cluster?.id}/${namespace}/${application.application}`]
+    for (const component of application.components || []) {
+      if (component?.name) keys.push(`${cluster?.id}/${namespace}/${component.name}`)
+    }
+    return keys
+  }))
+  const discoveredItems = discoveredWorkloads
+    .filter(({ workload }) => !['kube-system', 'kube-public', 'kube-node-lease'].includes(workload.namespace))
+    .filter(({ workload, cluster }) => !managedWorkloads.has(`${cluster?.id}/${workload.namespace}/${workload.name}`))
+    .map(({ workload, cluster, observedAt }) => {
+      const query = new URLSearchParams({
+        cluster: cluster.id,
+        namespace: workload.namespace,
+        focus: `${workload.namespace}/${workload.kind}/${workload.name}`,
+      })
+      return {
+        id: `discovered:${cluster.id}:${workload.namespace}:${workload.kind}:${workload.name}`,
+        sourceId: workload.name,
+        kind: 'discovered-kubernetes',
+        name: workload.name,
+        description: `${workload.kind} discovered from live cluster state. ${workload.ready} of ${workload.desired} replicas are ready.`,
+        source: `${cluster.name} discovery`,
+        sourceKind: workload.kind,
+        runtime: 'kubernetes',
+        runtimeName: cluster.name,
+        status: workload.status || 'warning',
+        environment: workload.namespace,
+        serviceCount: 1,
+        routeCount: 0,
+        routes: [],
+        updatedAt: observedAt,
+        deployment: null,
+        cluster,
+        href: `/topology?${query.toString()}`,
+      }
+    })
+
+  return [...projectItems, ...managedItems, ...discoveredItems].sort((left, right) => {
     const leftAttention = attentionStates.has(left.status) ? 1 : 0
     const rightAttention = attentionStates.has(right.status) ? 1 : 0
     if (leftAttention !== rightAttention) return rightAttention - leftAttention

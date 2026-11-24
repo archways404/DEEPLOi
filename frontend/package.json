@@ -13,7 +13,8 @@
     "test:acceptance:recovery": "node e2e/live-recovery.mjs",
     "test:acceptance:lifecycle": "node e2e/live-remote-lifecycle.mjs",
     "test:acceptance:leased-prepare": "node e2e/live-leased-restart-prepare.mjs",
-    "test:acceptance:leased-verify": "node e2e/live-leased-restart-verify.mjs"
+    "test:acceptance:leased-verify": "node e2e/live-leased-restart-verify.mjs",
+    "test:acceptance:kubernetes-ui": "node e2e/live-kubernetes-ui.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",

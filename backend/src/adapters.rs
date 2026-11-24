@@ -2,7 +2,13 @@ use std::{collections::BTreeMap, path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use tokio::{process::Command, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+    time::timeout,
+};
+
+const MAX_COMMAND_STREAM_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DependencyStatus {
@@ -69,23 +75,72 @@ pub async fn run_safe(
     env: &BTreeMap<String, String>,
     duration: Duration,
 ) -> Result<CommandOutput> {
-    let output = timeout(
-        duration,
-        Command::new(program)
-            .args(args)
-            .current_dir(working_dir)
-            .envs(env)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .context("command timed out")??;
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(working_dir)
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("command stdout was unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("command stderr was unavailable")?;
+    let ((stdout, stdout_truncated), (stderr, stderr_truncated), status) =
+        timeout(duration, async {
+            tokio::try_join!(read_bounded(stdout), read_bounded(stderr), child.wait())
+        })
+        .await
+        .context("command timed out")??;
+    if stdout_truncated || stderr_truncated {
+        bail!(
+            "command output exceeded the {} MiB per-stream safety limit",
+            MAX_COMMAND_STREAM_BYTES / (1024 * 1024)
+        );
+    }
     Ok(CommandOutput {
-        success: output.status.success(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
+}
+
+async fn read_bounded(mut reader: impl AsyncRead + Unpin) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut captured = Vec::new();
+    let mut buffer = [0_u8; 16 * 1024];
+    let mut truncated = false;
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok((captured, truncated));
+        }
+        let remaining = MAX_COMMAND_STREAM_BYTES.saturating_sub(captured.len());
+        if read <= remaining {
+            captured.extend_from_slice(&buffer[..read]);
+        } else {
+            captured.extend_from_slice(&buffer[..remaining]);
+            truncated = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn command_stream_capture_is_bounded_while_the_reader_is_drained() {
+        let input = vec![b'x'; MAX_COMMAND_STREAM_BYTES + 1024];
+        let (captured, truncated) = read_bounded(input.as_slice()).await.unwrap();
+        assert_eq!(captured.len(), MAX_COMMAND_STREAM_BYTES);
+        assert!(truncated);
+    }
 }
 
 #[derive(Debug, Serialize)]
