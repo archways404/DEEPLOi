@@ -3992,11 +3992,7 @@ async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> Api
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    let targets = if containers.iter().any(Option::is_some) {
-        containers.into_iter().flatten().collect::<Vec<_>>()
-    } else {
-        vec![deployment.get::<String, _>("runtime_name")]
-    };
+    let runtime_name = deployment.get::<String, _>("runtime_name");
     let secret_rows = sqlx::query(
         "SELECT nonce,ciphertext FROM secrets WHERE scope_type='project' AND scope_id=?",
     )
@@ -4016,12 +4012,73 @@ async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> Api
         .map(|context| BTreeMap::from([("DOCKER_CONTEXT".into(), context)]))
         .unwrap_or_default();
     let tail_arg = tail.clamp(1, 2000).to_string();
+    let targets = if engine == "compose" && !state.config.demo_mode {
+        let anchor = containers.iter().flatten().next().ok_or_else(|| {
+            anyhow::anyhow!("Compose deployment has no recorded routed container")
+        })?;
+        let project = adapters::run_safe(
+            "docker",
+            &[
+                "inspect".into(),
+                "--format".into(),
+                "{{index .Config.Labels \"com.docker.compose.project\"}}".into(),
+                anchor.clone(),
+            ],
+            &state.config.data_dir,
+            &docker_env,
+            Duration::from_secs(20),
+        )
+        .await?;
+        if !project.success || project.stdout.trim().is_empty() {
+            return Ok(unavailable_deployment_logs(
+                id,
+                &deployment,
+                &runtime_name,
+                &engine,
+                project.stderr.trim(),
+            ));
+        }
+        let output = adapters::run_safe(
+            "docker",
+            &[
+                "ps".into(),
+                "-a".into(),
+                "--filter".into(),
+                format!("label=com.docker.compose.project={}", project.stdout.trim()),
+                "--format".into(),
+                "{{.ID}}\t{{.Label \"com.docker.compose.service\"}}".into(),
+            ],
+            &state.config.data_dir,
+            &docker_env,
+            Duration::from_secs(20),
+        )
+        .await?;
+        if !output.success {
+            return Ok(unavailable_deployment_logs(
+                id,
+                &deployment,
+                &runtime_name,
+                &engine,
+                output.stderr.trim(),
+            ));
+        }
+        parse_compose_log_targets(&output.stdout)
+    } else {
+        let ids = if containers.iter().any(Option::is_some) {
+            containers.into_iter().flatten().collect::<Vec<_>>()
+        } else {
+            vec![runtime_name.clone()]
+        };
+        ids.into_iter()
+            .map(|target| (target.clone(), target))
+            .collect::<Vec<_>>()
+    };
     let mut combined = String::new();
     let mut entries = Vec::new();
-    for target in targets {
+    for (target, source) in targets {
         let (available, raw, detail) = if state.config.demo_mode {
-            (true, demo_console_lines(&target, &engine).join("\n"), None)
-        } else if engine == "docker" {
+            (true, demo_console_lines(&source, &engine).join("\n"), None)
+        } else if matches!(engine.as_str(), "docker" | "compose") {
             match adapters::run_safe(
                 "docker",
                 &[
@@ -4050,9 +4107,10 @@ async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> Api
             )
         };
         let redacted = crate::security::redact(&raw, &secrets);
-        combined.push_str(&format!("== {target} ==\n{redacted}\n"));
+        combined.push_str(&format!("== {source} ==\n{redacted}\n"));
         entries.push(json!({
-            "source":target,
+            "source":source,
+            "container_id":target,
             "engine":engine,
             "available":available,
             "logs":redacted.chars().take(131_072).collect::<String>(),
@@ -4073,6 +4131,38 @@ async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> Api
         "truncated":truncated,
         "observed_at":Utc::now().to_rfc3339()
     }))
+}
+
+fn unavailable_deployment_logs(
+    deployment_id: &str,
+    deployment: &sqlx::sqlite::SqliteRow,
+    source: &str,
+    engine: &str,
+    detail: &str,
+) -> Value {
+    json!({
+        "deployment_id":deployment_id,
+        "project_name":deployment.get::<String,_>("project_name"),
+        "environment_name":deployment.get::<String,_>("environment_name"),
+        "items":[{"source":source,"engine":engine,"available":false,"logs":"","detail":detail}],
+        "logs":"",
+        "truncated":false,
+        "observed_at":Utc::now().to_rfc3339()
+    })
+}
+
+fn parse_compose_log_targets(output: &str) -> Vec<(String, String)> {
+    let mut targets = output
+        .lines()
+        .filter_map(|line| {
+            let (container, service) = line.trim().split_once('\t')?;
+            (!container.is_empty() && !service.is_empty())
+                .then(|| (container.to_owned(), service.to_owned()))
+        })
+        .take(64)
+        .collect::<Vec<_>>();
+    targets.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
+    targets
 }
 
 async fn list_jobs(
@@ -4283,6 +4373,26 @@ fn rows_json(rows: Vec<sqlx::sqlite::SqliteRow>, columns: &[&str]) -> Vec<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compose_log_targets_are_named_sorted_and_bounded() {
+        let parsed =
+            parse_compose_log_targets("b12\tworker\na34\tweb\ninvalid\nc56\tworker\n\tmissing\n");
+        assert_eq!(
+            parsed,
+            vec![
+                ("a34".into(), "web".into()),
+                ("b12".into(), "worker".into()),
+                ("c56".into(), "worker".into())
+            ]
+        );
+
+        let oversized = (0..80)
+            .map(|index| format!("id{index}\tservice{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(parse_compose_log_targets(&oversized).len(), 64);
+    }
 
     #[test]
     fn secure_cookie_flags_follow_the_public_scheme() {

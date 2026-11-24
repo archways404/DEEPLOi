@@ -1,0 +1,10 @@
+services:
+  web:
+    build: .
+    networks:
+      - isolated
+networks:
+  isolated:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"

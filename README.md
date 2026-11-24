@@ -35,6 +35,7 @@ Version 0.9.0 closes the remote-runtime recovery gap with a reproducible separat
 - One multi-stage production image, a Portainer stack, health endpoints, CI, and backup/restore documentation.
 - A disposable Docker Compose acceptance lab with isolated DEPLj, a private mTLS Linux Docker daemon, private OCI registry, k3s, Nginx UI, generated credentials, host and in-network kubeconfigs, and seeded healthy/degraded workloads.
 - A pinned public-source acceptance path that performs an exact-SHA Dockerfile build on the separate Linux daemon, proves successful stdout and stderr remain bounded and secret-redacted, waits for HTTP readiness and promotion, then removes every owned fixture resource.
+- A deterministic exact-SHA Compose acceptance path with 16 host-authority rejection cases, a healthy two-service deployment, service-named live terminal streams, positive runtime-secret redaction evidence, and owned-resource cleanup.
 
 ## Security boundary
 

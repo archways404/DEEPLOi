@@ -1,0 +1,8 @@
+services:
+  web:
+    build: .
+    volumes:
+      - shared-data:/data
+volumes:
+  shared-data:
+    external: true

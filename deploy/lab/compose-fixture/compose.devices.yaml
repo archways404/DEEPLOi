@@ -1,0 +1,5 @@
+services:
+  web:
+    build: .
+    devices:
+      - /dev/null:/dev/null

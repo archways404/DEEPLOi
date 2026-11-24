@@ -21,6 +21,7 @@ services:
       - deplj_docker_config:/root/.docker
       - remote_docker_certs:/certs/remote-client:ro
       - ./oci-fixture:/opt/deplj/acceptance-fixture:ro
+      - ./compose-fixture:/opt/deplj/compose-fixture:ro
       - /var/run/docker.sock:/var/run/docker.sock
     security_opt:
       - no-new-privileges:true

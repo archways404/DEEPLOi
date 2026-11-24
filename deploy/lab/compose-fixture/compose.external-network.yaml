@@ -1,0 +1,8 @@
+services:
+  web:
+    build: .
+    networks:
+      - shared
+networks:
+  shared:
+    external: true
