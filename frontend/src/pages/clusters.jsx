@@ -14,6 +14,7 @@ export function ClustersPage() {
   const [namespace, setNamespace] = useState('all')
   const [connectOpen, setConnectOpen] = useState(() => searchParams.get('connect') === 'true')
   const [blueprintOpen, setBlueprintOpen] = useState(() => searchParams.get('plan') === 'true')
+  const [metricsPlanOpen, setMetricsPlanOpen] = useState(false)
   const [manifest, setManifest] = useState(EXAMPLE_MANIFEST)
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'k3s', server_url: '', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
@@ -21,6 +22,7 @@ export function ClustersPage() {
   const selectedId = selectedClusterId || clusters[0]?.id
   const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
   const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
+  const metricsPlan = useQuery({ queryKey: ['metrics-server-plan', selectedId], queryFn: () => queries.metricsServerPlan(selectedId), enabled: Boolean(selectedId && metricsPlanOpen) })
   const applications = useQuery({ queryKey: ['cluster-applications', selectedId], queryFn: () => queries.clusterApplications(selectedId), enabled: Boolean(selectedId), refetchInterval: (query) => query.state.data?.items?.some((item) => ['queued', 'applying'].includes(item.status)) ? 2_000 : false })
   const save = useMutation({ mutationFn: () => api('/clusters', { method: 'POST', body: form }), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['clusters'] }); setConnectOpen(false) } })
   const test = useMutation({ mutationFn: (id) => api(`/clusters/${id}/test`, { method: 'POST' }), onSuccess: async (_data, id) => { await client.invalidateQueries({ queryKey: ['clusters'] }); await client.invalidateQueries({ queryKey: ['cluster-overview', id] }) } })
@@ -47,10 +49,11 @@ export function ClustersPage() {
 
       <ManagedApplicationsPanel query={applications} cluster={selectedCluster} onPlan={() => setBlueprintOpen(true)} />
 
-      {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} />}
+      {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} />}
     </>}
 
     <ConnectClusterDialog open={connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
+    <MetricsServerPlanDialog open={metricsPlanOpen} onClose={() => setMetricsPlanOpen(false)} query={metricsPlan} />
     <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan and apply an application" description={`Validate the lifecycle and storage rules, inspect every resource, then apply through ${selectedCluster?.name || 'a connected cluster'}.`} size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button variant="secondary" loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button><Button loading={apply.isPending} disabled={!currentPlan || !selectedId || (!currentPlan.production_ready && !clustersQuery.data?.demo_mode)} onClick={() => apply.mutate()}>Apply to cluster</Button></>}>
       <div className="grid gap-5"><Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => { setManifest(event.target.value); plan.reset(); scaling.reset(); apply.reset() }} hint="Unknown and privileged fields are rejected. Real clusters require image digests; demo mode simulates the apply." />{plan.error && <ErrorState error={plan.error} />}{scaling.error && <ErrorState error={scaling.error} />}{apply.error && <ErrorState error={apply.error} />}{apply.data && <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p><p className="mt-1 font-mono text-xs">{apply.data.job_id ? `job ${apply.data.job_id}` : 'no rollout required'}</p></div>}{currentPlan && <><ScalingEditor plan={currentPlan} mutation={scaling} /><PlanResult plan={currentPlan} /></>}</div>
     </Dialog>
@@ -80,7 +83,7 @@ function ClusterCommandBar({ clusters, selectedId, onSelect, cluster, namespace,
   </Card>
 }
 
-function ClusterWorkspace({ data, cluster }) {
+function ClusterWorkspace({ data, cluster, onReviewMetrics }) {
   const pods = data.summary.pods
   const deployments = data.summary.deployments
   const nodes = data.summary.nodes
@@ -108,7 +111,7 @@ function ClusterWorkspace({ data, cluster }) {
 
     <aside className="grid content-start gap-4">
       <CapacityPanel capacity={data.capacity} />
-      <ScalingCapabilityPanel capabilities={data.capabilities} autoscalers={data.autoscalers || []} />
+      <ScalingCapabilityPanel capabilities={data.capabilities} autoscalers={data.autoscalers || []} onReviewMetrics={onReviewMetrics} />
       <IssuesPanel issues={data.issues} />
       <KubernetesGuide />
     </aside>
@@ -173,9 +176,18 @@ function CapacityPanel({ capacity }) {
   return <Card tone="raised"><div className="flex items-center gap-2"><Gauge className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Cluster capacity</h2></div>{capacity.metrics_available ? <div className="mt-5 grid gap-5"><CapacityMeter icon={Cpu} label="CPU in use" value={capacity.cpu_percent} /><CapacityMeter icon={MemoryStick} label="Memory in use" value={capacity.memory_percent} /></div> : <div className="mt-5 rounded-[var(--radius-sm)] bg-surface-inset p-4"><p className="text-sm font-semibold">Usage metrics are not connected</p><p className="mt-2 text-xs leading-5 text-muted">{capacity.detail}. Workload health still works without it.</p></div>}</Card>
 }
 
-function ScalingCapabilityPanel({ capabilities, autoscalers }) {
+function ScalingCapabilityPanel({ capabilities, autoscalers, onReviewMetrics }) {
   const automatic = Boolean(capabilities?.automatic_scaling)
-  return <Card tone="raised"><div className="flex items-start justify-between gap-3"><div className="flex items-center gap-2"><Gauge className={cn('size-4', automatic ? 'text-success' : 'text-warning')} aria-hidden="true" /><h2 className="font-semibold">Automatic scaling</h2></div><Status value={automatic ? 'ready' : 'not_configured'} /></div><p className="mt-3 text-xs leading-5 text-muted">{capabilities?.detail || 'Resource metrics capability has not been observed yet.'}</p>{autoscalers.length > 0 ? <div className="mt-4 grid gap-2">{autoscalers.map((autoscaler) => <div key={`${autoscaler.namespace}/${autoscaler.name}`} className="rounded-[var(--radius-sm)] border bg-surface px-3 py-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate font-mono text-xs font-semibold">{autoscaler.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{autoscaler.current_replicas} current · {autoscaler.desired_replicas} desired · range {autoscaler.min_replicas}–{autoscaler.max_replicas}</p></div><Status value={autoscaler.metrics_available && autoscaler.scaling_active ? 'healthy' : 'warning'} /></div><div className="mt-3 flex flex-wrap gap-2">{autoscaler.metrics.map((metric) => <span key={metric.name} className="rounded-full bg-surface-inset px-2 py-1 font-mono text-[0.625rem] text-muted">{metric.name.toUpperCase()} {metric.current_utilization ?? 'unavailable'}% / {metric.target_utilization}%</span>)}</div></div>)}</div> : <div className="mt-4 rounded-[var(--radius-sm)] bg-surface-inset p-3"><p className="text-xs font-semibold">No automatic components observed</p><p className="mt-1 text-[0.6875rem] leading-5 text-muted">Fixed and single-instance workloads continue to operate without the metrics API.</p></div>}</Card>
+  return <Card tone="raised"><div className="flex items-start justify-between gap-3"><div className="flex items-center gap-2"><Gauge className={cn('size-4', automatic ? 'text-success' : 'text-warning')} aria-hidden="true" /><h2 className="font-semibold">Automatic scaling</h2></div><Status value={automatic ? 'ready' : 'not_configured'} /></div><p className="mt-3 text-xs leading-5 text-muted">{capabilities?.detail || 'Resource metrics capability has not been observed yet.'}</p>{autoscalers.length > 0 ? <div className="mt-4 grid gap-2">{autoscalers.map((autoscaler) => <div key={`${autoscaler.namespace}/${autoscaler.name}`} className="rounded-[var(--radius-sm)] border bg-surface px-3 py-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate font-mono text-xs font-semibold">{autoscaler.name}</p><p className="mt-1 text-[0.6875rem] text-muted">{autoscaler.current_replicas} current · {autoscaler.desired_replicas} desired · range {autoscaler.min_replicas}–{autoscaler.max_replicas}</p></div><Status value={autoscaler.metrics_available && autoscaler.scaling_active ? 'healthy' : 'warning'} /></div><div className="mt-3 flex flex-wrap gap-2">{autoscaler.metrics.map((metric) => <span key={metric.name} className="rounded-full bg-surface-inset px-2 py-1 font-mono text-[0.625rem] text-muted">{metric.name.toUpperCase()} {metric.current_utilization ?? 'unavailable'}% / {metric.target_utilization}%</span>)}</div></div>)}</div> : <div className="mt-4 rounded-[var(--radius-sm)] bg-surface-inset p-3"><p className="text-xs font-semibold">No automatic components observed</p><p className="mt-1 text-[0.6875rem] leading-5 text-muted">Fixed and single-instance workloads continue to operate without the metrics API.</p></div>}{!automatic && <Button variant="secondary" size="sm" className="mt-4 w-full" onClick={onReviewMetrics}>Review Metrics Server plan</Button>}</Card>
+}
+
+function MetricsServerPlanDialog({ open, onClose, query }) {
+  const [copied, setCopied] = useState(false)
+  const plan = query.data
+  async function copyPlan() { await navigator.clipboard.writeText(plan.steps.join('\n')); setCopied(true); window.setTimeout(() => setCopied(false), 1600) }
+  return <Dialog open={open} onClose={onClose} title="Review Metrics Server setup" description="External clusters are never changed silently. Verify the pinned artifact and inspect the diff before choosing to run anything." size="lg" actions={<><Button variant="secondary" onClick={onClose}>Close</Button><Button disabled={!plan?.compatible || !plan.steps.length} onClick={copyPlan}>{copied ? <Check className="size-4" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}{copied ? 'Copied plan' : 'Copy reviewed commands'}</Button></>}>
+    {query.isLoading ? <LoadingState label="Selecting a compatible release" /> : query.error ? <ErrorState error={query.error} retry={query.refetch} /> : plan && <div className="grid gap-4"><div className={cn('rounded-[var(--radius-md)] border p-4', plan.compatible ? 'bg-info-soft text-info' : 'bg-warning-soft text-warning')}><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-semibold">{plan.compatible ? `${plan.release.version} selected for ${plan.kubernetes_version}` : 'No reviewed release available'}</p><span className="font-mono text-[0.6875rem] uppercase tracking-[0.08em]">external cluster</span></div><p className="mt-2 text-xs leading-5">{plan.detail}</p></div>{plan.compatible && <><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-2"><div><dt className="text-muted">Manifest</dt><dd className="mt-1 break-all font-mono">{plan.release.manifest_url}</dd></div><div><dt className="text-muted">SHA-256</dt><dd className="mt-1 break-all font-mono">{plan.release.sha256}</dd></div></dl><ol className="grid gap-2">{plan.steps.map((command, index) => <li key={command} className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 py-3"><span className="font-mono text-xs font-semibold text-accent">{index + 1}</span><code className="scroll-cue overflow-x-auto whitespace-nowrap font-mono text-[0.6875rem]">{command}</code></li>)}</ol><p className="text-xs leading-5 text-muted">The apply step uses a dedicated field manager and does not use force-conflicts. Stop if the diff includes resources you do not expect.</p></>}</div>}
+  </Dialog>
 }
 
 function CapacityMeter({ icon: Icon, label, value }) {

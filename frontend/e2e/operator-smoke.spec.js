@@ -440,6 +440,7 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await mockDashboard(page)
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { demo_mode: true, items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 3, ready: 3 }, pods: { total: 8, ready: 8, warning: 0 }, deployments: { total: 2, ready: 2 }, statefulsets: 1, daemonsets: 1, services: 3, jobs: 1 }, capacity: { metrics_available: false, detail: 'Metrics Server not installed' }, namespaces: [], workloads: [], issues: [] } }))
+  await page.route('**/api/clusters/cluster-1/metrics-server/plan', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', provider: 'k3s', ownership: 'external', kubernetes_version: 'v1.32.3+k3s1', compatible: true, requires_explicit_action: true, release: { version: 'v0.8.1', manifest_url: 'https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml', sha256: '4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1', file: 'metrics-server-v0.8.1-components.yaml' }, detail: 'Review the upstream manifest and kubectl diff before explicitly applying it. DEPLj will not run these commands on an external cluster.', steps: ['curl -fL manifest -o metrics.yaml', 'sha256sum -c metrics.yaml', 'kubectl diff -f metrics.yaml', 'kubectl apply -f metrics.yaml'] } }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-prod', production_ready: false, components: [{ name: 'web', role: 'stateless', workload: 'Deployment', replicas: 2, scaling: { mode: 'automatic', desired_replicas: 2, min_replicas: 2, max_replicas: 8, cpu_utilization: 70, memory_utilization: 75 }, resources: { requests: { cpu: '200m', memory: '256Mi' }, limits: { cpu: '1', memory: '512Mi' } }, update_behavior: 'rolling update' }], migrations: [], warnings: ['web uses a mutable image reference'], manifest_yaml: 'apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler' } }))
   await page.route('**/api/applications/scaling', async (route) => {
@@ -454,6 +455,11 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   })
 
   await page.goto('/clusters')
+  await page.getByRole('button', { name: 'Review Metrics Server plan' }).click()
+  await expect(page.getByText('v0.8.1 selected for v1.32.3+k3s1')).toBeVisible()
+  await expect(page.getByText('4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1')).toBeVisible()
+  await expect(page.getByText('External clusters are never changed silently.')).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await page.getByRole('button', { name: 'Plan application' }).first().click()
   await page.getByRole('button', { name: 'Validate and render' }).click()
   await expect(page.getByText('Valid application plan')).toBeVisible()

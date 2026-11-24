@@ -64,6 +64,10 @@ pub fn router(state: AppState) -> Router {
         .route("/clusters/{id}/test", post(test_cluster))
         .route("/clusters/{id}/overview", get(cluster_overview))
         .route(
+            "/clusters/{id}/metrics-server/plan",
+            get(metrics_server_plan),
+        )
+        .route(
             "/clusters/{id}/applications",
             get(list_cluster_applications),
         )
@@ -1353,6 +1357,85 @@ async fn list_clusters(
     Ok(axum::Json(
         json!({"items":items,"demo_mode":state.config.demo_mode}),
     ))
+}
+
+async fn metrics_server_plan(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let row = sqlx::query("SELECT name,provider,kubernetes_version FROM clusters WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    Ok(axum::Json(build_metrics_server_plan(
+        &id,
+        &row.get::<String, _>("name"),
+        &row.get::<String, _>("provider"),
+        row.get::<Option<String>, _>("kubernetes_version")
+            .as_deref(),
+    )))
+}
+
+fn build_metrics_server_plan(
+    cluster_id: &str,
+    cluster_name: &str,
+    provider: &str,
+    kubernetes_version: Option<&str>,
+) -> Value {
+    let minor = kubernetes_version.and_then(kubernetes_minor_version);
+    let release = match minor {
+        Some(34..) => Some((
+            "v0.9.1",
+            "3c7f57cdbee0f57fb0259a150e8f6d6cb4f29d72d1aa5dce8803151dd6d4c2a1",
+        )),
+        Some(31..=33) => Some((
+            "v0.8.1",
+            "4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1",
+        )),
+        _ => None,
+    };
+    let Some((version, checksum)) = release else {
+        return json!({
+            "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":"external",
+            "kubernetes_version":kubernetes_version,"compatible":false,"requires_explicit_action":true,
+            "detail":match minor { Some(value) => format!("Kubernetes 1.{value} is outside DEPLj's reviewed Metrics Server compatibility range"), None => "Test the cluster connection so DEPLj can select a compatible Metrics Server release".into() },
+            "steps":[]
+        });
+    };
+    let manifest_url = format!(
+        "https://github.com/kubernetes-sigs/metrics-server/releases/download/{version}/components.yaml"
+    );
+    let file = format!("metrics-server-{version}-components.yaml");
+    let commands = vec![
+        format!("curl -fL '{manifest_url}' -o '{file}'"),
+        format!("echo '{checksum}  {file}' | sha256sum -c -"),
+        format!("kubectl diff -f '{file}'"),
+        format!("kubectl apply --server-side --field-manager=deplj-metrics-plan -f '{file}'"),
+        "kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s".into(),
+        "kubectl top nodes".into(),
+    ];
+    json!({
+        "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":"external",
+        "kubernetes_version":kubernetes_version,"compatible":true,"requires_explicit_action":true,
+        "release":{"version":version,"manifest_url":manifest_url,"sha256":checksum,"file":file},
+        "detail":"Review the upstream manifest and kubectl diff before explicitly applying it. DEPLj will not run these commands on an external cluster.",
+        "steps":commands
+    })
+}
+
+fn kubernetes_minor_version(version: &str) -> Option<u16> {
+    version
+        .trim_start_matches('v')
+        .split('.')
+        .nth(1)?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
 }
 
 #[derive(Deserialize)]
@@ -5554,6 +5637,28 @@ mod tests {
             without_metrics.pointer("/autoscalers/0/metrics_available"),
             Some(&json!(false))
         );
+    }
+
+    #[test]
+    fn metrics_server_plan_is_version_compatible_and_never_implicit() {
+        let k132 = build_metrics_server_plan("cluster-1", "Edge", "k3s", Some("v1.32.3+k3s1"));
+        assert_eq!(k132.pointer("/release/version"), Some(&json!("v0.8.1")));
+        assert_eq!(k132.pointer("/compatible"), Some(&json!(true)));
+        assert_eq!(
+            k132.pointer("/requires_explicit_action"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            k132.pointer("/release/sha256"),
+            Some(&json!(
+                "4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1"
+            ))
+        );
+        let k134 = build_metrics_server_plan("cluster-2", "Core", "kubernetes", Some("v1.34.0"));
+        assert_eq!(k134.pointer("/release/version"), Some(&json!("v0.9.1")));
+        let unknown = build_metrics_server_plan("cluster-3", "Unknown", "kubernetes", None);
+        assert_eq!(unknown.pointer("/compatible"), Some(&json!(false)));
+        assert_eq!(unknown["steps"].as_array().map(Vec::len), Some(0));
     }
 
     #[test]

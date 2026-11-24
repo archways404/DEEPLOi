@@ -51,7 +51,7 @@ evidence are present in the same revision.
   scaling are available.
 - [ ] In a DEPLj-managed cluster, install and lifecycle-manage a pinned,
   checksum/digest-verified Metrics Server version by default.
-- [ ] In an external cluster, never silently install Metrics Server. Offer a
+- [x] In an external cluster, never silently install Metrics Server. Offer a
   reviewed plan and explicit operator action when it is absent.
 - [ ] Prove with an acceptance workload that sustained load changes only the
   targeted component within its configured min/max range and that it returns

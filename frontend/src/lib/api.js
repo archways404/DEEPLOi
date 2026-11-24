@@ -72,6 +72,7 @@ export const queries = {
   issues: () => api('/issues'),
   clusters: () => api('/clusters'),
   clusterOverview: (id, namespace = 'all') => api(`/clusters/${id}/overview?namespace=${encodeURIComponent(namespace)}`),
+  metricsServerPlan: (id) => api(`/clusters/${id}/metrics-server/plan`),
   clusterApplications: (id) => api(`/clusters/${id}/applications`),
   observability: () => api('/observability'),
   traffic: () => api('/traffic'),
