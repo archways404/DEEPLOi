@@ -574,7 +574,6 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
   await mockDashboard(page)
   const digest = 'a'.repeat(64)
   let projectPayload
-  let environmentPayload
   await page.route('**/api/projects', async (route) => {
     if (route.request().method() === 'POST') {
       projectPayload = route.request().postDataJSON()
@@ -583,10 +582,6 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
     return route.fulfill({ json: { items: [] } })
   })
   await page.route('**/api/projects/project-oci-1/environments', async (route) => {
-    if (route.request().method() === 'POST') {
-      environmentPayload = route.request().postDataJSON()
-      return route.fulfill({ status: 201, json: { id: 'environment-1' } })
-    }
     await route.fulfill({ json: { items: [] } })
   })
   await page.route('**/api/projects/project-oci-1', (route) => route.fulfill({ json: { id: 'project-oci-1', name: 'Payments', status: 'configured', repository: { provider: 'oci', owner: 'registry', name: 'ghcr.io/acme/payments' }, source_strategy: { kind: 'image', image: `ghcr.io/acme/payments@sha256:${digest}`, runtime_port: 8080 } } }))
@@ -601,7 +596,7 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
   await page.getByRole('button', { name: /Import source/ }).click()
 
   await expect.poll(() => projectPayload?.source_strategy?.kind).toBe('image')
-  await expect.poll(() => environmentPayload?.trigger_mode).toBe('manual')
+  expect(projectPayload.initial_environment.trigger_mode).toBe('manual')
   expect(projectPayload.repository.provider).toBe('oci')
   expect(projectPayload.repository.clone_url).toBe(`oci://ghcr.io/acme/payments@sha256:${digest}`)
 })

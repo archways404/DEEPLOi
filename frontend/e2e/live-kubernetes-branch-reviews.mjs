@@ -77,23 +77,60 @@ try {
   })
   assert.equal((await api(`/clusters/${cluster.id}/test`, 'POST')).reachable, true)
   const group = await api('/project-groups', 'POST', { name: 'ORBYTE' })
-  const source = await api('/projects', 'POST', {
+  const invalidImport = await client.post('/api/projects', { headers, data: {
     group_id: group.id,
     name: 'Branch review API',
     slug: app,
     repository: { ...fixtureRepo, clone_url: cloneURL, default_branch: 'main' },
-  })
-  for (const environment of [prod, dev]) {
-    environment.id = (await api(`/projects/${source.id}/environments`, 'POST', {
-      name: environment.name,
-      slug: environment.name.toLowerCase(),
-      branch_pattern: environment.branch,
-      trigger_mode: 'push',
+    initial_environment: {
+      name: 'Production',
+      slug: 'production',
+      branch_pattern: 'main',
       runtime_engine: 'kubernetes',
-      cluster_id: cluster.id,
-      kubernetes_namespace: environment.namespace,
-    })).id
-  }
+      cluster_id: 'missing-cluster',
+      kubernetes_namespace: prod.namespace,
+    },
+  } })
+  assert.equal(invalidImport.status(), 400)
+  assert.deepEqual((await api(`/project-groups/${group.id}`)).sources, [])
+
+  await page.goto('/clusters')
+  await expect(page.getByRole('heading', { name: 'Kubernetes', exact: true })).toBeVisible()
+  await page.goto(`/projects/groups/${group.id}`)
+  await page.getByRole('link', { name: 'Add repository' }).click()
+  await page.getByLabel('Source name').fill('Branch review API')
+  await page.getByLabel('Source slug').fill(app)
+  await page.getByLabel('GitHub owner').fill(fixtureRepo.owner)
+  await page.getByLabel('Repository', { exact: true }).fill(fixtureRepo.name)
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('radio', { name: /^Kubernetes/ }).click()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByLabel('Branch', { exact: true })).toHaveValue('main')
+  await expect(page.getByRole('button', { name: 'Kubernetes cluster Branch review k3s' })).toBeVisible()
+  await page.getByLabel('Dedicated namespace').fill(prod.namespace)
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Import source' }).click()
+  const firstPlan = page.getByRole('dialog', { name: 'Plan and apply an application' })
+  await expect(firstPlan.getByLabel('deplj.yaml')).toHaveValue(new RegExp(`namespace: ${prod.namespace}\\b`))
+
+  const groupDetail = await api(`/project-groups/${group.id}`)
+  const [source] = groupDetail.sources
+  prod.id = groupDetail.environments.find(({ name }) => name === prod.name).id
+  assert.equal(new URL(page.url()).searchParams.get('environment'), prod.id)
+  assert.equal(source.source_strategy, null)
+  await page.goto(`/projects/${source.id}/environments`)
+  await page.getByRole('button', { name: 'Add environment' }).click()
+  const add = page.getByRole('dialog', { name: 'Add environment' })
+  await expect(add.getByLabel('Branch', { exact: true })).toHaveValue('dev')
+  await expect(add.getByRole('button', { name: 'Kubernetes cluster Branch review k3s' })).toBeVisible()
+  await add.getByLabel('Dedicated namespace').fill(dev.namespace)
+  await add.getByRole('button', { name: 'Add environment' }).click()
+  await expect(add).toBeHidden()
+  const environments = (await api(`/projects/${source.id}/environments`)).items
+  const created = environments.find(({ name }) => name === dev.name)
+  assert.equal(created.kubernetes_namespace, dev.namespace)
+  assert.equal(created.runtime_engine, 'kubernetes')
+  dev.id = created.id
   await page.goto(`/projects/${source.id}/settings`)
   const settings = page.getByRole('heading', { name: 'GitHub push webhook' })
   await expect(settings).toBeVisible()
@@ -170,7 +207,7 @@ try {
   assert.equal((await client.post(`/api${applyPath}`, { headers, data: {
     environment_id: dev.id, branch_review_id: devReview.id,
   } })).status(), 409)
-  console.log('Kubernetes branch review, immutable apply, different live values, and stale-review rejection passed')
+  console.log('Atomic Kubernetes import, branch review, immutable apply, separate values, and stale-review rejection passed')
 } finally {
   await browser.close()
   for (const namespace of namespaces) kubectl('delete', 'namespace', namespace, '--ignore-not-found', '--wait=false')

@@ -19,6 +19,12 @@ RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry 
     cp /build/target/release/deplj /build/deplj && \
     cp /build/target/release/deplj-host-helper /build/deplj-host-helper
 
+FROM scratch AS full-preview
+COPY --from=backend /build/deplj /bin/deplj
+COPY --from=backend /build/deplj-host-helper /bin/deplj-host-helper
+COPY --from=frontend /build/frontend/dist /frontend/dist
+COPY deploy/full/ /deploy/full/
+
 FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
 LABEL org.opencontainers.image.title="DEPLj" \
       org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \

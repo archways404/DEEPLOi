@@ -15,6 +15,14 @@ Preflight is safe to run without root. It reads operating-system, cgroup, resour
 
 ## Run the preview control plane on the host
 
+`full-preview` is an explicit build target for a version-matched bundle containing both binaries, the built UI, and the service files. Export it from the repository checkout:
+
+```sh
+docker buildx build --platform linux/amd64 --target full-preview --output type=local,dest=./deploy/lab/artifacts/full-preview-dist .
+```
+
+The exported bundle contains `bin`, `frontend/dist`, and `deploy/full`. Use those paths in the install commands below. The default Docker build target produces DEPLj Connect.
+
 `deplj.service` runs the native control plane as the unprivileged `deplj` account. It binds to loopback, owns its SQLite state under `/var/lib/deplj`, and reads the first-run token and vault key as systemd credentials. It can start when either k3s or the helper is unavailable. Install the `deplj` binary and built UI from the same revision as the helper. The service uses `git` and `kubectl` from the host.
 
 ```sh

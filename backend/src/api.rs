@@ -4325,6 +4325,7 @@ struct ProjectInput {
     group_id: Option<String>,
     repository: RepositoryInput,
     source_strategy: Option<SourceStrategy>,
+    initial_environment: Option<EnvironmentInput>,
 }
 
 #[derive(Deserialize)]
@@ -5322,7 +5323,7 @@ async fn create_project(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     ensure_project_group_exists(&mut tx, input.group_id.as_deref()).await?;
     sqlx::query("INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,private,integration_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
         .bind(&repo_id).bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&now).execute(&mut *tx).await?;
@@ -5332,6 +5333,11 @@ async fn create_project(
         sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES (?,?,1,?,?,?)")
             .bind(Uuid::now_v7().to_string()).bind(&project_id).bind(strategy).bind(&user.user_id).bind(&now).execute(&mut *tx).await?;
     }
+    let initial_environment_id = if let Some(environment) = input.initial_environment {
+        Some(insert_environment(&mut tx, &project_id, environment).await?)
+    } else {
+        None
+    };
     tx.commit().await?;
     audit(
         &state.db,
@@ -5341,10 +5347,13 @@ async fn create_project(
         "project",
         Some(&project_id),
         "success",
-        json!({"slug":input.slug}),
+        json!({"slug":input.slug,"initial_environment_id":initial_environment_id}),
     )
     .await?;
-    Ok((StatusCode::CREATED, axum::Json(json!({"id":project_id}))))
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(json!({"id":project_id,"initial_environment_id":initial_environment_id})),
+    ))
 }
 
 fn validate_project_input(input: &ProjectInput) -> ApiResult<()> {
@@ -5566,7 +5575,7 @@ fn environment_json(r: sqlx::sqlite::SqliteRow) -> Value {
 }
 
 async fn validate_docker_destination_reference(
-    state: &AppState,
+    connection: &mut sqlx::SqliteConnection,
     id: Option<&str>,
 ) -> ApiResult<()> {
     let Some(id) = id.filter(|value| !value.is_empty()) else {
@@ -5574,7 +5583,7 @@ async fn validate_docker_destination_reference(
     };
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM docker_destinations WHERE id=?")
         .bind(id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *connection)
         .await?;
     if exists == 0 {
         return Err(ApiError::bad_request("Docker destination does not exist"));
@@ -5605,13 +5614,16 @@ fn is_system_namespace(namespace: &str) -> bool {
 }
 
 async fn validate_environment_placement_reference(
-    state: &AppState,
+    connection: &mut sqlx::SqliteConnection,
     input: &EnvironmentInput,
 ) -> ApiResult<()> {
     match environment_runtime_engine(input) {
         "docker" => {
-            validate_docker_destination_reference(state, input.docker_destination_id.as_deref())
-                .await
+            validate_docker_destination_reference(
+                connection,
+                input.docker_destination_id.as_deref(),
+            )
+            .await
         }
         "kubernetes" => {
             let cluster_id = input
@@ -5621,7 +5633,7 @@ async fn validate_environment_placement_reference(
                 .ok_or_else(|| ApiError::bad_request("Select a Kubernetes cluster"))?;
             let cluster = sqlx::query("SELECT status,ownership_class FROM clusters WHERE id=?")
                 .bind(cluster_id)
-                .fetch_optional(&state.db)
+                .fetch_optional(&mut *connection)
                 .await?;
             let Some(cluster) = cluster else {
                 return Err(ApiError::bad_request("Kubernetes cluster does not exist"));
@@ -5640,7 +5652,7 @@ async fn validate_environment_placement_reference(
                     .as_deref()
                     .map(str::trim)
                     .unwrap_or_default();
-                if !has_applied_namespace_grant(&state.db, cluster_id, namespace).await? {
+                if !has_applied_namespace_grant(&mut *connection, cluster_id, namespace).await? {
                     return Err(ApiError::conflict(
                         "Review and apply the managed namespace grant before saving this placement",
                     ));
@@ -5799,20 +5811,10 @@ async fn create_environment(
     axum::Json(i): axum::Json<EnvironmentInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
-    if let Some(limits) = &i.resource_limits {
-        crate::runtime::validate_resource_limits(limits)
-            .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    }
-    validate_environment(&i)?;
-    validate_environment_placement_reference(&state, &i).await?;
-    let id = Uuid::now_v7().to_string();
-    let now = Utc::now().to_rfc3339();
     let runtime_engine = environment_runtime_engine(&i).to_owned();
-    let docker_destination_id = optional_nonempty(i.docker_destination_id);
-    let cluster_id = optional_nonempty(i.cluster_id);
-    let kubernetes_namespace = optional_nonempty(i.kubernetes_namespace);
-    sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,trigger_mode,auto_deploy,approval_required,preview_policy,health_path,readiness_timeout_seconds,retention_count,resource_limits_json,runtime_engine,docker_destination_id,cluster_id,kubernetes_namespace,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&runtime_engine).bind(docker_destination_id).bind(cluster_id).bind(kubernetes_namespace).bind(&now).bind(&now).execute(&state.db).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let id = insert_environment(&mut tx, &project_id, i).await?;
+    tx.commit().await?;
     audit(
         &state.db,
         "user",
@@ -5827,6 +5829,28 @@ async fn create_environment(
     Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
 }
 
+async fn insert_environment(
+    connection: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    i: EnvironmentInput,
+) -> ApiResult<String> {
+    if let Some(limits) = &i.resource_limits {
+        crate::runtime::validate_resource_limits(limits)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    }
+    validate_environment(&i)?;
+    validate_environment_placement_reference(connection, &i).await?;
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    let runtime_engine = environment_runtime_engine(&i).to_owned();
+    let docker_destination_id = optional_nonempty(i.docker_destination_id);
+    let cluster_id = optional_nonempty(i.cluster_id);
+    let kubernetes_namespace = optional_nonempty(i.kubernetes_namespace);
+    sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,trigger_mode,auto_deploy,approval_required,preview_policy,health_path,readiness_timeout_seconds,retention_count,resource_limits_json,runtime_engine,docker_destination_id,cluster_id,kubernetes_namespace,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(project_id).bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&runtime_engine).bind(docker_destination_id).bind(cluster_id).bind(kubernetes_namespace).bind(&now).bind(&now).execute(connection).await?;
+    Ok(id)
+}
+
 async fn update_environment(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -5839,17 +5863,19 @@ async fn update_environment(
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
     }
     validate_environment(&i)?;
-    validate_environment_placement_reference(&state, &i).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    validate_environment_placement_reference(&mut tx, &i).await?;
     let now = Utc::now().to_rfc3339();
     let runtime_engine = environment_runtime_engine(&i).to_owned();
     let docker_destination_id = optional_nonempty(i.docker_destination_id);
     let cluster_id = optional_nonempty(i.cluster_id);
     let kubernetes_namespace = optional_nonempty(i.kubernetes_namespace);
     let changed=sqlx::query("UPDATE environments SET name=?,slug=?,branch_pattern=?,trigger_mode=?,auto_deploy=?,approval_required=?,preview_policy=?,health_path=?,readiness_timeout_seconds=?,retention_count=?,resource_limits_json=?,runtime_engine=?,docker_destination_id=?,cluster_id=?,kubernetes_namespace=?,updated_at=? WHERE id=?")
-        .bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&runtime_engine).bind(docker_destination_id).bind(cluster_id).bind(kubernetes_namespace).bind(&now).bind(&id).execute(&state.db).await?.rows_affected();
+        .bind(i.name.trim()).bind(&i.slug).bind(i.branch_pattern.trim()).bind(i.trigger_mode.as_deref().unwrap_or("push")).bind(i.auto_deploy.unwrap_or(false)).bind(i.approval_required.unwrap_or(true)).bind(i.preview_policy.as_deref().unwrap_or("candidate")).bind(i.health_path.as_deref().unwrap_or("/health")).bind(i.readiness_timeout_seconds.unwrap_or(120)).bind(i.retention_count.unwrap_or(5)).bind(i.resource_limits.unwrap_or(json!({})).to_string()).bind(&runtime_engine).bind(docker_destination_id).bind(cluster_id).bind(kubernetes_namespace).bind(&now).bind(&id).execute(&mut *tx).await?.rows_affected();
     if changed == 0 {
         return Err(ApiError::not_found("Environment not found"));
     }
+    tx.commit().await?;
     audit(
         &state.db,
         "user",
@@ -8135,6 +8161,7 @@ mod tests {
                 integration_id: None,
             },
             source_strategy: None,
+            initial_environment: None,
         };
         assert!(validate_project_input(&input).is_ok());
         input.repository.clone_url = "https://github.com@attacker.example/acme/api.git".into();

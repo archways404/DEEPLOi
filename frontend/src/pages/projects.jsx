@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useOutletContext, useParams, useSearchParams, Link } from "react-router";
 import {
@@ -95,6 +95,12 @@ export function ProjectsPage() {
 
 const strategyOptions = [
   {
+    value: "kubernetes",
+    label: "Kubernetes",
+    detail: "Review deplj.yaml from a GitHub branch and deploy to a connected cluster.",
+    icon: CloudCog,
+  },
+  {
     value: "image",
     label: "Container image",
     detail: "Pull a digest-pinned OCI image without rebuilding it.",
@@ -127,7 +133,6 @@ export function ImportProjectPage() {
   const groupId = searchParams.get("group");
   const group = useQuery({ queryKey: ["project-groups", groupId], queryFn: () => queries.projectGroup(groupId), enabled: Boolean(groupId) });
   const client = useQueryClient();
-  const createdSource = useRef(null);
   const [step, setStep] = useState(1);
   const [form, setForm] = useState({
     name: "",
@@ -136,7 +141,7 @@ export function ImportProjectPage() {
     repository: "",
     clone_url: "",
     default_branch: "main",
-    strategy: ["image", "dockerfile", "compose", "command"].includes(requestedStrategy) ? requestedStrategy : "dockerfile",
+    strategy: strategyOptions.some((option) => option.value === requestedStrategy) ? requestedStrategy : "dockerfile",
     image: "",
     dockerfile: "Dockerfile",
     context: ".",
@@ -151,8 +156,25 @@ export function ImportProjectPage() {
     environment_name: "Production",
     environment_slug: "production",
     branch_pattern: "main",
+    cluster_id: "",
+    kubernetes_namespace: null,
+    private: false,
+    integration_id: "",
   });
   const [error, setError] = useState(null);
+  const [grantedTarget, setGrantedTarget] = useState(null);
+  const kubernetes = form.strategy === "kubernetes";
+  const imageSource = form.strategy === "image";
+  const clusterQuery = useQuery({ queryKey: ["clusters"], queryFn: queries.clusters, enabled: kubernetes });
+  const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: !imageSource && form.private });
+  const connected = (clusterQuery.data?.items || []).filter((cluster) => cluster.status === "connected");
+  const clusterId = form.cluster_id || (connected.length === 1 ? connected[0].id : "");
+  const cluster = connected.find((item) => item.id === clusterId);
+  const namespace = (form.kubernetes_namespace ?? `${form.slug.slice(0, 62 - form.environment_slug.length).replace(/-+$/, "")}-${form.environment_slug}`).trim();
+  const grantKey = `${clusterId}:${namespace}`;
+  const validNamespace = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace)
+    && !namespace.startsWith("kube-") && !["default", "deplj-system", "deplj-system-acceptance"].includes(namespace);
+  const placementReady = Boolean(cluster && validNamespace && (cluster.ownership_class !== "managed" || grantedTarget === grantKey));
   function sourceSlug(name) {
     const part = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const prefix = groupId ? part(group.data?.project.name || "").slice(0, 24).replace(/-$/, "") || `project-${groupId.slice(-8)}` : "";
@@ -207,8 +229,7 @@ export function ImportProjectPage() {
           runtime_port: port,
         },
       };
-      const imageSource = form.strategy === "image";
-      const project = createdSource.current || await api("/projects", {
+      return api("/projects", {
         method: "POST",
         body: {
           name: form.name,
@@ -220,35 +241,32 @@ export function ImportProjectPage() {
             name: imageSource ? form.image.split("@sha256:")[0] : form.repository,
             clone_url: imageSource ? `oci://${form.image.trim()}` : form.clone_url,
             default_branch: imageSource ? "digest" : form.default_branch,
-            private: false,
+            private: !imageSource && form.private,
+            integration_id: !imageSource && form.private ? form.integration_id || null : null,
           },
-          source_strategy: strategies[form.strategy],
+          source_strategy: kubernetes ? null : strategies[form.strategy],
+          initial_environment: {
+            name: form.environment_name,
+            slug: form.environment_slug,
+            branch_pattern: imageSource ? "image" : form.branch_pattern,
+            trigger_mode: imageSource ? "manual" : "push",
+            auto_deploy: !kubernetes && !imageSource && form.environment_slug !== "production",
+            approval_required: kubernetes || form.environment_slug === "production",
+            ...(kubernetes ? { runtime_engine: "kubernetes", cluster_id: clusterId, kubernetes_namespace: namespace } : {}),
+          },
         },
       });
-      createdSource.current = project;
-      await api(`/projects/${project.id}/environments`, {
-        method: "POST",
-        body: {
-          name: form.environment_name,
-          slug: form.environment_slug,
-          branch_pattern: imageSource ? "image" : form.branch_pattern,
-          trigger_mode: imageSource ? "manual" : "push",
-          auto_deploy: !imageSource && form.environment_slug !== "production",
-          approval_required: form.environment_slug === "production",
-          preview_policy: "candidate",
-          health_path: "/health",
-          readiness_timeout_seconds: 120,
-          retention_count: 5,
-          resource_limits: {},
-        },
-      });
-      return project;
     },
     onSuccess: (project) => {
       void client.invalidateQueries({ queryKey: ["projects"] });
       void client.invalidateQueries({ queryKey: ["project-groups"] });
       void client.invalidateQueries({ queryKey: ["dashboard"] });
-      navigate(groupId ? `/projects/${project.id}/environments` : `/projects/${project.id}`);
+      void client.invalidateQueries({ queryKey: ["environments"] });
+      if (kubernetes) {
+        navigate(`/clusters?plan=true&environment=${encodeURIComponent(project.initial_environment_id)}`);
+      } else {
+        navigate(groupId ? `/projects/${project.id}/environments` : `/projects/${project.id}`);
+      }
     },
   });
   function next() {
@@ -262,10 +280,18 @@ export function ImportProjectPage() {
       return setError(form.strategy === "image"
         ? "Enter a project name and an OCI image pinned by a full sha256 digest."
         : "Project name and repository details are required.");
-    if (step === 2 && (!form.runtime_port || Number(form.runtime_port) < 1))
+    if (step === 2 && !kubernetes && (!form.runtime_port || Number(form.runtime_port) < 1 || Number(form.runtime_port) > 65535))
       return setError("Choose a valid container port.");
     if (step === 2 && form.strategy === "image" && !/^.+@sha256:[a-fA-F0-9]{64}$/.test(form.image.trim()))
       return setError("Pin the OCI image with its full sha256 digest before continuing.");
+    if (step === 2 && !imageSource && (!form.owner || !form.repository || !form.clone_url)) {
+      setStep(1);
+      return setError("Enter the GitHub repository for this runtime.");
+    }
+    if (step === 3 && (!form.environment_name.trim() || !form.environment_slug.trim() || (!imageSource && !form.branch_pattern.trim())))
+      return setError("Enter the environment name, slug, and branch.");
+    if (step === 3 && kubernetes && !placementReady)
+      return setError("Select a connected cluster and a dedicated namespace with the required access.");
     setStep((current) => current + 1);
   }
   if (groupId && group.isLoading) return <LoadingState label="Loading project" />;
@@ -308,16 +334,13 @@ export function ImportProjectPage() {
         </aside>
         <Card className="p-6 sm:p-8">
           <div className="mb-7">
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">
-              Step {step} of 4
-            </p>
-            <h2 className="mt-2 text-2xl font-semibold">
+            <h2 className="text-2xl font-semibold">
               {
                 [
                   form.strategy === "image" ? "Select an immutable image" : "Connect a repository",
-                  "Choose one strategy",
-                  "Map the first environment",
-                  "Confirm the release model",
+                  "Choose a runtime",
+                  "Configure the first environment",
+                  "Review import",
                 ][step - 1]
               }
             </h2>
@@ -356,6 +379,16 @@ export function ImportProjectPage() {
                 <Input label="Repository" value={form.repository} onChange={(e) => update("repository", e.target.value)} required />
                 <Input className="sm:col-span-2" label="HTTPS clone URL" type="url" value={form.clone_url} onChange={(e) => update("clone_url", e.target.value)} required />
                 <Input label="Default branch" value={form.default_branch} onChange={(e) => update("default_branch", e.target.value)} required />
+                <label className="flex min-h-11 items-center gap-3 text-sm">
+                  <input type="checkbox" className="size-5" checked={form.private} onChange={(event) => update("private", event.target.checked)} />
+                  Private repository
+                </label>
+                {form.private && <SelectField label="GitHub connection" value={form.integration_id}
+                  onChange={(value) => update("integration_id", value)}
+                  options={(integrations.data?.items || []).filter((item) => item.kind === "github").map((item) => ({ value: item.id, label: item.name }))}
+                  hint="Select an existing connection or configure one later in source settings." />}
+                {form.private && integrations.error && <ErrorState error={integrations.error} retry={integrations.refetch} />}
+
               </>}
             </div>
           )}
@@ -384,6 +417,7 @@ export function ImportProjectPage() {
                   </button>
                 ))}
               </div>
+              {kubernetes && <p className="mt-4 text-sm text-muted">Put <code>deplj.yaml</code> at the repository root with digest-pinned images.</p>}
               <div className="mt-6 grid gap-5 sm:grid-cols-2">
                 {form.strategy === "image" && (
                   <Input
@@ -484,10 +518,24 @@ export function ImportProjectPage() {
                 onChange={(e) => update("environment_slug", e.target.value)}
               />
               {form.strategy !== "image" && <Input label="Branch" value={form.branch_pattern} onChange={(e) => update("branch_pattern", e.target.value)} />}
+              {kubernetes && <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
+                <SelectField label="Kubernetes cluster" value={clusterId} onChange={(value) => update("cluster_id", value)}
+                  options={connected.map((item) => ({ value: item.id, label: item.name }))} />
+                <Input label="Dedicated namespace" value={namespace} onChange={(event) => update("kubernetes_namespace", event.target.value)}
+                  maxLength={63} hint={cluster?.ownership_class === "managed" ? "Review the managed grant below." : "Use an existing namespace dedicated to this environment."} />
+                {clusterQuery.error && <ErrorState error={clusterQuery.error} retry={clusterQuery.refetch} />}
+                {!clusterQuery.isPending && !connected.length && <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                  <Link to="/clusters?connect=true" target="_blank" rel="noopener" className="inline-flex min-h-9 items-center text-sm font-semibold text-accent">Connect or test a cluster</Link>
+                  <Button variant="secondary" size="sm" loading={clusterQuery.isFetching} onClick={() => clusterQuery.refetch()}>Refresh clusters</Button>
+                </div>}
+                {cluster?.ownership_class === "managed" && validNamespace && <div className="sm:col-span-2"><NamespaceGrantReview key={grantKey} clusterId={clusterId} namespace={namespace}
+                  onReady={(ready) => setGrantedTarget(ready ? grantKey : null)} /></div>}
+              </div>}
+
               <div className="rounded-[var(--radius-md)] border bg-surface-muted p-4 text-sm">
                 <p className="font-semibold">Promotion policy</p>
                 <p className="mt-2 leading-6 text-muted">
-                  {form.strategy === "image"
+                  {kubernetes ? "Review and apply each Kubernetes deployment from the planner." : form.strategy === "image"
                     ? "Each image digest creates a verified candidate and waits for approval before traffic switches."
                     : "Production creates a verified candidate and waits for approval. Other environment names switch automatically after health checks."}
                 </p>
@@ -504,7 +552,7 @@ export function ImportProjectPage() {
                 />
                 <Review
                   label="Source strategy"
-                  value={titleCase(form.strategy)}
+                  value={kubernetes ? "Kubernetes manifest" : titleCase(form.strategy)}
                   icon={FileCode2}
                 />
                 <Review
@@ -512,25 +560,11 @@ export function ImportProjectPage() {
                   value={`${form.environment_name} from ${form.branch_pattern}`}
                   icon={Settings2}
                 />
-                <Review
-                  label="Container port"
-                  value={form.runtime_port}
-                  icon={NetworkIcon}
-                />
-              </div>
-              <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-sm text-warning">
-                <div className="flex gap-3">
-                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                  <div>
-                    <p className="font-semibold">
-                      External integrations remain capability-gated
-                    </p>
-                    <p className="mt-1 leading-6">
-                      After import, configure any required registry login, Nginx UI, and optional VoidAuth. DEPLj will not report routing or
-                      protection as complete until those systems verify it.
-                    </p>
-                  </div>
-                </div>
+                {kubernetes ? <>
+                  <Review label="Kubernetes cluster" value={cluster?.name} icon={CloudCog} />
+                  <Review label="Manifest namespace" value={namespace} icon={Boxes} />
+                  <Review label="Manifest application name" value={form.slug} icon={FileCode2} />
+                </> : <Review label="Container port" value={form.runtime_port} icon={NetworkIcon} />}
               </div>
             </div>
           )}
@@ -549,6 +583,7 @@ export function ImportProjectPage() {
             ) : (
               <Button
                 loading={mutation.isPending}
+                disabled={kubernetes && !placementReady}
                 onClick={() => mutation.mutate()}
               >
                 Import source
@@ -853,8 +888,8 @@ export function EnvironmentsPage() {
         body: {
           ...form,
           trigger_mode: "push",
-          auto_deploy: form.slug !== "production",
-          approval_required: form.slug === "production",
+          auto_deploy: form.runtime_engine === "docker" && form.slug !== "production",
+          approval_required: form.runtime_engine === "kubernetes" || form.slug === "production",
           preview_policy: "candidate",
           health_path: "/health",
           readiness_timeout_seconds: 120,
@@ -911,6 +946,21 @@ export function EnvironmentsPage() {
   const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected");
   const formCluster = connectedClusters.find((cluster) => cluster.id === form.cluster_id);
   const createNeedsGrant = form.runtime_engine === "kubernetes" && formCluster?.ownership_class === "managed";
+  function openNewEnvironment() {
+    const template = query.data.items.find((item) => item.slug === "production") || query.data.items[0];
+    if (template?.runtime_engine === "kubernetes") {
+      setForm((current) => ({
+        ...current,
+        runtime_engine: "kubernetes",
+        cluster_id: connectedClusters.some((cluster) => cluster.id === template.cluster_id) ? template.cluster_id : "",
+        docker_destination_id: "",
+        kubernetes_namespace: `${project.slug.slice(0, 62 - current.slug.length).replace(/-+$/, "")}-${current.slug}`,
+      }));
+    }
+    setCreateGrantReady(false);
+    mutation.reset();
+    setOpen(true);
+  }
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
@@ -920,7 +970,7 @@ export function EnvironmentsPage() {
             Branches, variables, and runtime placement for this source.
           </p>
         </div>
-        <Button onClick={() => setOpen(true)}>
+        <Button onClick={openNewEnvironment}>
           <Plus className="size-4" />
           Add environment
         </Button>
@@ -935,24 +985,24 @@ export function EnvironmentsPage() {
                   {item.branch_pattern}
                 </p>
               </div>
-              <Status value={item.auto_deploy ? "active" : "pending"} />
+              {item.runtime_engine !== "kubernetes" && <Status value={item.auto_deploy ? "active" : "pending"} />}
             </div>
             <dl className="mt-5 grid grid-cols-2 gap-4 text-sm">
               <div>
                 <dt className="text-xs text-muted">Trigger</dt>
                 <dd className="mt-1 font-medium">
-                  {titleCase(item.trigger_mode)}
+                  {item.runtime_engine === "kubernetes" && item.trigger_mode === "push" ? "Push prepares a review" : titleCase(item.trigger_mode)}
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-muted">Switch</dt>
+                <dt className="text-xs text-muted">{item.runtime_engine === "kubernetes" ? "Apply" : "Switch"}</dt>
                 <dd className="mt-1 font-medium">
-                  {item.approval_required
+                  {item.runtime_engine === "kubernetes" ? "Manual review" : item.approval_required
                     ? "Manual approval"
                     : "Health-gated automatic"}
                 </dd>
               </div>
-              <div>
+              {item.runtime_engine !== "kubernetes" && <><div>
                 <dt className="text-xs text-muted">Readiness</dt>
                 <dd className="mt-1 font-medium">
                   {item.readiness_timeout_seconds}s
@@ -963,7 +1013,7 @@ export function EnvironmentsPage() {
                 <dd className="mt-1 font-medium">
                   {item.retention_count} releases
                 </dd>
-              </div>
+              </div></>}
               <div>
                 <dt className="text-xs text-muted">Runtime</dt>
                 <dd className="mt-1 flex items-center gap-2 font-medium">
