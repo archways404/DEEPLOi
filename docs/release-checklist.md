@@ -1,6 +1,18 @@
 # 1.0.0 release checklist
 
-This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
+This checklist governs the initial DEPLj Connect release. The planned public candidate is `1.0.0-rc.1`. DEPLj Full remains a [separate preview](deplj-full.md).
+
+## Release candidate status
+
+Historical checks below record evidence from earlier candidates. The Linux AMD64 and ARM64 Kubernetes acceptance noted below ran on `36a0665`. The current changes include a new SQLite migration, project and branch variable scopes, and console updates. Before tagging stable, capture fresh evidence on one clean release commit.
+
+- [ ] Build the final Linux AMD64 and ARM64 images from that commit. Record the commit and each image digest.
+- [ ] Run the required live acceptance on the final images, including fresh owner setup, an upgrade from pre-variable-scope data, and a clean-volume restore with the matching master key.
+- [ ] Deploy a real Docker or Compose workload on the final build and verify project defaults, branch values, environment overrides, and preservation of prior release snapshots.
+- [ ] Repeat the dependency and repository checks on the exact build and align the changelog, install documentation, image references, and release notes.
+- [ ] Verify the registry platform list. The current GitHub release workflow builds on Ubuntu without a platform matrix. Configure and verify ARM64 publication before advertising ARM64 registry support.
+
+The [release workflow](../.github/workflows/release.yml) currently publishes stable version tags. A public candidate needs its own versioned artifacts or a prerelease workflow. Only mark the stable release ready when the required checks pass on the exact commit being tagged.
 
 ## Automated gates
 

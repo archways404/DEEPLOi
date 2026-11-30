@@ -4,6 +4,8 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 
 ## Unreleased
 
+- Added a bulk `.env` editor for encrypted Docker and Compose variables. Project and source defaults can be overridden per branch and environment. Each release records the versions it uses.
+- Enabled project creation, editing, and source organization in the demo. Simplified route details and runtime log overlays, and fixed Activity when no job is selected.
 - Added Kubernetes repository import with branch and namespace placement. Source creation and the first environment commit together.
 - Kubernetes project environments can prepare and apply reviewed `deplj.yaml` manifests from their configured GitHub branch. Signed pushes prepare an exact-commit review, and applying it records the source commit with the application.
 - Added projects that group repositories and images, with scoped environment settings and release history alongside the global Overview.

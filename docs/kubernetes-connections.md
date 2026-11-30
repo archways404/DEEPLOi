@@ -1,6 +1,6 @@
 # Kubernetes connection security and ownership
 
-DEPLj treats every cluster connected through the current UI and API as an **external** ownership boundary. `kubernetes` is the workload engine; `distribution` records the observed or operator-selected distribution such as `k3s`, `rke2`, `microk8s`, `eks`, or `generic`. This avoids turning each distribution into a different deployment model and leaves a distinct lifecycle contract for a future DEPLj-managed cluster installer.
+DEPLj Connect treats clusters you add through **Connect cluster** as externally owned. The workload engine is Kubernetes across distributions. The connection record stores the observed or operator-selected distribution, such as `k3s`, `rke2`, `microk8s`, `eks`, or `generic`. The separate [DEPLj Full preview](deplj-full.md) uses a managed-host registration flow.
 
 The initial connection form records an operator-selected hint. **Test connection** then reads the Kubernetes server version and, when authorized, bounded node metadata. Strong k3s, RKE2, k0s, MicroK8s, Talos, EKS, AKS, and GKE signals replace the hint. If no strong signal exists, DEPLj preserves a non-generic operator selection as unverified or reports `generic` with unknown confidence. The connection capability record exposes the classification source and whether node inventory was authorized; it does not persist arbitrary node labels or operating-system metadata.
 
