@@ -241,6 +241,11 @@ impl ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
+        if error.is::<crate::host_acceptance::ServiceNotReady>()
+            || error.is::<crate::host_protocol::HostOperationInProgress>()
+        {
+            return Self::conflict(error.to_string());
+        }
         tracing::error!(%error, "request failed");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -1424,13 +1429,9 @@ async fn managed_host_verify(
     axum::Json(input): axum::Json<VerifyInstallInput>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, true).await?;
-    match host_client::request(HostOperation::VerifyInstall(input)).await {
-        Ok(result) => Ok(axum::Json(result)),
-        Err(error) if error.is::<crate::host_acceptance::ServiceNotReady>() => {
-            Err(ApiError::conflict(error.to_string()))
-        }
-        Err(error) => Err(error.into()),
-    }
+    Ok(axum::Json(
+        host_client::request(HostOperation::VerifyInstall(input)).await?,
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize)]

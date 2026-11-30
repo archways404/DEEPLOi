@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::host_acceptance::{ServiceNotReady, VerifyInstallInput, verify_install};
@@ -18,6 +19,22 @@ pub const HOST_PROTOCOL: &str = "deplj.host.v1";
 pub const HOST_SOCKET: &str = "/run/deplj/host-helper.sock";
 pub const HOST_CONFIG: &str = "/etc/deplj/host-helper.json";
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
+static HOST_MUTATION: Mutex<()> = Mutex::const_new(());
+
+#[derive(Debug)]
+pub(crate) struct HostOperationInProgress;
+
+impl HostOperationInProgress {
+    pub(crate) const CODE: &'static str = "host_operation_in_progress";
+}
+
+impl std::fmt::Display for HostOperationInProgress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("A managed host operation is in progress. Retry after it finishes.")
+    }
+}
+
+impl std::error::Error for HostOperationInProgress {}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +59,19 @@ pub enum HostOperation {
 }
 
 impl HostOperation {
+    pub(crate) fn changes_host(&self) -> bool {
+        match self {
+            Self::Status | Self::Preflight | Self::PlanInstall(_) | Self::PlanNamespaceGrant(_) => {
+                false
+            }
+            Self::ExecuteInstall(_)
+            | Self::VerifyInstall(_)
+            | Self::ProvisionCredentials(_)
+            | Self::CompleteRegistration(_)
+            | Self::ApplyNamespaceGrant(_) => true,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Status => "status",
@@ -116,6 +146,10 @@ pub fn handle_request(bytes: &[u8]) -> HostResponse {
 }
 
 pub async fn handle_request_async(bytes: &[u8]) -> HostResponse {
+    handle_request_with_mutation_lock(bytes, &HOST_MUTATION).await
+}
+
+async fn handle_request_with_mutation_lock(bytes: &[u8], mutation: &Mutex<()>) -> HostResponse {
     if bytes.len() > MAX_REQUEST_BYTES {
         return HostResponse::too_large();
     }
@@ -139,6 +173,20 @@ pub async fn handle_request_async(bytes: &[u8]) -> HostResponse {
     if Uuid::parse_str(&request.request_id).is_err() {
         return HostResponse::error(None, "invalid_request_id", "request_id must be a UUID");
     }
+    let _mutation_guard = if request.operation.changes_host() {
+        match mutation.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                return HostResponse::error(
+                    Some(request.request_id),
+                    HostOperationInProgress::CODE,
+                    HostOperationInProgress.to_string(),
+                );
+            }
+        }
+    } else {
+        None
+    };
     match request.operation {
         HostOperation::ExecuteInstall(input) => match execute_install_bootstrap(input).await {
             Ok(result) => match serde_json::to_value(result) {
@@ -386,6 +434,23 @@ mod tests {
         let response = handle_request_async(request).await;
         assert!(!response.ok);
         assert_eq!(response.error.unwrap().code, "install_bootstrap_failed");
+    }
+
+    #[tokio::test]
+    async fn simultaneous_host_mutations_conflict_while_status_remains_available() {
+        let mutation = Mutex::new(());
+        let guard = mutation.lock().await;
+        let verify = br#"{"protocol":"deplj.host.v1","request_id":"018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0001","operation":{"verify_install":{"operation_id":"invalid","plan_id":"invalid","confirmation":"invalid"}}}"#;
+        let response = handle_request_with_mutation_lock(verify, &mutation).await;
+        assert_eq!(response.error.unwrap().code, HostOperationInProgress::CODE);
+        assert!(
+            handle_request_with_mutation_lock(&request("status"), &mutation)
+                .await
+                .ok
+        );
+        drop(guard);
+        let response = handle_request_with_mutation_lock(verify, &mutation).await;
+        assert_eq!(response.error.unwrap().code, "install_acceptance_failed");
     }
 
     #[test]

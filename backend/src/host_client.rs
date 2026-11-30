@@ -52,12 +52,10 @@ async fn request_unix(operation: HostOperation) -> Result<Value> {
     };
 
     let request_id = uuid::Uuid::now_v7().to_string();
-    let timeout = match &operation {
-        HostOperation::Status
-        | HostOperation::Preflight
-        | HostOperation::PlanInstall(_)
-        | HostOperation::PlanNamespaceGrant(_) => Duration::from_secs(15),
-        _ => HOST_MUTATION_TIMEOUT,
+    let timeout = if operation.changes_host() {
+        HOST_MUTATION_TIMEOUT
+    } else {
+        Duration::from_secs(15)
     };
     let request = HostRequest {
         protocol: HOST_PROTOCOL.into(),
@@ -103,6 +101,9 @@ async fn request_unix(operation: HostOperation) -> Result<Value> {
             .context("host-helper returned no error detail")?;
         if error.code == crate::host_acceptance::ServiceNotReady::CODE {
             return Err(crate::host_acceptance::ServiceNotReady.into());
+        }
+        if error.code == crate::host_protocol::HostOperationInProgress::CODE {
+            return Err(crate::host_protocol::HostOperationInProgress.into());
         }
         bail!("host-helper {}: {}", error.code, error.message);
     }
