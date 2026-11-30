@@ -128,6 +128,7 @@ export function ApplicationsPage() {
 
 function DeployApplicationDialog({ open, onClose }) {
   const paths = [
+    { title: 'Image on Kubernetes', detail: 'Start a single instance on a connected cluster and review the generated resources before applying.', icon: CloudCog, href: '/clusters?plan=image', runtime: 'Kubernetes' },
     { title: 'Container image', detail: 'Pull and verify an immutable OCI image without rebuilding it.', icon: Package, href: '/projects/import?strategy=image', runtime: 'Docker' },
     { title: 'Git repository', detail: 'Build a Dockerfile or generate an auditable container from source.', icon: GitBranch, href: '/projects/import?strategy=dockerfile', runtime: 'Docker' },
     { title: 'Docker Compose', detail: 'Parse a multi-service Compose model and choose which services receive traffic.', icon: Boxes, href: '/projects/import?strategy=compose', runtime: 'Docker' },

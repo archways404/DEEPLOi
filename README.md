@@ -2,7 +2,7 @@
 
 DEPLj is a self-hosted deployment control plane for Docker and Kubernetes environments. It turns Git repositories, Compose applications, reviewed Kubernetes manifests, and immutable OCI images into observable releases while keeping development and production policies distinct and external infrastructure explicitly verified.
 
-Version 1.0.0 is the first production-ready DEPLj release. Its reproducible disposable lab covers direct and remote Docker, Compose, private GitHub source, immutable OCI images, k3s/Kubernetes, managed Nginx UI ingress, fail-closed VoidAuth guidance, recovery, observability, and the audited host trust boundary.
+Version 1.0.0 is the first production release target. The disposable lab covers Docker, Compose, private GitHub source, immutable OCI images, k3s/Kubernetes, Nginx UI ingress, VoidAuth guidance, recovery, and observability. The release checklist records the gates for each candidate.
 
 The shipped distribution remains **DEPLj Connect**. The separate **DEPLj Full** host lifecycle is under active development; its implemented foundation includes a non-mutating, fail-closed Linux preflight and a peer-authenticated, typed local helper protocol with no arbitrary command channel. It is not yet a managed-k3s installer. See [`docs/deplj-full.md`](docs/deplj-full.md).
 
@@ -115,6 +115,14 @@ Existing cluster workloads are discovered automatically and appear alongside Doc
 
 Demo mode also seeds one intentional release, runtime, route, cluster, and background-job failure. The Issues queue ranks those signals together and each recovery action selects the exact release timeline, runtime terminal, route, cluster, or durable job. Run `npm run test:acceptance:issue-recovery` from `frontend/` against a fresh demo instance to exercise the complete triage path.
 
+### Deploy a container image
+
+In **Applications → Deploy application → Image on Kubernetes**, select a cluster that has passed **Test connection**. Enter an application name, a digest-pinned OCI image, and an optional container port. Use a dedicated namespace that already exists on the target cluster. When the namespace field is blank, the planner uses the application name. A port creates an internal Kubernetes Service. The guided flow starts one stateless instance.
+
+Select **Validate and render** to review the namespace controls and generated resources, then **Apply to cluster**. Follow the rollout under **Kubernetes → Managed applications**. Use **Edit manifest** to continue from the same draft with custom components, storage, health checks, or scaling. A DEPLj-managed preview cluster uses the project environment and reviewed namespace grant flow.
+
+To run the image on a standalone Docker engine, choose **Container image** from the same deployment menu.
+
 ### Multi-component application plans
 
 Choose **Plan application** to validate a `deplj.io/v1alpha1` `Application` document and inspect the Kubernetes resources DEPLj would create. The constrained schema deliberately rejects unknown or privileged fields. After validation, guided per-component controls can switch a stateless service between **Single instance**, **Fixed replicas**, and **Automatic scaling**, including replica bounds, utilization targets, and CPU or memory requests and limits. Those controls round-trip through the backend YAML parser and the same strict validation path; the advanced manifest editor remains the source of truth. Each service declares its own image, dependencies, ports, environment, secrets, storage, health check, and lifecycle role:
@@ -189,7 +197,7 @@ The Nginx UI service token needs `api:read` for connection checks and `api:write
 1. Generate a 32-byte master key and base64-encode it. Store it in a Portainer environment variable named `DEPLJ_MASTER_KEY` or use the file-secret form in the root `compose.yaml`.
 2. Generate a separate random first-run token of at least 24 characters. Set `DEPLJ_SETUP_TOKEN` in Portainer, then enter the same value once when claiming the installation. It is not persisted in the browser or database.
 3. Edit `DEPLJ_PUBLIC_URL` and `DEPLJ_HOST_ADDRESS` in `deploy/portainer/compose.yaml`. The host address must be reachable from DEPLj and the Nginx UI machine; it normally must not be `127.0.0.1`. If Docker cannot bind that advertised address, set `DEPLJ_DOCKER_BIND_ADDRESS=0.0.0.0` and firewall the managed port range to trusted ingress only.
-4. Pin `image` to a released version. Do not use `latest` for production.
+4. Use the published version of `ghcr.io/archways404/deplj`. Configure registry access in Portainer when the package is private. To test a local build, load its image onto the target Docker engine and set `DEPLJ_IMAGE` to that exact local tag.
 5. Deploy the stack and put port 8080 behind the existing TLS proxy.
 6. Complete owner setup, then open Settings and resolve every required readiness item.
 

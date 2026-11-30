@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 #[cfg(any(unix, test))]
 use serde::Deserialize;
 use serde_json::Value;
+use std::time::Duration;
 
 use crate::host_protocol::HostOperation;
 
@@ -12,6 +13,7 @@ use crate::host_protocol::{HOST_PROTOCOL, HOST_SOCKET, HostRequest};
 
 #[cfg(unix)]
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+pub const HOST_MUTATION_TIMEOUT: Duration = Duration::from_secs(900);
 
 #[cfg(any(unix, test))]
 #[derive(Deserialize)]
@@ -44,14 +46,19 @@ pub async fn request(operation: HostOperation) -> Result<Value> {
 
 #[cfg(unix)]
 async fn request_unix(operation: HostOperation) -> Result<Value> {
-    use std::time::Duration;
-
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::UnixStream,
     };
 
     let request_id = uuid::Uuid::now_v7().to_string();
+    let timeout = match &operation {
+        HostOperation::Status
+        | HostOperation::Preflight
+        | HostOperation::PlanInstall(_)
+        | HostOperation::PlanNamespaceGrant(_) => Duration::from_secs(15),
+        _ => HOST_MUTATION_TIMEOUT,
+    };
     let request = HostRequest {
         protocol: HOST_PROTOCOL.into(),
         request_id: request_id.clone(),
@@ -59,7 +66,7 @@ async fn request_unix(operation: HostOperation) -> Result<Value> {
     };
     let mut encoded = serde_json::to_vec(&request).context("serialize host-helper request")?;
     encoded.push(b'\n');
-    let response = tokio::time::timeout(Duration::from_secs(900), async {
+    let response = tokio::time::timeout(timeout, async {
         let mut stream = UnixStream::connect(HOST_SOCKET)
             .await
             .context("connect to the DEPLj Full host helper")?;

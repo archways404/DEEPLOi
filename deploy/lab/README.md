@@ -38,6 +38,8 @@ Set-Location frontend
 npm run test:acceptance:kubernetes-ui
 ```
 
+Run the guided deployment gate from the same directory with `npm run test:acceptance:guided-kubernetes`. It adds a temporary Connect connection to the lab, proves the missing-namespace error, deploys a digest-pinned non-root HTTP container, and checks Kubernetes field ownership. It disconnects the temporary connection and verifies that the workload still runs before removing its own namespace. For a native loopback control plane, set `DEPLJ_GUIDED_K3S_ADDRESS` to the lab's published k3s address.
+
 To prove the public Git/Dockerfile path against the separate Linux daemon, run from the repository root:
 
 ```powershell

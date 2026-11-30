@@ -2,6 +2,8 @@
 
 DEPLj gives each Kubernetes environment a dedicated non-system namespace and renders a reviewable safety plan with every application. The same resources pass through server-side dry run, non-forcing apply, desired-hash recording, and field-ownership observation as the application workloads.
 
+Provision the namespace before deploying. On an external cluster, a cluster administrator creates it and grants DEPLj credentials access to its workload and safety resources. A Full preview cluster uses the reviewed namespace grant. The workload apply leaves the Namespace object itself under the administrator or helper's ownership. If the namespace is missing, the dry run blocks the operation and identifies the prerequisite.
+
 ## Workload identity and RBAC
 
 Every application receives a `<application>-runtime` ServiceAccount. Deployments, StatefulSets, and migration Jobs select it explicitly and set `automountServiceAccountToken: false`. DEPLj also renders an empty namespace Role and RoleBinding named `<application>-no-api-access`. This makes the default permission boundary inspectable without granting Kubernetes API access.
@@ -42,4 +44,4 @@ The central encrypted secret catalog and a future explicit Kubernetes secret-syn
 
 ## Protected namespaces
 
-Planning rejects `default`, `deplj-system`, Kubernetes system namespaces, and any namespace beginning with `kube-`. Environment-bound applies additionally require an exact match between the environment's dedicated namespace and the manifest namespace.
+Planning rejects `default`, the DEPLj system and acceptance namespaces, and any namespace beginning with `kube-`. Environment-bound applies require an exact match between the environment's dedicated namespace and the manifest namespace.

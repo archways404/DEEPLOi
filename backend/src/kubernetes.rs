@@ -1,9 +1,8 @@
-use std::{collections::BTreeMap, fs, time::Duration};
+use std::{collections::BTreeMap, fs, io::Write, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use serde_yaml::Value;
 use sqlx::Row;
-use uuid::Uuid;
 
 use crate::{AppState, adapters};
 
@@ -168,32 +167,29 @@ pub async fn run_kubectl(
     .context("stored kubeconfig is not safe to execute")?;
     let runtime_dir = state.config.data_dir.join("runtime");
     fs::create_dir_all(&runtime_dir)?;
-    let path = runtime_dir.join(format!("kubeconfig-{}.yaml", Uuid::now_v7()));
-    fs::write(&path, plaintext.as_slice())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    let mut kubeconfig = tempfile::Builder::new()
+        .prefix("kubeconfig-")
+        .suffix(".yaml")
+        .tempfile_in(&runtime_dir)?;
+    kubeconfig.write_all(&plaintext)?;
+    drop(plaintext);
 
     let mut args = vec![
         "--kubeconfig".to_owned(),
-        path.to_string_lossy().into_owned(),
+        kubeconfig.path().to_string_lossy().into_owned(),
     ];
     if let Some(context) = row.get::<Option<String>, _>("context_name") {
         args.extend(["--context".to_owned(), context]);
     }
     args.extend_from_slice(command_args);
-    let result = adapters::run_safe(
+    adapters::run_safe(
         "kubectl",
         &args,
         &state.config.data_dir,
         &BTreeMap::new(),
         timeout,
     )
-    .await;
-    let _ = fs::remove_file(&path);
-    result
+    .await
 }
 
 pub async fn apply_manifest(
@@ -204,8 +200,11 @@ pub async fn apply_manifest(
 ) -> Result<adapters::CommandOutput> {
     let runtime_dir = state.config.data_dir.join("runtime");
     fs::create_dir_all(&runtime_dir)?;
-    let path = runtime_dir.join(format!("application-{}.yaml", Uuid::now_v7()));
-    fs::write(&path, manifest_yaml.as_bytes())?;
+    let mut manifest = tempfile::Builder::new()
+        .prefix("application-")
+        .suffix(".yaml")
+        .tempfile_in(&runtime_dir)?;
+    manifest.write_all(manifest_yaml.as_bytes())?;
     let mut args = vec![
         "apply".to_owned(),
         "--server-side".to_owned(),
@@ -216,12 +215,10 @@ pub async fn apply_manifest(
     }
     args.extend([
         "--filename".to_owned(),
-        path.to_string_lossy().into_owned(),
+        manifest.path().to_string_lossy().into_owned(),
         "--output=name".to_owned(),
     ]);
-    let result = run_kubectl(state, cluster_id, &args, Duration::from_secs(90)).await;
-    let _ = fs::remove_file(path);
-    result
+    run_kubectl(state, cluster_id, &args, Duration::from_secs(90)).await
 }
 
 #[cfg(test)]

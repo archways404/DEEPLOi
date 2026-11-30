@@ -21,9 +21,9 @@ RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry 
 
 FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
 LABEL org.opencontainers.image.title="DEPLj" \
-      org.opencontainers.image.description="Self-hosted single-server deployment control plane" \
+      org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/deplj/deplj"
+      org.opencontainers.image.source="https://github.com/archways404/DEPLj"
 RUN apk add --no-cache ca-certificates curl docker-cli-compose git kubectl tzdata
 WORKDIR /opt/deplj
 COPY --from=backend /build/deplj /usr/local/bin/deplj

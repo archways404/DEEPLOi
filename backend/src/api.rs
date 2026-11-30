@@ -35,7 +35,7 @@ use crate::{
     host_credentials::{CompleteRegistrationInput, ProvisionCredentialsInput},
     host_executor::ExecuteInstallInput,
     host_install::InstallPlanInput,
-    host_namespace::{ApplyNamespaceGrantInput, PlanNamespaceGrantInput},
+    host_namespace::{self, ApplyNamespaceGrantInput, PlanNamespaceGrantInput},
     host_protocol::HostOperation,
     jobs, kubernetes, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
@@ -1555,15 +1555,21 @@ async fn require_managed_namespace_target(
     Ok(())
 }
 
-async fn has_applied_namespace_grant(
-    pool: &sqlx::SqlitePool,
+async fn has_applied_namespace_grant<'connection>(
+    executor: impl sqlx::Executor<'connection, Database = sqlx::Sqlite>,
     cluster_id: &str,
     namespace: &str,
 ) -> ApiResult<bool> {
-    let granted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_namespace_grants WHERE cluster_id=? AND namespace=? AND status='applied'")
+    let plan = host_namespace::plan_namespace_grant(PlanNamespaceGrantInput {
+        cluster_id: cluster_id.to_owned(),
+        namespace: namespace.to_owned(),
+    })?;
+    let granted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_namespace_grants WHERE cluster_id=? AND namespace=? AND status='applied' AND plan_id=? AND manifest_sha256=?")
         .bind(cluster_id)
         .bind(namespace)
-        .fetch_one(pool)
+        .bind(plan.plan_id)
+        .bind(plan.manifest_sha256)
+        .fetch_one(executor)
         .await?;
     Ok(granted > 0)
 }
@@ -1577,12 +1583,12 @@ async fn plan_namespace_grant(
     require_auth(&headers, &state, true).await?;
     let namespace = input.namespace.trim().to_owned();
     require_managed_namespace_target(&state.db, &cluster_id, &namespace).await?;
-    let mut result =
-        host_client::request(HostOperation::PlanNamespaceGrant(PlanNamespaceGrantInput {
-            cluster_id: cluster_id.clone(),
-            namespace: namespace.clone(),
-        }))
-        .await?;
+    let request = PlanNamespaceGrantInput {
+        cluster_id: cluster_id.clone(),
+        namespace: namespace.clone(),
+    };
+    let expected = host_namespace::plan_namespace_grant(request.clone())?;
+    let mut result = host_client::request(HostOperation::PlanNamespaceGrant(request)).await?;
     let object = result
         .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("namespace grant plan was not an object"))?;
@@ -1599,14 +1605,13 @@ async fn plan_namespace_grant(
         .get("manifest_sha256")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("namespace grant plan omitted manifest_sha256"))?;
-    let already_applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_namespace_grants WHERE cluster_id=? AND namespace=? AND status='applied' AND plan_id=? AND manifest_sha256=?")
-        .bind(&cluster_id)
-        .bind(&namespace)
-        .bind(plan_id)
-        .bind(manifest_sha256)
-        .fetch_one(&state.db)
-        .await?;
-    object.insert("already_applied".into(), json!(already_applied > 0));
+    if plan_id != expected.plan_id || manifest_sha256 != expected.manifest_sha256 {
+        return Err(ApiError::conflict(
+            "Update the host helper to the same version as the DEPLj control plane",
+        ));
+    }
+    let already_applied = has_applied_namespace_grant(&state.db, &cluster_id, &namespace).await?;
+    object.insert("already_applied".into(), json!(already_applied));
     Ok(axum::Json(result))
 }
 
@@ -1619,6 +1624,15 @@ async fn apply_namespace_grant(
     let user = require_auth(&headers, &state, true).await?;
     let namespace = input.namespace.trim().to_owned();
     require_managed_namespace_target(&state.db, &cluster_id, &namespace).await?;
+    let expected = host_namespace::plan_namespace_grant(PlanNamespaceGrantInput {
+        cluster_id: cluster_id.clone(),
+        namespace: namespace.clone(),
+    })?;
+    if input.plan_id != expected.plan_id {
+        return Err(ApiError::conflict(
+            "Review the current namespace grant before applying",
+        ));
+    }
     let result = host_client::request(HostOperation::ApplyNamespaceGrant(
         ApplyNamespaceGrantInput {
             cluster_id: cluster_id.clone(),
@@ -1639,6 +1653,9 @@ async fn apply_namespace_grant(
         .get("manifest_sha256")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("namespace grant evidence omitted manifest_sha256"))?;
+    if manifest_sha256 != expected.manifest_sha256 {
+        return Err(anyhow::anyhow!("namespace grant manifest digest mismatch").into());
+    }
     let checks = result.get("checks").cloned().unwrap_or_else(|| json!([]));
     let now = Utc::now().to_rfc3339();
     sqlx::query("INSERT INTO managed_cluster_namespace_grants(cluster_id,namespace,plan_id,manifest_sha256,status,checks_json,applied_at,created_at,updated_at) VALUES (?,?,?,?,'applied',?,?,?,?) ON CONFLICT(cluster_id,namespace) DO UPDATE SET plan_id=excluded.plan_id,manifest_sha256=excluded.manifest_sha256,status='applied',checks_json=excluded.checks_json,last_error=NULL,applied_at=excluded.applied_at,updated_at=excluded.updated_at")
@@ -2052,18 +2069,28 @@ struct ApplyApplicationInput {
 }
 
 async fn validate_application_environment_placement(
-    pool: &sqlx::SqlitePool,
+    connection: &mut sqlx::SqliteConnection,
     environment_id: Option<String>,
     cluster_id: &str,
     application: &str,
     namespace: &str,
 ) -> ApiResult<Option<String>> {
     let Some(environment_id) = environment_id else {
+        let ownership: Option<String> =
+            sqlx::query_scalar("SELECT ownership_class FROM clusters WHERE id=?")
+                .bind(cluster_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+        if ownership.as_deref() == Some("managed") {
+            return Err(ApiError::conflict(
+                "Apply managed Kubernetes applications from an assigned project environment",
+            ));
+        }
         return Ok(None);
     };
     let placement = sqlx::query("SELECT e.runtime_engine,e.cluster_id,e.kubernetes_namespace,p.slug project_slug,c.ownership_class cluster_ownership_class FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.id=?")
         .bind(&environment_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| ApiError::bad_request("Environment does not exist"))?;
     if placement.get::<String, _>("runtime_engine") != "kubernetes" {
@@ -2094,10 +2121,10 @@ async fn validate_application_environment_placement(
         .get::<Option<String>, _>("cluster_ownership_class")
         .as_deref()
         == Some("managed")
-        && !has_applied_namespace_grant(pool, cluster_id, namespace).await?
+        && !has_applied_namespace_grant(&mut *connection, cluster_id, namespace).await?
     {
         return Err(ApiError::conflict(
-            "Grant this managed cluster access to the environment namespace before applying",
+            "Grant this managed cluster current access to the environment namespace before applying",
         ));
     }
     let claimed: Option<String> = sqlx::query_scalar(
@@ -2107,7 +2134,7 @@ async fn validate_application_environment_placement(
     .bind(cluster_id)
     .bind(application)
     .bind(namespace)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *connection)
     .await?;
     if claimed.is_some() {
         return Err(ApiError::conflict(
@@ -2124,16 +2151,6 @@ async fn apply_cluster_application(
     axum::Json(input): axum::Json<ApplyApplicationInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_demo_mutation(&headers, &state).await?;
-    let cluster = sqlx::query("SELECT status FROM clusters WHERE id=?")
-        .bind(&cluster_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
-    if cluster.get::<String, _>("status") != "connected" {
-        return Err(ApiError::conflict(
-            "Test the cluster connection successfully before applying an application",
-        ));
-    }
     let plan = application_manifest::parse_and_plan(&input.manifest)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     if is_system_namespace(&plan.namespace) {
@@ -2141,29 +2158,44 @@ async fn apply_cluster_application(
             "Applications require a dedicated non-system namespace",
         ));
     }
-    let environment_id = validate_application_environment_placement(
-        &state.db,
-        optional_nonempty(input.environment_id),
-        &cluster_id,
-        &plan.application,
-        &plan.namespace,
-    )
-    .await?;
     if !state.config.demo_mode && !plan.production_ready {
         return Err(ApiError::bad_request(
             "Pin every container image by sha256 digest before applying to a real cluster",
         ));
     }
     let hash = hex::encode(Sha256::digest(plan.manifest_yaml.as_bytes()));
-    let existing = sqlx::query("SELECT id,status,manifest_hash,job_id,environment_id FROM kubernetes_applications WHERE cluster_id=? AND application=? AND namespace=?")
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let cluster = sqlx::query("SELECT status FROM clusters WHERE id=?")
+        .bind(&cluster_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    if cluster.get::<String, _>("status") != "connected" {
+        return Err(ApiError::conflict(
+            "Test the cluster connection successfully before applying an application",
+        ));
+    }
+    let environment_id = validate_application_environment_placement(
+        &mut transaction,
+        optional_nonempty(input.environment_id),
+        &cluster_id,
+        &plan.application,
+        &plan.namespace,
+    )
+    .await?;
+    let existing = sqlx::query("SELECT a.id,a.status,a.manifest_hash,a.job_id,a.environment_id,j.status AS job_status FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND a.application=? AND a.namespace=?")
         .bind(&cluster_id)
         .bind(&plan.application)
         .bind(&plan.namespace)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *transaction)
         .await?;
     if let Some(existing) = &existing {
         let status: String = existing.get("status");
-        if ["queued", "applying"].contains(&status.as_str()) {
+        let job_status: Option<String> = existing.get("job_status");
+        if matches!(
+            job_status.as_deref(),
+            Some("queued" | "running" | "retrying")
+        ) {
             return Err(ApiError::conflict(
                 "This application already has an apply job in progress",
             ));
@@ -2178,9 +2210,10 @@ async fn apply_cluster_application(
                 .bind(&environment_id)
                 .bind(Utc::now().to_rfc3339())
                 .bind(existing.get::<String, _>("id"))
-                .execute(&state.db)
+                .execute(&mut *transaction)
                 .await?;
             }
+            transaction.commit().await?;
             return Ok((
                 StatusCode::OK,
                 axum::Json(json!({
@@ -2218,10 +2251,10 @@ async fn apply_cluster_application(
         .bind(&user.user_id)
         .bind(&now)
         .bind(&now)
-        .execute(&state.db)
+        .execute(&mut *transaction)
         .await?;
-    let job_id = jobs::enqueue(
-        &state,
+    let job_id = jobs::enqueue_on(
+        &mut transaction,
         "cluster.application.apply",
         json!({"application_id":application_id}),
         &format!(
@@ -2234,8 +2267,10 @@ async fn apply_cluster_application(
         .bind(&job_id)
         .bind(&now)
         .bind(&application_id)
-        .execute(&state.db)
+        .execute(&mut *transaction)
         .await?;
+    transaction.commit().await?;
+    jobs::announce_queued(&state, &job_id);
     audit(
         &state.db,
         "user",
@@ -2288,27 +2323,22 @@ async fn upsert_cluster(
     }
     let id = input.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let now = Utc::now().to_rfc3339();
+    let mut transaction = state.db.begin().await?;
     let lifecycle_owned: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_installations WHERE cluster_id=?")
             .bind(&id)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *transaction)
             .await?;
     if lifecycle_owned > 0 {
         return Err(ApiError::conflict(
             "Clusters claimed by the host lifecycle cannot use the external-cluster editor",
         ));
     }
-    let mut secret_id: Option<String> =
-        sqlx::query_scalar("SELECT kubeconfig_secret_id FROM clusters WHERE id=?")
-            .bind(&id)
-            .fetch_optional(&state.db)
-            .await?
-            .flatten();
     let existing_profile = sqlx::query(
-        "SELECT server_url,context_name,auth_mode,ownership_class FROM clusters WHERE id=?",
+        "SELECT server_url,context_name,auth_mode,ownership_class,kubeconfig_secret_id FROM clusters WHERE id=?",
     )
     .bind(&id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *transaction)
     .await?;
     if existing_profile
         .as_ref()
@@ -2327,6 +2357,9 @@ async fn upsert_cluster(
     let mut auth_mode = existing_profile
         .as_ref()
         .and_then(|row| row.get::<Option<String>, _>("auth_mode"));
+    let mut secret_id = existing_profile
+        .as_ref()
+        .and_then(|row| row.get::<Option<String>, _>("kubeconfig_secret_id"));
     if let Some(kubeconfig) = input.kubeconfig.filter(|value| !value.trim().is_empty()) {
         let profile =
             kubernetes::validate_kubeconfig(kubeconfig.as_bytes(), input.context_name.as_deref())
@@ -2338,20 +2371,19 @@ async fn upsert_cluster(
             .clone()
             .unwrap_or_else(|| Uuid::now_v7().to_string());
         let (nonce, ciphertext) = state.vault.encrypt(kubeconfig.as_bytes())?;
-        sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'cluster',?,'kubeconfig',?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at")
-            .bind(&sid).bind(&id).bind(nonce).bind(ciphertext).bind(&now).bind(&now).execute(&state.db).await?;
-        secret_id = sqlx::query_scalar("SELECT id FROM secrets WHERE scope_type='cluster' AND scope_id=? AND name='kubeconfig'")
-            .bind(&id).fetch_optional(&state.db).await?;
+        secret_id = Some(sqlx::query_scalar("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'cluster',?,'kubeconfig',?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at RETURNING id")
+            .bind(&sid).bind(&id).bind(nonce).bind(ciphertext).bind(&now).bind(&now).fetch_one(&mut *transaction).await?);
     }
     if secret_id.is_none() {
         return Err(ApiError::bad_request(
             "A safe embedded-credential kubeconfig is required",
         ));
     }
-    sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,'kubernetes','external',?,?,?,?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider='kubernetes',distribution=excluded.distribution,auth_mode=excluded.auth_mode,connection_capabilities_json=excluded.connection_capabilities_json,server_url=excluded.server_url,context_name=excluded.context_name,default_namespace=excluded.default_namespace,kubeconfig_secret_id=COALESCE(excluded.kubeconfig_secret_id,clusters.kubeconfig_secret_id),status='not_tested',last_error=NULL,updated_at=excluded.updated_at")
+    sqlx::query("INSERT INTO clusters(id,name,provider,ownership_class,distribution,auth_mode,connection_capabilities_json,server_url,context_name,default_namespace,kubeconfig_secret_id,status,created_at,updated_at) VALUES (?,?,'kubernetes','external',?,?,?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider='kubernetes',distribution=excluded.distribution,auth_mode=excluded.auth_mode,connection_capabilities_json=excluded.connection_capabilities_json,server_url=excluded.server_url,context_name=excluded.context_name,default_namespace=excluded.default_namespace,kubeconfig_secret_id=excluded.kubeconfig_secret_id,status='not_tested',last_error=NULL,updated_at=excluded.updated_at")
         .bind(&id).bind(input.name.trim()).bind(distribution).bind(&auth_mode)
         .bind(json!({"safe_embedded_credentials":true,"exec_auth":false,"file_credentials":false}).to_string())
-        .bind(&server_url).bind(&context_name).bind(namespace).bind(secret_id).bind(&now).bind(&now).execute(&state.db).await?;
+        .bind(&server_url).bind(&context_name).bind(namespace).bind(secret_id).bind(&now).bind(&now).execute(&mut *transaction).await?;
+    transaction.commit().await?;
     audit(
         &state.db,
         "user",
@@ -2401,7 +2433,7 @@ async fn disconnect_cluster_records(
         ));
     }
     let busy: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM kubernetes_applications WHERE cluster_id=? AND status IN ('queued','applying')",
+        "SELECT COUNT(*) FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND (a.status IN ('queued','applying') OR j.status IN ('queued','running','retrying'))",
     )
     .bind(id)
     .fetch_one(&mut *tx)
@@ -2704,30 +2736,22 @@ async fn load_cluster_overview(state: &AppState, id: &str, namespace: &str) -> A
         .acquire()
         .await
         .expect("the Kubernetes observation semaphore is never closed");
-    let mut args = vec![
-        "get".to_owned(),
-        "nodes,pods,deployments,statefulsets,daemonsets,replicasets,services,ingresses,jobs,configmaps,persistentvolumeclaims,horizontalpodautoscalers.autoscaling".to_owned(),
-    ];
-    if namespace == "all" {
-        args.push("--all-namespaces".to_owned());
+    let ownership: String = sqlx::query_scalar("SELECT ownership_class FROM clusters WHERE id=?")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let (document, unavailable) = if ownership == "managed" {
+        load_managed_cluster_resources(state, id, namespace).await?
     } else {
-        args.extend(["--namespace".to_owned(), namespace.to_owned()]);
-    }
-    args.extend([
-        "--output=json".to_owned(),
-        "--request-timeout=10s".to_owned(),
-    ]);
-    let resources = run_cluster_kubectl(state, id, &args).await?;
-    if !resources.success {
-        return Err(ApiError {
-            status: StatusCode::BAD_GATEWAY,
-            code: "cluster_unavailable",
-            message: resources.stderr.trim().to_owned(),
-        });
-    }
-    let document: Value = serde_json::from_str(&resources.stdout).map_err(|error| {
-        ApiError::bad_request(format!("kubectl returned invalid JSON: {error}"))
-    })?;
+        let resources = format!("nodes,{CLUSTER_WORKLOAD_RESOURCES}");
+        let scope = if namespace == "all" {
+            ClusterResourceScope::AllNamespaces
+        } else {
+            ClusterResourceScope::Namespace(namespace)
+        };
+        let items = read_cluster_resources(state, id, &resources, scope).await?;
+        (json!({ "items": items }), Vec::new())
+    };
     let metrics = run_cluster_kubectl(
         state,
         id,
@@ -2741,11 +2765,121 @@ async fn load_cluster_overview(state: &AppState, id: &str, namespace: &str) -> A
     .await
     .ok()
     .filter(|output| output.success);
-    Ok(build_cluster_overview(
+    let mut overview = build_cluster_overview(
         &document,
         metrics.as_ref().map(|output| output.stdout.as_str()),
         namespace,
-    ))
+    );
+    if ownership == "managed" {
+        overview["observation_scope"] = json!({
+            "mode": "granted_namespaces",
+            "unavailable_namespaces": unavailable,
+        });
+    }
+    Ok(overview)
+}
+
+const CLUSTER_WORKLOAD_RESOURCES: &str = "pods,deployments,statefulsets,daemonsets,replicasets,services,ingresses,jobs,configmaps,persistentvolumeclaims,horizontalpodautoscalers.autoscaling";
+
+enum ClusterResourceScope<'a> {
+    Cluster,
+    AllNamespaces,
+    Namespace(&'a str),
+}
+
+async fn read_cluster_resources(
+    state: &AppState,
+    id: &str,
+    resources: &str,
+    scope: ClusterResourceScope<'_>,
+) -> ApiResult<Vec<Value>> {
+    let mut args = vec!["get".to_owned(), resources.to_owned()];
+    match scope {
+        ClusterResourceScope::AllNamespaces => args.push("--all-namespaces".to_owned()),
+        ClusterResourceScope::Namespace(namespace) => {
+            args.extend(["--namespace".to_owned(), namespace.to_owned()])
+        }
+        ClusterResourceScope::Cluster => {}
+    }
+    args.extend([
+        "--output=json".to_owned(),
+        "--request-timeout=10s".to_owned(),
+    ]);
+    let output = run_cluster_kubectl(state, id, &args).await?;
+    if !output.success {
+        return Err(ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            code: "cluster_unavailable",
+            message: output.stderr.trim().to_owned(),
+        });
+    }
+    #[derive(Deserialize)]
+    struct ResourceList {
+        items: Vec<Value>,
+    }
+    let document: ResourceList = serde_json::from_str(&output.stdout).map_err(|error| {
+        ApiError::bad_request(format!("kubectl returned invalid JSON: {error}"))
+    })?;
+    Ok(document.items)
+}
+
+async fn load_managed_cluster_resources(
+    state: &AppState,
+    id: &str,
+    namespace: &str,
+) -> ApiResult<(Value, Vec<String>)> {
+    let granted: Vec<String> = sqlx::query_scalar(
+        "SELECT namespace FROM managed_cluster_namespace_grants WHERE cluster_id=? AND status='applied' ORDER BY namespace",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut namespaces = vec!["deplj-system".to_owned()];
+    namespaces.extend(granted);
+    let all = namespace == "all";
+    if !all {
+        namespaces.retain(|granted| granted == namespace);
+        if namespaces.is_empty() {
+            return Err(ApiError::conflict(
+                "Grant this namespace before observing it on a managed cluster",
+            ));
+        }
+    }
+
+    let node_read = read_cluster_resources(state, id, "nodes", ClusterResourceScope::Cluster);
+    let namespace_reads =
+        futures_util::stream::iter(namespaces.into_iter().map(|scope| async move {
+            let result = read_cluster_resources(
+                state,
+                id,
+                CLUSTER_WORKLOAD_RESOURCES,
+                ClusterResourceScope::Namespace(&scope),
+            )
+            .await;
+            (scope, result)
+        }));
+    let mut namespace_reads = futures_util::StreamExt::buffer_unordered(namespace_reads, 4);
+    let mut unavailable = Vec::new();
+    let mut scoped_items = Vec::new();
+    let (nodes, scoped) = tokio::join!(node_read, async {
+        while let Some((scope, result)) = namespace_reads.next().await {
+            match result {
+                Ok(mut items) => {
+                    scoped_items
+                        .push(json!({ "kind": "Namespace", "metadata": { "name": scope } }));
+                    scoped_items.append(&mut items);
+                }
+                Err(_) if all => unavailable.push(scope),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok::<(), ApiError>(())
+    });
+    scoped?;
+    let mut items = nodes?;
+    items.append(&mut scoped_items);
+    unavailable.sort();
+    Ok((json!({ "items": items }), unavailable))
 }
 
 async fn run_cluster_kubectl(
@@ -2811,6 +2945,10 @@ fn build_cluster_overview(document: &Value, metrics: Option<&str>, namespace: &s
             .pointer("/metadata/name")
             .and_then(Value::as_str)
             .unwrap_or("unknown");
+        if kind == "Namespace" {
+            namespaces.entry(name.to_owned()).or_default();
+            continue;
+        }
         let item_namespace = item
             .pointer("/metadata/namespace")
             .and_then(Value::as_str)
@@ -7750,7 +7888,7 @@ mod tests {
             .execute(&pool).await.unwrap();
 
         let accepted = validate_application_environment_placement(
-            &pool,
+            &mut pool.acquire().await.unwrap(),
             Some("env-k8s".into()),
             "cluster-1",
             "studio",
@@ -7762,7 +7900,7 @@ mod tests {
 
         for result in [
             validate_application_environment_placement(
-                &pool,
+                &mut pool.acquire().await.unwrap(),
                 Some("env-k8s".into()),
                 "cluster-2",
                 "studio",
@@ -7770,7 +7908,7 @@ mod tests {
             )
             .await,
             validate_application_environment_placement(
-                &pool,
+                &mut pool.acquire().await.unwrap(),
                 Some("env-k8s".into()),
                 "cluster-1",
                 "studio",
@@ -7778,7 +7916,7 @@ mod tests {
             )
             .await,
             validate_application_environment_placement(
-                &pool,
+                &mut pool.acquire().await.unwrap(),
                 Some("env-k8s".into()),
                 "cluster-1",
                 "other-project",
@@ -7786,7 +7924,7 @@ mod tests {
             )
             .await,
             validate_application_environment_placement(
-                &pool,
+                &mut pool.acquire().await.unwrap(),
                 Some("env-docker".into()),
                 "cluster-1",
                 "studio",
@@ -7947,7 +8085,7 @@ mod tests {
             .bind(cluster_id).execute(&pool).await.unwrap();
 
         let error = validate_application_environment_placement(
-            &pool,
+            &mut pool.acquire().await.unwrap(),
             Some("env-1".into()),
             cluster_id,
             "studio",
@@ -7966,13 +8104,30 @@ mod tests {
         sqlx::query("INSERT INTO managed_cluster_namespace_grants(cluster_id,namespace,plan_id,manifest_sha256,status,checks_json,applied_at,created_at,updated_at) VALUES (?,'studio-production',?,?,'applied','[]','now','now','now')")
             .bind(cluster_id).bind("b".repeat(64)).bind("c".repeat(64)).execute(&pool).await.unwrap();
         assert!(
+            !has_applied_namespace_grant(&pool, cluster_id, "studio-production")
+                .await
+                .unwrap()
+        );
+        let current = host_namespace::plan_namespace_grant(PlanNamespaceGrantInput {
+            cluster_id: cluster_id.into(),
+            namespace: "studio-production".into(),
+        })
+        .unwrap();
+        sqlx::query("UPDATE managed_cluster_namespace_grants SET plan_id=?,manifest_sha256=? WHERE cluster_id=? AND namespace='studio-production'")
+            .bind(current.plan_id)
+            .bind(current.manifest_sha256)
+            .bind(cluster_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
             has_applied_namespace_grant(&pool, cluster_id, "studio-production")
                 .await
                 .unwrap()
         );
         assert_eq!(
             validate_application_environment_placement(
-                &pool,
+                &mut pool.acquire().await.unwrap(),
                 Some("env-1".into()),
                 cluster_id,
                 "studio",
@@ -7981,6 +8136,19 @@ mod tests {
             .await
             .unwrap(),
             Some("env-1".into())
+        );
+        assert!(
+            validate_application_environment_placement(
+                &mut pool.acquire().await.unwrap(),
+                None,
+                cluster_id,
+                "studio",
+                "studio-production",
+            )
+            .await
+            .unwrap_err()
+            .message
+            .contains("assigned project environment")
         );
 
         let duplicate = sqlx::query("INSERT INTO environments(id,project_id,name,slug,branch_pattern,runtime_engine,cluster_id,kubernetes_namespace,created_at,updated_at) VALUES ('env-2','project-1','Duplicate','duplicate','other','kubernetes',?,'studio-production','now','now')")

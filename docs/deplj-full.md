@@ -7,11 +7,11 @@ DEPLj currently ships the **Connect** distribution: the containerized control pl
 `deplj-host-helper preflight` is a separate binary and the first host-side contract. It performs no mutation and emits human-readable or stable JSON output. Required checks cover:
 
 - Linux, Ubuntu 24.04 LTS or Debian 12/13, and x86_64;
-- systemd and cgroup availability;
+- systemd as PID 1, a Linux kernel at least 6.1, CPU and memory cgroup controllers, and a physical host or full VM outside a container environment;
 - at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB free below `/var/lib`;
 - host DNS configuration and installer commands;
 - existing k3s, RKE2, kubelet, MicroK8s, or Rancher data paths; and
-- collisions on the API, local API, kubelet, and embedded-etcd ports.
+- readable TCP/UDP listener evidence and collisions on the API, local API, kubelet, and embedded-etcd ports.
 
 The helper reports remediation per failing check and fails closed. A 4–8 GiB host receives a non-blocking headroom warning. The preflight does not weaken a firewall, download an artifact, write sysctls, load modules, install a service, or adopt an existing cluster.
 
@@ -40,6 +40,8 @@ The Kubernetes UI now drives this contract as a five-stage setup rail: host evid
 The helper also defines content-addressed `plan_namespace_grant` and `apply_namespace_grant` operations for post-install application isolation. A grant accepts only a canonical cluster UUID and dedicated non-system DNS namespace, refuses pre-existing namespaces without matching DEPLj ownership labels, and applies a fixed Namespace, Role, and RoleBinding. Permission probes require the control-plane service account to manage workloads, Secrets, and PVCs only inside that namespace while namespace deletion remains denied. The exact confirmation binds cluster, namespace, and plan identities, and the general helper CLI cannot invoke the mutation.
 
 The authenticated control-plane endpoints persist only completed grant evidence and audit the operator. Managed environment placement and application apply both require an applied record for the exact cluster and namespace, and a database uniqueness boundary prevents two environments from claiming the same namespace on one cluster. The environment UI exposes the reviewed resources, full plan identity, exact typed confirmation, already-applied recovery state, and verified completion in both creation and placement workflows. External clusters remain on their separate operator-supplied credential path.
+
+The current grant includes the namespaced Role, RoleBinding, ResourceQuota, and LimitRange permissions used by application guardrails. Reopen and confirm any grant created with older preview builds before redeploying. Use a version-matched control plane and host helper. The cluster overview reads nodes and granted namespaces through their separate API scopes and reports any namespace it could not observe.
 
 Every future privileged operation must:
 

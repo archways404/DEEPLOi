@@ -6,11 +6,15 @@ use std::{
 use anyhow::Result;
 use axum::{
     Json, Router,
-    http::{HeaderValue, StatusCode, header},
+    extract::Request,
+    http::{HeaderValue, Method, StatusCode, header},
     middleware,
+    response::{IntoResponse, Response},
     routing::get,
 };
-use deplj::{AppState, api, config::Config, db, jobs, security::SecretVault, telemetry};
+use deplj::{
+    AppState, api, config::Config, db, host_client, jobs, security::SecretVault, telemetry,
+};
 use serde_json::json;
 use tokio::signal;
 use tower_http::{
@@ -19,7 +23,6 @@ use tower_http::{
     limit::RequestBodyLimitLayer,
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
-    timeout::TimeoutLayer,
     trace::TraceLayer,
 };
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -76,10 +79,7 @@ async fn main() -> Result<()> {
             HeaderValue::from_static("DENY"),
         ))
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(60),
-        ))
+        .layer(middleware::from_fn(request_deadline))
         .layer(CompressionLayer::new())
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http());
@@ -94,6 +94,32 @@ async fn main() -> Result<()> {
 
 async fn live() -> Json<serde_json::Value> {
     Json(json!({"status":"alive"}))
+}
+
+async fn request_deadline(request: Request, next: middleware::Next) -> Response {
+    let duration = request_timeout(request.method(), request.uri().path());
+    match tokio::time::timeout(duration, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+fn request_timeout(method: &Method, path: &str) -> Duration {
+    let managed_namespace_apply = path
+        .strip_prefix("/api/clusters/")
+        .and_then(|remaining| remaining.split_once('/'))
+        .is_some_and(|(cluster_id, operation)| {
+            !cluster_id.is_empty() && operation == "namespace-grants"
+        });
+    if method == Method::POST
+        && (matches!(
+            path,
+            "/api/managed-host/execute" | "/api/managed-host/verify" | "/api/managed-host/register"
+        ) || managed_namespace_apply)
+    {
+        return host_client::HOST_MUTATION_TIMEOUT + Duration::from_secs(10);
+    }
+    Duration::from_secs(60)
 }
 
 async fn ready(state: AppState) -> (StatusCode, Json<serde_json::Value>) {
@@ -138,4 +164,32 @@ async fn shutdown_signal() {
     let terminate = std::future::pending::<()>();
     tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
     tracing::info!("shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_typed_host_mutations_use_the_long_helper_deadline() {
+        for path in [
+            "/api/managed-host/execute",
+            "/api/managed-host/verify",
+            "/api/managed-host/register",
+            "/api/clusters/lab/namespace-grants",
+        ] {
+            assert!(request_timeout(&Method::POST, path) > host_client::HOST_MUTATION_TIMEOUT);
+            assert_eq!(request_timeout(&Method::GET, path), Duration::from_secs(60));
+        }
+        for path in [
+            "/api/clusters/lab/namespace-grants/plan",
+            "/api/managed-host/plan",
+            "/api/clusters/lab/applications/apply",
+        ] {
+            assert_eq!(
+                request_timeout(&Method::POST, path),
+                Duration::from_secs(60)
+            );
+        }
+    }
 }

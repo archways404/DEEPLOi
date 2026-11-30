@@ -284,6 +284,8 @@ mod tests {
             os_id: "ubuntu".into(),
             os_version: "24.04".into(),
             architecture: "x86_64".into(),
+            kernel_release: "6.1.0-amd64".into(),
+            container_environment: None,
             systemd: true,
             cgroups: true,
             cpu_cores: 4,
@@ -292,6 +294,7 @@ mod tests {
             missing_commands: vec![],
             conflicts: vec![],
             occupied_ports: vec![],
+            listener_probe_ok: true,
             dns_configured: true,
         })
     }

@@ -22,7 +22,8 @@
     "test:acceptance:nginx-ui": "node e2e/live-nginx-ui-contract.mjs",
     "test:acceptance:voidauth": "node e2e/live-voidauth-fallback.mjs",
     "test:acceptance:security-boundary": "node e2e/live-security-boundary.mjs",
-    "test:acceptance:private-github": "node e2e/live-private-github.mjs"
+    "test:acceptance:private-github": "node e2e/live-private-github.mjs",
+    "test:acceptance:guided-kubernetes": "node e2e/live-guided-kubernetes.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",

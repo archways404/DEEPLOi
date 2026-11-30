@@ -13,6 +13,8 @@ pub struct HostFacts {
     pub os_id: String,
     pub os_version: String,
     pub architecture: String,
+    pub kernel_release: String,
+    pub container_environment: Option<String>,
     pub systemd: bool,
     pub cgroups: bool,
     pub cpu_cores: usize,
@@ -21,6 +23,7 @@ pub struct HostFacts {
     pub missing_commands: Vec<String>,
     pub conflicts: Vec<String>,
     pub occupied_ports: Vec<u16>,
+    pub listener_probe_ok: bool,
     pub dns_configured: bool,
 }
 
@@ -69,8 +72,8 @@ impl HostPreflightReport {
 
 pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
     let supported_os = matches!(
-        (facts.os_id.as_str(), facts.os_version.split('.').next()),
-        ("ubuntu", Some("24")) | ("debian", Some("12" | "13"))
+        (facts.os_id.as_str(), facts.os_version.as_str()),
+        ("ubuntu", "24.04") | ("debian", "12" | "13")
     );
     let mut checks = vec![
         check(
@@ -105,6 +108,28 @@ pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
             }
             .into(),
             "Boot the host with systemd as PID 1 before installation.",
+        ),
+        check(
+            "kernel",
+            "Supported Linux kernel",
+            kernel_supported(&facts.kernel_release),
+            if facts.kernel_release.is_empty() {
+                "Kernel release could not be read".into()
+            } else {
+                facts.kernel_release.clone()
+            },
+            "Boot a supported distribution kernel, version 6.1 or later.",
+        ),
+        check(
+            "host_environment",
+            "Host or full virtual machine",
+            facts.container_environment.is_none(),
+            match facts.container_environment.as_deref() {
+                Some("unknown") => "Could not verify the host environment".into(),
+                Some(environment) => format!("Detected {environment} container environment"),
+                None => "No container environment detected".into(),
+            },
+            "Run DEPLj Full on a physical host or a full virtual machine. Use Connect inside containers.",
         ),
         check(
             "cgroups",
@@ -167,8 +192,10 @@ pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
         check(
             "ports",
             "Required local ports are free",
-            facts.occupied_ports.is_empty(),
-            if facts.occupied_ports.is_empty() {
+            facts.listener_probe_ok && facts.occupied_ports.is_empty(),
+            if !facts.listener_probe_ok {
+                "The TCP and UDP listeners could not be inspected".into()
+            } else if facts.occupied_ports.is_empty() {
                 "6443, 6444, 10250, 2379, and 2380 are free".into()
             } else {
                 format!(
@@ -181,7 +208,7 @@ pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
                         .join(", ")
                 )
             },
-            "Stop the conflicting service or choose DEPLj Connect instead of taking over an existing Kubernetes host.",
+            "Restore listener inspection, then free any occupied ports before installing. Use DEPLj Connect to attach an existing cluster.",
         ),
         check(
             "dns",
@@ -269,38 +296,63 @@ fn collect_facts() -> HostFacts {
         }
     }
     for path in [
+        "/etc/kubernetes",
+        "/var/lib/kubelet",
         "/etc/rancher/k3s",
         "/var/lib/rancher/k3s",
         "/etc/rancher/rke2",
         "/var/lib/rancher/rke2",
+        "/var/snap/microk8s/current",
     ] {
-        if Path::new(path).exists() {
-            conflicts.insert(format!("path:{path}"));
+        match fs::symlink_metadata(path) {
+            Ok(_) => {
+                conflicts.insert(format!("path:{path}"));
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                conflicts.insert(format!("unreadable:{path}"));
+            }
+            Err(_) => {}
         }
     }
     let listeners = command_output("ss", &["-H", "-ltnu"]);
     let occupied_ports = [6443_u16, 6444, 10250, 2379, 2380]
         .into_iter()
-        .filter(|port| listener_uses_port(&listeners, *port))
+        .filter(|port| {
+            listeners
+                .as_deref()
+                .is_some_and(|output| listener_uses_port(output, *port))
+        })
         .collect();
     HostFacts {
         platform: env::consts::OS.to_owned(),
         os_id: os_value("ID"),
         os_version: os_value("VERSION_ID"),
         architecture: env::consts::ARCH.to_owned(),
-        systemd: Path::new("/run/systemd/system").is_dir() && command_exists("systemctl"),
-        cgroups: Path::new("/sys/fs/cgroup/cgroup.controllers").exists()
-            || Path::new("/sys/fs/cgroup/memory").exists(),
+        kernel_release: fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map(|release| release.trim().to_owned())
+            .unwrap_or_default(),
+        container_environment: detect_container_environment(),
+        systemd: Path::new("/run/systemd/system").is_dir()
+            && fs::read_to_string("/proc/1/comm").is_ok_and(|name| name.trim() == "systemd")
+            && command_exists("systemctl"),
+        cgroups: cgroup_controllers_available(),
         cpu_cores: std::thread::available_parallelism().map_or(0, usize::from),
         memory_bytes: memory_bytes(),
         disk_available_bytes: disk_available_bytes(),
         missing_commands,
         conflicts: conflicts.into_iter().collect(),
         occupied_ports,
+        listener_probe_ok: listeners.is_some(),
         dns_configured: fs::read_to_string("/etc/resolv.conf")
             .unwrap_or_default()
             .lines()
-            .any(|line| line.trim_start().starts_with("nameserver ")),
+            .any(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next() == Some("nameserver")
+                    && fields
+                        .next()
+                        .is_some_and(|address| address.parse::<std::net::IpAddr>().is_ok())
+            }),
     }
 }
 
@@ -310,14 +362,51 @@ fn command_exists(command: &str) -> bool {
     })
 }
 
-fn command_output(program: &str, args: &[&str]) -> String {
+fn command_output(program: &str, args: &[&str]) -> Option<String> {
     Command::new(program)
         .args(args)
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+}
+
+fn detect_container_environment() -> Option<String> {
+    let observation = Command::new("systemd-detect-virt")
+        .arg("--container")
+        .output();
+    let Ok(observation) = observation else {
+        return Some("unknown".into());
+    };
+    let environment = std::str::from_utf8(&observation.stdout)
         .unwrap_or_default()
+        .trim();
+    match (observation.status.code(), environment) {
+        (Some(1), "none") => None,
+        (Some(0), environment) if !environment.is_empty() => Some(environment.to_owned()),
+        _ => Some("unknown".into()),
+    }
+}
+
+fn kernel_supported(release: &str) -> bool {
+    let mut parts = release.split('.');
+    let major = parts.next().and_then(|part| part.parse::<u16>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<u16>().ok());
+    major.zip(minor).is_some_and(|version| version >= (6, 1))
+}
+
+fn cgroup_controllers_available() -> bool {
+    match fs::read_to_string("/sys/fs/cgroup/cgroup.controllers") {
+        Ok(controllers) => ["cpu", "memory"]
+            .iter()
+            .all(|required| controllers.split_whitespace().any(|item| item == *required)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Path::new("/sys/fs/cgroup/memory").is_dir()
+                && (Path::new("/sys/fs/cgroup/cpu").is_dir()
+                    || Path::new("/sys/fs/cgroup/cpu,cpuacct").is_dir())
+        }
+        Err(_) => false,
+    }
 }
 
 fn memory_bytes() -> u64 {
@@ -332,18 +421,18 @@ fn memory_bytes() -> u64 {
 }
 
 fn disk_available_bytes() -> u64 {
-    let output = command_output("stat", &["-f", "--format=%a:%S", "/var/lib"]);
+    let output = command_output("stat", &["-f", "--format=%a:%S", "/var/lib"]).unwrap_or_default();
     let (blocks, size) = output.trim().split_once(':').unwrap_or_default();
     blocks.parse::<u64>().unwrap_or_default() * size.parse::<u64>().unwrap_or_default()
 }
 
 fn listener_uses_port(listeners: &str, port: u16) -> bool {
     listeners.lines().any(|line| {
-        line.split_whitespace().any(|field| {
-            field
-                .rsplit_once(':')
-                .is_some_and(|(_, value)| value == port.to_string())
-        })
+        line.split_whitespace()
+            .nth(4)
+            .and_then(|field| field.rsplit_once(':'))
+            .and_then(|(_, value)| value.parse::<u16>().ok())
+            == Some(port)
     })
 }
 
@@ -357,6 +446,8 @@ mod tests {
             os_id: "ubuntu".into(),
             os_version: "24.04".into(),
             architecture: "x86_64".into(),
+            kernel_release: "6.1.0-amd64".into(),
+            container_environment: None,
             systemd: true,
             cgroups: true,
             cpu_cores: 4,
@@ -365,6 +456,7 @@ mod tests {
             missing_commands: vec![],
             conflicts: vec![],
             occupied_ports: vec![],
+            listener_probe_ok: true,
             dns_configured: true,
         }
     }
@@ -423,10 +515,35 @@ mod tests {
     }
 
     #[test]
+    fn unknown_listeners_unsupported_kernel_and_ubuntu_variant_block_preflight() {
+        let mut facts = ready_facts();
+        facts.listener_probe_ok = false;
+        facts.kernel_release = "5.15.0".into();
+        facts.os_version = "24.10".into();
+        facts.container_environment = Some("lxc".into());
+        let report = evaluate(facts);
+        assert!(!report.ready);
+        for id in ["ports", "kernel", "operating_system", "host_environment"] {
+            assert!(
+                report
+                    .checks
+                    .iter()
+                    .any(|check| check.id == id && check.status == CheckStatus::Fail)
+            );
+        }
+        assert!(!kernel_supported(""));
+        assert!(kernel_supported("6.1.0-32-amd64"));
+    }
+
+    #[test]
     fn listener_matching_does_not_confuse_port_suffixes() {
         let listeners =
             "tcp LISTEN 0 128 0.0.0.0:16443 0.0.0.0:*\ntcp LISTEN 0 128 [::]:6443 [::]:*";
         assert!(listener_uses_port(listeners, 6443));
         assert!(!listener_uses_port(listeners, 6444));
+        assert!(!listener_uses_port(
+            "tcp ESTAB 0 8 127.0.0.1:12345 192.0.2.1:6443",
+            6443
+        ));
     }
 }

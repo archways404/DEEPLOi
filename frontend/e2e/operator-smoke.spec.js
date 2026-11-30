@@ -69,6 +69,91 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await expect(page.getByRole('link', { name: /Container image/ })).toHaveAttribute('href', '/projects/import?strategy=image')
 })
 
+test('a Kubernetes image can be planned without YAML and applied to the reviewed target', async ({ page }) => {
+  await mockDashboard(page)
+  for (const resource of ['projects', 'deployments', 'routes']) {
+    await page.route(`**/api/${resource}`, (route) => route.fulfill({ json: { items: [] } }))
+  }
+  await page.route('**/api/traffic', (route) => route.fulfill({ json: { recent: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [
+    { id: 'edge', name: 'Edge cluster', status: 'connected', ownership_class: 'external' },
+    { id: 'home', name: 'Home cluster', status: 'connected', ownership_class: 'external' },
+    { id: 'untested', name: 'Untested cluster', status: 'not_tested', ownership_class: 'external' },
+  ] } }))
+  for (const id of ['edge', 'home', 'untested']) {
+    await page.route(`**/api/clusters/${id}/applications`, (route) => route.fulfill({ json: { items: [] } }))
+    await page.route(`**/api/clusters/${id}/overview**`, (route) => route.fulfill({ json: {
+      observed_at: new Date().toISOString(), namespaces: [], workloads: [], nodes: [], pods: [], issues: [],
+      capacity: { metrics_available: false, detail: 'Metrics Server is unavailable' },
+      summary: { nodes: { total: 0, ready: 0 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0, capacity: { metrics_available: false } },
+    } }))
+  }
+
+  const image = `ghcr.io/example/status@sha256:${'a'.repeat(64)}`
+  const reviewedDocuments = []
+  await page.route('**/api/applications/plan', (route) => {
+    const { manifest } = route.request().postDataJSON()
+    reviewedDocuments.push(manifest)
+    return route.fulfill({ json: {
+      application: 'home-status', namespace: 'home-status',
+      production_ready: manifest.includes('@sha256:'),
+      components: [{ name: 'app', role: 'stateless', workload: 'Deployment', replicas: 1, scaling: { mode: 'single', desired_replicas: 1 } }],
+      migrations: [], warnings: [], manifest_yaml: 'kind: Deployment',
+    } })
+  })
+  let appliedDocument
+  await page.route('**/api/clusters/home/applications/apply', (route) => {
+    appliedDocument = route.request().postDataJSON()
+    return route.fulfill({ status: 202, json: { id: 'app-1', job_id: 'job-home', status: 'queued' } })
+  })
+
+  await page.goto('/applications?deploy=true')
+  await page.getByRole('link', { name: /Image on Kubernetes/ }).click()
+  const planner = page.getByRole('dialog', { name: 'Plan and apply an application' })
+  const apply = planner.getByRole('button', { name: 'Apply to cluster' })
+  const validate = planner.getByRole('button', { name: 'Validate and render' })
+  await planner.getByRole('button', { name: /Target cluster Edge cluster/ }).click()
+  await expect(planner.getByRole('option', { name: 'Untested cluster' })).toHaveCount(0)
+  await planner.getByRole('option', { name: 'Home cluster' }).getByRole('button').click()
+  await expect(apply).toBeDisabled()
+  await planner.getByRole('textbox', { name: 'Application name', exact: true }).fill('home-status')
+  await planner.getByRole('textbox', { name: /^Container image/ }).fill('ghcr.io/example/status:latest')
+  await planner.getByRole('spinbutton', { name: /^Container port/ }).fill('8080')
+  await validate.click()
+  await expect(planner.getByText('Valid application plan')).toBeVisible()
+  await expect(apply).toBeDisabled()
+  await planner.getByRole('textbox', { name: /^Container image/ }).fill(image)
+  await expect(planner.getByText('Valid application plan')).toHaveCount(0)
+  await validate.click()
+  await expect(apply).toBeEnabled()
+  expect(reviewedDocuments.at(-1)).toContain('namespace: "home-status"')
+  expect(reviewedDocuments.at(-1)).toContain(`image: "${image}"`)
+  expect(reviewedDocuments.at(-1)).toContain('containerPort: 8080')
+  expect(reviewedDocuments.at(-1)).not.toContain('public:')
+  await planner.getByRole('button', { name: 'Edit manifest' }).click()
+  const editor = planner.getByRole('textbox', { name: /^deplj.yaml/ })
+  await expect(editor).toHaveValue(reviewedDocuments.at(-1))
+  await editor.fill(reviewedDocuments.at(-1).replace('8080', '8081'))
+  await expect(apply).toBeDisabled()
+  await validate.click()
+  await apply.click()
+  await expect(planner.getByRole('status')).toContainText('Application queued')
+  await expect(planner.getByRole('status')).toContainText('Home cluster')
+  expect(appliedDocument).toEqual({ manifest: reviewedDocuments.at(-1), environment_id: null })
+})
+
+test('the Kubernetes image planner leads to cluster connection when no cluster exists', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+
+  await page.goto('/clusters')
+  await page.getByRole('button', { name: 'Plan application', exact: true }).click()
+  const planner = page.getByRole('dialog', { name: 'Plan and apply an application' })
+  await expect(planner.getByRole('button', { name: 'Apply to cluster' })).toBeDisabled()
+  await planner.getByRole('button', { name: 'Connect cluster' }).click()
+  await expect(page.getByRole('dialog', { name: 'Connect a Kubernetes control plane' })).toBeVisible()
+})
+
 test('an environment selects one runtime and binds Kubernetes plans to its cluster and namespace', async ({ page }) => {
   await mockDashboard(page, true, true)
   let runtimeEngine = 'docker'
@@ -886,7 +971,7 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await expect(page.getByText('4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1')).toBeVisible()
   await expect(page.getByText('External clusters are never changed silently.')).toBeVisible()
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
-  await page.getByRole('button', { name: 'Plan application' }).first().click()
+  await page.goto('/clusters?plan=true')
   await page.getByRole('button', { name: 'Validate and render' }).click()
   await expect(page.getByText('Valid application plan')).toBeVisible()
   await expect(page.getByText('Automatic · 2 to 8')).toBeVisible()

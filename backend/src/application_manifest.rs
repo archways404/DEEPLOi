@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::domain::validate_pinned_image;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApplicationManifest {
@@ -388,7 +390,7 @@ fn validate_name(value: &str, label: &str) -> Result<()> {
 fn is_protected_namespace(namespace: &str) -> bool {
     matches!(
         namespace,
-        "default" | "kube-system" | "kube-public" | "kube-node-lease" | "deplj-system"
+        "default" | "deplj-system" | "deplj-system-acceptance"
     ) || namespace.starts_with("kube-")
 }
 
@@ -681,9 +683,6 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
     };
     let mut resources = vec![
         json!({
-            "apiVersion":"v1","kind":"Namespace","metadata":{"name":namespace,"labels":{"app.kubernetes.io/managed-by":"deplj"}}
-        }),
-        json!({
             "apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":service_account,"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/managed-by":"deplj"}},"automountServiceAccountToken":false
         }),
         json!({
@@ -707,9 +706,9 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
 
     for service in manifest.spec.services {
         let scaling = resolve_scaling(&service)?;
-        if !service.image.contains("@sha256:") {
+        if validate_pinned_image(&service.image).is_err() {
             warnings.push(format!(
-                "{} uses a mutable image reference; pin a digest before production apply",
+                "{} requires a valid SHA-256 image digest before production apply",
                 service.name
             ));
         }
@@ -764,7 +763,15 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         };
         let (workload, update_behavior) = match service.role {
             ServiceRole::Stateless => {
-                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":{"replicas":scaling.desired_replicas,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},"selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"template":{"metadata":{"labels":labels},"spec":{"serviceAccountName":service_account,"automountServiceAccountToken":false,"topologySpreadConstraints":topology_spread_constraints,"affinity":affinity,"containers":[container]}}}}));
+                let mut deployment_spec = json!({
+                    "strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}},
+                    "selector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},
+                    "template":{"metadata":{"labels":labels},"spec":{"serviceAccountName":service_account,"automountServiceAccountToken":false,"topologySpreadConstraints":topology_spread_constraints,"affinity":affinity,"containers":[container]}}
+                });
+                if scaling.mode != ScalingMode::Automatic {
+                    deployment_spec["replicas"] = json!(scaling.desired_replicas);
+                }
+                resources.push(json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":resource_name,"namespace":namespace,"labels":labels},"spec":deployment_spec}));
                 if scaling.mode == ScalingMode::Automatic {
                     let mut metrics = Vec::new();
                     if let Some(target) = scaling.cpu_utilization {
@@ -838,6 +845,12 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
 
     let mut migration_names = Vec::new();
     for migration in manifest.spec.migrations {
+        if validate_pinned_image(&migration.image).is_err() {
+            warnings.push(format!(
+                "Migration {} requires a valid SHA-256 image digest before production apply",
+                migration.name
+            ));
+        }
         let fingerprint = hex::encode(Sha256::digest(
             format!("{}{:?}", migration.image, migration.command).as_bytes(),
         ));
@@ -962,6 +975,11 @@ spec:
             .iter()
             .map(|resource| resource.kind.as_str())
             .collect::<Vec<_>>();
+        assert!(
+            plan.resources
+                .iter()
+                .all(|resource| { resource.namespace.as_deref() == Some(plan.namespace.as_str()) })
+        );
 
         for kind in [
             "ServiceAccount",
@@ -1073,7 +1091,32 @@ spec:
         assert!(
             plan.warnings
                 .iter()
-                .any(|warning| warning.contains("mutable"))
+                .any(|warning| warning.contains("SHA-256 image digest"))
+        );
+    }
+
+    #[test]
+    fn malformed_workload_digests_and_unpinned_migrations_block_production_apply() {
+        let unpinned = EXAMPLE
+            .replace(&format!("web@sha256:{}", "a".repeat(64)), "web@sha256:abcd")
+            .replace(
+                &format!(
+                    "      image: ghcr.io/example/api@sha256:{}\n      command:",
+                    "b".repeat(64)
+                ),
+                "      image: ghcr.io/example/api:latest\n      command:",
+            );
+        let plan = parse_and_plan(&unpinned).unwrap();
+        assert!(!plan.production_ready);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.starts_with("web requires"))
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.starts_with("Migration schema requires"))
         );
     }
 
@@ -1114,6 +1157,15 @@ spec:
         assert!(plan.manifest_yaml.contains("averageUtilization: 70"));
         assert!(plan.manifest_yaml.contains("averageUtilization: 75"));
         assert!(plan.manifest_yaml.contains("cpu: 200m"));
+        let web_deployment = plan
+            .manifest_yaml
+            .split("\n---\n")
+            .filter_map(|document| serde_yaml::from_str::<Value>(document).ok())
+            .find(|resource| {
+                resource["kind"] == "Deployment" && resource["metadata"]["name"] == "studio-web"
+            })
+            .expect("automatic scaling renders its Deployment");
+        assert!(web_deployment.pointer("/spec/replicas").is_none());
         let hpa = plan
             .resources
             .iter()

@@ -8,7 +8,7 @@ DEPLj treats scaling as a component property. An application does not have one s
 | --- | --- | --- | --- |
 | Single instance | One Deployment replica | None | None |
 | Fixed replicas | The requested Deployment replica count | None | None |
-| Automatic scaling | Deployment starts at the minimum | One `autoscaling/v2` HPA targeting that Deployment | Every selected utilization metric requires its matching resource request and the cluster metrics API |
+| Automatic scaling | The HPA maintains replicas within the configured bounds | One `autoscaling/v2` HPA targeting that Deployment | Every selected utilization metric requires its matching resource request and the cluster metrics API |
 
 Stateful and database components remain one-replica StatefulSets with stable PVC identity. This generic model does not pretend to configure database, queue, or cache replication.
 
@@ -16,6 +16,7 @@ Stateful and database components remain one-replica StatefulSets with stable PVC
 
 - Resource identity includes the application and component name. Updating `app1/web` cannot rewrite `app1/worker` or any `app2` resource.
 - Every generated resource has a content-derived desired hash. Apply and dry-run use field manager `deplj` with forced ownership disabled.
+- Automatic plans leave `Deployment.spec.replicas` to the HPA so reapplying a deployment won't reset its desired replica count. On an existing Deployment, changing from fixed to automatic scaling can temporarily return to Kubernetes' default of one replica before the HPA reconciles. [Kubernetes horizontal autoscaling](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
 - Observation records ready and target replicas for each Deployment or StatefulSet, plus current and desired replicas for each HPA.
 - Missing resources and foreign field managers become drift. DEPLj reports the conflict instead of taking ownership.
 - Missing resource metrics disables utilization reporting and automatic-scaling readiness without making fixed replicas or basic cluster health unavailable.
