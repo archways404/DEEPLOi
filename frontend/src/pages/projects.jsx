@@ -585,6 +585,8 @@ export function ProjectOverviewPage({ settings = false }) {
 function ProjectSettings({ project }) {
   const client = useQueryClient();
   const navigate = useNavigate();
+  const github = project.repository.provider === "github";
+  const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: github });
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({
     name: project.name,
@@ -595,6 +597,7 @@ function ProjectSettings({ project }) {
     clone_url: project.repository.clone_url,
     default_branch: project.repository.default_branch || "main",
     private: Boolean(project.repository.private),
+    integration_id: project.repository.integration_id || "",
   });
   const save = useMutation({
     mutationFn: () =>
@@ -605,11 +608,13 @@ function ProjectSettings({ project }) {
           slug: form.slug,
           description: form.description,
           repository: {
+            provider: project.repository.provider || "github",
             owner: form.owner,
             name: form.repository,
             clone_url: form.clone_url,
             default_branch: form.default_branch,
             private: form.private,
+            integration_id: form.integration_id || null,
           },
           source_strategy: project.source_strategy,
         },
@@ -693,6 +698,10 @@ function ProjectSettings({ project }) {
             />
             Private repository
           </label>
+          {github && <SelectField label="GitHub connection" value={form.integration_id}
+            onChange={(value) => setForm({ ...form, integration_id: value })}
+            options={[{ value: "", label: "Public repository access" }, ...(integrations.data?.items || []).filter((item) => item.kind === "github").map((item) => ({ value: item.id, label: item.name }))]}
+            hint="Select the credential for a private repository." />}
           <div className="sm:col-span-2">
             <Textarea
               label="Description"
@@ -717,6 +726,7 @@ function ProjectSettings({ project }) {
           </div>
         </form>
       </Card>
+      {github && <RepositoryWebhook projectId={project.id} />}
       <Card>
         <h2 className="text-lg font-semibold">Immutable source strategy</h2>
         <pre className="mt-5 overflow-auto rounded-[var(--radius-md)] bg-canvas p-4 font-mono text-xs leading-6">
@@ -766,6 +776,39 @@ function ProjectSettings({ project }) {
       </Dialog>
     </div>
   );
+}
+
+function RepositoryWebhook({ projectId }) {
+  const client = useQueryClient();
+  const { bootstrap } = useAuth();
+  const [value, setValue] = useState("");
+  const key = ["project-webhook", projectId];
+  const secrets = useQuery({ queryKey: key, queryFn: () => api(`/secrets?scope_id=${encodeURIComponent(projectId)}`) });
+  const configured = secrets.data?.items.some((item) => item.scope_type === "project" && item.name === "github_webhook_secret");
+  const save = useMutation({
+    mutationFn: () => api("/secrets", { method: "POST", body: { scope_type: "project", scope_id: projectId, name: "github_webhook_secret", value } }),
+    onSuccess: () => {
+      setValue("");
+      void client.invalidateQueries({ queryKey: key });
+      void client.invalidateQueries({ queryKey: ["secrets"] });
+    },
+  });
+  const origin = bootstrap?.public_url || window.location.origin;
+  const payloadUrl = new URL(`/api/webhooks/github/${projectId}`, origin).href;
+  return <Card className="space-y-4">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <h2 className="text-lg font-semibold">GitHub push webhook</h2>
+      {!secrets.isPending && !secrets.error && <Status value={configured ? "configured" : "not_configured"} />}
+    </div>
+    <p className="text-sm text-muted">Add this payload URL in the repository’s GitHub webhook settings. Select <code>application/json</code> and push events, and enter the same secret in GitHub and DEPLj.</p>
+    <Input label="Payload URL" readOnly value={payloadUrl} />
+    <form className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]" onSubmit={(event) => { event.preventDefault(); if (value.trim() && !save.isPending) save.mutate(); }}>
+      <Input label="Webhook secret" type="password" value={value} autoComplete="new-password" onChange={(event) => setValue(event.target.value)} required />
+      <Button type="submit" loading={save.isPending} disabled={!value.trim()}>Save webhook secret</Button>
+    </form>
+    {(secrets.error || save.error) && <ErrorState error={secrets.error || save.error} />}
+    {save.isSuccess && <p role="status" className="text-sm text-success">Webhook secret saved.</p>}
+  </Card>;
 }
 
 export function EnvironmentsPage() {
@@ -1027,7 +1070,7 @@ function EnvironmentBranchDialog({ environment, onClose }) {
       if (branch.trim() && !save.isPending) save.mutate();
     }}>
       <Input label="Branch" value={branch} onChange={(event) => setBranch(event.target.value)} maxLength={256} required
-        hint={environment.runtime_engine === "kubernetes" ? "Kubernetes workloads are applied from the application planner." : undefined} />
+        hint={environment.runtime_engine === "kubernetes" ? "The Kubernetes planner prepares deployment reviews from this branch." : undefined} />
       {save.error && <ErrorState error={save.error} />}
     </form>
   </Dialog>;

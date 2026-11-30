@@ -127,6 +127,7 @@ export function ProjectGroupPage() {
           <div className="flex flex-wrap gap-2">
             <Link className={linkClass} to={`/projects/${environment.project_id}/environments?edit=${encodeURIComponent(environment.id)}`}>Branch settings</Link>
             <Link className={linkClass} to={`/projects/${environment.project_id}/secrets?environment=${encodeURIComponent(environment.id)}`}>Variables</Link>
+            {environment.runtime_engine === 'kubernetes' && <Link className={linkClass} to={`/clusters?plan=true&environment=${encodeURIComponent(environment.id)}`}>Review deployment</Link>}
           </div>
         </article>)}
       </div>

@@ -4,6 +4,7 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 
 ## Unreleased
 
+- Kubernetes project environments can prepare and apply reviewed `deplj.yaml` manifests from their configured GitHub branch. Signed pushes prepare an exact-commit review, and applying it records the source commit with the application.
 - Added projects that group repositories and images, with scoped environment settings and release history alongside the global Overview.
 - Added per-environment branch editing and encrypted Docker and Compose variables. New Production and Development environments default to `main` and `dev`.
 - Added a guided Kubernetes image deployment from the Applications menu, with a shared manifest editor and a review before apply. The same menu keeps standalone Docker and Compose available.

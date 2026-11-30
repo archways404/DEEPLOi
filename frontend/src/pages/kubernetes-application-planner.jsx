@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, FileCode2, Gauge, Network, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
-import { Button, Dialog, ErrorState, Input, SelectField, Textarea } from '../components/ui'
+import { Button, Dialog, ErrorState, Input, SelectField, Status, Textarea } from '../components/ui'
 import { queries } from '../lib/api'
 import { scalingLabel } from '../lib/kubernetes-application'
+import { formatTime, shortSha } from '../lib/utils'
 
 export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedCluster, environmentId, environment, demo, onClose, onConnect, onQueued }) {
   const client = useQueryClient()
@@ -16,11 +17,14 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
   const [mode, setMode] = useState(initialMode)
   const [imageForm, setImageForm] = useState({ name: '', namespace: '', image: '', port: '' })
   const [manifest, setManifest] = useState(() => manifestForPlacement(environment?.project_slug, environment?.kubernetes_namespace))
+  const [gitReview, setGitReview] = useState(null)
   const plan = useMutation({
     mutationFn: async (manifest) => ({ manifest, plan: await queries.applicationPlan(manifest) }),
   })
   const apply = useMutation({
-    mutationFn: ({ id, document }) => queries.applyApplication(id, document, environmentId),
+    mutationFn: ({ id, document }) => gitReview
+      ? queries.applyBranchReview(id, environmentId, gitReview.id)
+      : queries.applyApplication(id, document, environmentId),
     onSuccess: (_data, { id }) => {
       onQueued(id)
       void client.invalidateQueries({ queryKey: ['cluster-applications', id] })
@@ -37,7 +41,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
   })
   const guided = mode === 'image'
   const document = guided ? imageManifest(imageForm) : manifest
-  const review = scaling.data || plan.data
+  const review = gitReview || scaling.data || plan.data
   const currentPlan = review?.manifest === document ? review.plan : null
   const busy = plan.isPending || scaling.isPending || apply.isPending
   const portValid = !imageForm.port || (/^[0-9]+$/.test(imageForm.port) && Number(imageForm.port) >= 1 && Number(imageForm.port) <= 65535)
@@ -60,6 +64,13 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     setMode('manifest')
   }
 
+  function reviewCommit(data) {
+    setManifest(data.manifest)
+    setMode('manifest')
+    resetReview()
+    setGitReview(data)
+  }
+
   return <Dialog
     open
     onClose={onClose}
@@ -68,7 +79,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     size="lg"
     actions={<>
       <Button variant="secondary" onClick={onClose}>Close</Button>
-      <Button variant={currentPlan ? 'secondary' : 'primary'} type="submit" form="kubernetes-app-plan" loading={plan.isPending} disabled={!canValidate || busy}>Validate and render</Button>
+      {!gitReview && <Button variant={currentPlan ? 'secondary' : 'primary'} type="submit" form="kubernetes-app-plan" loading={plan.isPending} disabled={!canValidate || busy}>Validate and render</Button>}
       <Button loading={apply.isPending} disabled={!canApply} onClick={() => apply.mutate({ id: target.id, document })}>Apply to cluster</Button>
     </>}
   >
@@ -92,9 +103,15 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
               {!clusters.length && <Button size="sm" variant="secondary" onClick={onConnect}>Connect cluster</Button>}</div>}
       </div>}
 
+      {!demo && environment?.runtime_engine === 'kubernetes' && environment.repository_provider === 'github' &&
+        <BranchReviews key={environment.id} environment={environment} selected={gitReview?.id} disabled={busy} onReview={reviewCommit} />}
+      {gitReview && <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border bg-info-soft px-3 py-2 text-sm text-info">
+        <p className="min-w-0 break-all">Reviewing commit <code title={gitReview.commit_sha}>{shortSha(gitReview.commit_sha)}</code></p>
+        <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => { setGitReview(null); resetReview() }}>Edit as draft</Button>
+      </div>}
       <form id="kubernetes-app-plan" className="grid gap-4" onSubmit={(event) => {
         event.preventDefault()
-        if (canValidate && !busy) { scaling.reset(); apply.reset(); plan.mutate(document) }
+        if (canValidate && !busy && !gitReview) { scaling.reset(); apply.reset(); plan.mutate(document) }
       }}>
         {guided ? <>
           <div className="flex flex-wrap items-start justify-between gap-2 border-b pb-3">
@@ -111,7 +128,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
           <Input label="Container port (optional)" type="number" min="1" max="65535" value={imageForm.port} onChange={(event) => updateImage('port', event.target.value)} disabled={busy}
             error={!portValid ? 'Enter a whole number from 1 to 65535.' : undefined}
             hint="Creates an internal Service. Leave blank for a worker that accepts no traffic." />
-        </> : <Textarea label="deplj.yaml" className="min-h-72" value={manifest} disabled={busy} onChange={(event) => {
+        </> : <Textarea label="deplj.yaml" className="min-h-72" value={manifest} disabled={busy} readOnly={Boolean(gitReview)} onChange={(event) => {
           setManifest(event.target.value)
           resetReview()
         }} hint={environmentId ? 'The server verifies the application name, cluster, and namespace against this environment.' : 'Use the DEPLj Application schema to configure components, storage, health checks, scaling, and migrations.'} />}
@@ -120,7 +137,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
       {(plan.error || scaling.error || apply.error) && <ErrorState error={plan.error || scaling.error || apply.error} />}
       {currentPlan && <>
         <PlanResult plan={currentPlan} />
-        <ScalingEditor plan={currentPlan} mutation={scaling} disabled={busy} />
+        {!gitReview && <ScalingEditor plan={currentPlan} mutation={scaling} disabled={busy} />}
       </>}
       {apply.data && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">
         <p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p>
@@ -129,6 +146,50 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
       </div>}
     </div>
   </Dialog>
+}
+
+function BranchReviews({ environment, selected, disabled, onReview }) {
+  const client = useQueryClient()
+  const key = ['branch-reviews', environment.id]
+  const reviews = useQuery({
+    queryKey: key,
+    queryFn: () => queries.branchReviews(environment.id),
+    refetchInterval: (query) => query.state.data?.items.some((item) => ['queued', 'running', 'retrying'].includes(item.status)) ? 1500 : 8000,
+  })
+  const prepare = useMutation({
+    mutationFn: () => queries.prepareBranchReview(environment.id),
+    onSuccess: () => client.invalidateQueries({ queryKey: key }),
+  })
+  const review = useMutation({
+    mutationFn: (id) => queries.branchReview(environment.id, id),
+    onSuccess: onReview,
+  })
+  const items = reviews.data?.items || []
+  return <section className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4" aria-labelledby="kubernetes-branch-reviews">
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h3 id="kubernetes-branch-reviews" className="text-sm font-semibold">Branch reviews</h3>
+        <p className="mt-1 break-words text-xs text-muted"><code>{environment.branch_pattern}</code> · <code>deplj.yaml</code></p>
+      </div>
+      <Button size="sm" variant="secondary" loading={prepare.isPending} disabled={disabled || review.isPending} onClick={() => prepare.mutate()}>Prepare branch</Button>
+    </div>
+    {reviews.isPending ? <p role="status" className="text-xs text-muted">Loading branch reviews</p>
+      : !items.length && !reviews.error && <p className="text-xs text-muted">Prepare the branch now, or configure a GitHub push webhook.</p>}
+    {items.length > 0 && <ul className="max-h-56 divide-y overflow-y-auto">
+      {items.map((item) => <li key={item.id} className="grid gap-1 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+            {item.commit_sha && <code title={item.commit_sha}>{shortSha(item.commit_sha)}</code>}
+            <span className="text-muted">{formatTime(item.created_at)}</span>
+            <Status value={item.status === 'succeeded' ? 'ready' : item.status} />
+          </div>
+          {item.status === 'succeeded' && <Button size="sm" variant="secondary" disabled={disabled || review.isPending || selected === item.id} onClick={() => review.mutate(item.id)}>{selected === item.id ? 'Review open' : 'Review commit'}</Button>}
+        </div>
+        {item.error_message && item.status === 'failed' && <p className="text-xs text-danger">{item.error_message}</p>}
+      </li>)}
+    </ul>}
+    {(reviews.error || prepare.error || review.error) && <ErrorState error={reviews.error || prepare.error || review.error} />}
+  </section>
 }
 
 function imageManifest({ name, namespace, image, port }) {

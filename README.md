@@ -107,7 +107,11 @@ Open **Projects → Create project** and add the repositories or pinned containe
 
 Each repository can have a **Production** environment following `main` and a **Development** environment following `dev`. Change either branch under **Branch settings**. For a repository with GitHub webhooks configured, a matching push queues a Docker or Compose release. Production defaults to manual promotion.
 
-Open **Variables** for the environment you want to configure. For Docker and Compose, DEPLj encrypts the values and uses them for new releases in that environment. The same variable name can have a different value in Production and Development. For Kubernetes, open the environment's application planner and set runtime values in the manifest, using Kubernetes Secret references for sensitive values. Kubernetes applies are started from the planner.
+Open **Variables** for the environment you want to configure. For Docker and Compose, DEPLj encrypts the values and uses them for new releases in that environment. The same variable name can have a different value in Production and Development.
+
+For Kubernetes, connect a cluster and assign the environment to an existing dedicated namespace. Put `deplj.yaml` at the root of the environment's GitHub branch. Its application name must match the source slug and its namespace must match the environment placement. Each branch can define different `environment` values and `secrets` references. Use Kubernetes Secrets in the assigned namespace for sensitive values and commit only their names and keys.
+
+From the project environment, open **Review deployment** and select **Prepare branch**. To prepare reviews on push, open the source's **Settings → GitHub push webhook** and use its payload URL and shared secret in GitHub. For private repositories, select a GitHub connection in the source settings. Open a ready review to inspect the manifest and generated resources, then choose **Apply to cluster**. DEPLj checks the current placement again before queuing the apply.
 
 ## Kubernetes technical preview
 

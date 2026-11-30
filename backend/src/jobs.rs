@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     AppState,
     domain::{ReleaseStatus, release_runtime_key},
-    ingress, kubernetes, runtime,
+    ingress, kubernetes, kubernetes_source, runtime,
 };
 
 pub async fn enqueue(
@@ -170,6 +170,7 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
         "release.rollback" => run_rollback(state, job_id, &payload).await,
         "project.cleanup" => run_project_cleanup(state, job_id, &payload).await,
         "cluster.application.apply" => run_cluster_application_apply(state, job_id, &payload).await,
+        kubernetes_source::JOB_TYPE => kubernetes_source::prepare(state, job_id, &payload).await,
         other => bail!("unsupported job type {other}"),
     };
 

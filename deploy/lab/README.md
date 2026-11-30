@@ -105,6 +105,12 @@ Successful external commands persist both stdout and stderr as separate bounded,
 
 The separate daemon and k3s use privileged containers because they run nested kernel-facing infrastructure. Use this lab only as disposable local acceptance infrastructure; never copy those privileges to the DEPLj application container.
 
+### Kubernetes branch reviews
+
+Run `npm run test:acceptance:kubernetes-branch-reviews` from `frontend/` against a fresh loopback control plane and a dedicated k3s container labeled `dev.deplj.purpose=release-acceptance`. The check creates a local Git repository with distinct Production and Development manifests. It configures a webhook through the browser, sends signed pushes, reviews both commits, and verifies live variable values and Secret references in the assigned namespaces. It deletes the test namespaces when finished.
+
+Set `DEPLJ_ACCEPTANCE_BASE_URL`, `DEPLJ_BRANCH_SETUP_TOKEN_FILE`, `DEPLJ_BRANCH_K3S_CONTAINER`, and `DEPLJ_BRANCH_K3S_ADDRESS` for the disposable lab. Set `DEPLJ_BRANCH_FIXTURE` to a dedicated empty directory visible locally. Give only the disposable DEPLj process a separate `GIT_CONFIG_GLOBAL` with `protocol.file.allow=always` and a URL rewrite from `https://github.com/deplj-acceptance/kubernetes-branch-fixture.git` to that directory's `file://` URL. If DEPLj runs in a container, mount the fixture directory and use its container path in the Git configuration.
+
 ## Remove
 
 ```powershell

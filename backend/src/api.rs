@@ -37,7 +37,7 @@ use crate::{
     host_install::InstallPlanInput,
     host_namespace::{self, ApplyNamespaceGrantInput, PlanNamespaceGrantInput},
     host_protocol::HostOperation,
-    jobs, kubernetes, observability,
+    jobs, kubernetes, kubernetes_source, observability,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
 };
 
@@ -141,6 +141,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/environments/{id}", put(update_environment))
         .route("/environments/{id}/branch", put(update_environment_branch))
+        .route(
+            "/environments/{id}/branch-reviews",
+            get(list_branch_reviews).post(prepare_branch_review),
+        )
+        .route(
+            "/environments/{id}/branch-reviews/{review_id}",
+            get(get_branch_review),
+        )
         .route(
             "/environments/{id}/secrets",
             get(list_environment_secrets).post(link_environment_secret),
@@ -2044,7 +2052,7 @@ async fn list_cluster_applications(
     if exists.is_none() {
         return Err(ApiError::not_found("Cluster not found"));
     }
-    let rows = sqlx::query("SELECT a.id,a.environment_id,e.name environment_name,p.id project_id,p.name project_name,a.application,a.namespace,a.manifest_hash,a.components_json,a.migrations_json,a.desired_state_json,a.observed_state_json,a.drift_state_json,a.status,a.job_id,a.last_error,a.applied_at,a.created_at,a.updated_at FROM kubernetes_applications a LEFT JOIN environments e ON e.id=a.environment_id LEFT JOIN projects p ON p.id=e.project_id WHERE a.cluster_id=? ORDER BY a.updated_at DESC")
+    let rows = sqlx::query("SELECT a.id,a.environment_id,e.name environment_name,p.id project_id,p.name project_name,a.application,a.namespace,a.manifest_hash,a.components_json,a.migrations_json,a.desired_state_json,a.observed_state_json,a.drift_state_json,a.status,a.job_id,a.last_error,a.applied_at,a.created_at,a.updated_at,review.resolved_sha commit_sha FROM kubernetes_applications a LEFT JOIN environments e ON e.id=a.environment_id LEFT JOIN projects p ON p.id=e.project_id LEFT JOIN kubernetes_branch_reviews review ON review.id=a.branch_review_id WHERE a.cluster_id=? ORDER BY a.updated_at DESC")
         .bind(&id)
         .fetch_all(&state.db)
         .await?;
@@ -2059,6 +2067,7 @@ async fn list_cluster_applications(
                 "project_name":row.get::<Option<String>,_>("project_name"),
                 "application":row.get::<String,_>("application"),
                 "namespace":row.get::<String,_>("namespace"),
+                "commit_sha":row.get::<Option<String>,_>("commit_sha"),
                 "manifest_hash":row.get::<String,_>("manifest_hash"),
                 "components":serde_json::from_str::<Value>(&row.get::<String,_>("components_json")).unwrap_or(json!([])),
                 "migrations":serde_json::from_str::<Value>(&row.get::<String,_>("migrations_json")).unwrap_or(json!([])),
@@ -2079,8 +2088,93 @@ async fn list_cluster_applications(
 
 #[derive(Deserialize)]
 struct ApplyApplicationInput {
-    manifest: String,
+    manifest: Option<String>,
     environment_id: Option<String>,
+    branch_review_id: Option<String>,
+}
+
+async fn list_branch_reviews(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let mut connection = state.db.acquire().await?;
+    let source = kubernetes_source::current_source(&mut connection, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("GitHub Kubernetes environment not found"))?;
+    let rows = sqlx::query("SELECT r.id,r.branch,COALESCE(r.resolved_sha,r.requested_sha) commit_sha,r.created_at,r.job_id,j.status,j.error_message
+                            FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id
+                            WHERE r.environment_id=? AND r.branch=? AND r.cluster_id=? AND r.namespace=? AND r.application=? AND r.clone_url=?
+                            ORDER BY r.created_at DESC,r.id DESC LIMIT 12")
+        .bind(id).bind(source.branch).bind(source.cluster_id).bind(source.namespace)
+        .bind(source.application).bind(source.clone_url).fetch_all(&mut *connection).await?;
+    Ok(axum::Json(
+        json!({"items":rows_json(rows, &["id","branch","commit_sha","created_at","job_id","status","error_message"])}),
+    ))
+}
+
+async fn prepare_branch_review(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let source = kubernetes_source::current_source(&mut transaction, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("GitHub Kubernetes environment not found"))?;
+    let (review_id, job_id, _) = kubernetes_source::queue(&mut transaction, source, None).await?;
+    transaction.commit().await?;
+    jobs::announce_queued(&state, &job_id);
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.application.prepare",
+        "environment",
+        Some(&id),
+        "success",
+        json!({"review_id":review_id,"job_id":job_id}),
+    )
+    .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"id":review_id,"job_id":job_id})),
+    ))
+}
+
+async fn ready_branch_review(
+    connection: &mut sqlx::SqliteConnection,
+    environment_id: &str,
+    review_id: &str,
+) -> ApiResult<(String, String, String)> {
+    let source = kubernetes_source::current_source(connection, environment_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("GitHub Kubernetes environment not found"))?;
+    sqlx::query_as("SELECT r.cluster_id,r.resolved_sha,r.manifest_yaml
+                    FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id
+                    WHERE r.id=? AND r.environment_id=? AND r.branch=? AND r.cluster_id=? AND r.namespace=? AND r.application=? AND r.clone_url=?
+                    AND j.status='succeeded' AND r.manifest_yaml IS NOT NULL")
+        .bind(review_id).bind(environment_id).bind(source.branch).bind(source.cluster_id).bind(source.namespace)
+        .bind(source.application).bind(source.clone_url).fetch_optional(connection).await?
+        .ok_or_else(|| ApiError::conflict("This Git review is unavailable for the current environment. Prepare a new review."))
+}
+
+async fn get_branch_review(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((environment_id, review_id)): Path<(String, String)>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let mut connection = state.db.acquire().await?;
+    let (_, sha, manifest) =
+        ready_branch_review(&mut connection, &environment_id, &review_id).await?;
+    let plan = application_manifest::parse_and_plan(&manifest)
+        .map_err(|_| ApiError::conflict("The Git manifest needs a new review"))?;
+    Ok(axum::Json(
+        json!({"id":review_id,"commit_sha":sha,"manifest":manifest,"plan":plan}),
+    ))
 }
 
 async fn validate_application_environment_placement(
@@ -2166,7 +2260,31 @@ async fn apply_cluster_application(
     axum::Json(input): axum::Json<ApplyApplicationInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_demo_mutation(&headers, &state).await?;
-    let plan = application_manifest::parse_and_plan(&input.manifest)
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let environment_id = optional_nonempty(input.environment_id);
+    let branch_review_id = optional_nonempty(input.branch_review_id);
+    let (manifest, commit_sha) = match (&branch_review_id, input.manifest) {
+        (Some(review_id), None) => {
+            let id = environment_id.as_deref().ok_or_else(|| {
+                ApiError::bad_request("Choose the environment for this Git review")
+            })?;
+            let (review_cluster_id, sha, manifest) =
+                ready_branch_review(&mut transaction, id, review_id).await?;
+            if review_cluster_id != cluster_id {
+                return Err(ApiError::conflict(
+                    "Apply through the cluster assigned to this Git review",
+                ));
+            }
+            (manifest, Some(sha))
+        }
+        (None, Some(manifest)) => (manifest, None),
+        _ => {
+            return Err(ApiError::bad_request(
+                "Provide a manifest or a Git review ID",
+            ));
+        }
+    };
+    let plan = application_manifest::parse_and_plan(&manifest)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     if is_system_namespace(&plan.namespace) {
         return Err(ApiError::bad_request(
@@ -2179,7 +2297,6 @@ async fn apply_cluster_application(
         ));
     }
     let hash = hex::encode(Sha256::digest(plan.manifest_yaml.as_bytes()));
-    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let cluster = sqlx::query("SELECT status FROM clusters WHERE id=?")
         .bind(&cluster_id)
         .fetch_optional(&mut *transaction)
@@ -2192,7 +2309,7 @@ async fn apply_cluster_application(
     }
     let environment_id = validate_application_environment_placement(
         &mut transaction,
-        optional_nonempty(input.environment_id),
+        environment_id,
         &cluster_id,
         &plan.application,
         &plan.namespace,
@@ -2216,19 +2333,34 @@ async fn apply_cluster_application(
             ));
         }
         if status == "ready" && existing.get::<String, _>("manifest_hash") == hash {
-            if environment_id.is_some()
-                && existing.get::<Option<String>, _>("environment_id") != environment_id
+            if branch_review_id.is_some()
+                || (environment_id.is_some()
+                    && existing.get::<Option<String>, _>("environment_id") != environment_id)
             {
                 sqlx::query(
-                    "UPDATE kubernetes_applications SET environment_id=?,updated_at=? WHERE id=?",
+                    "UPDATE kubernetes_applications SET environment_id=COALESCE(?,environment_id),branch_review_id=COALESCE(?,branch_review_id),updated_at=? WHERE id=?",
                 )
                 .bind(&environment_id)
+                .bind(&branch_review_id)
                 .bind(Utc::now().to_rfc3339())
                 .bind(existing.get::<String, _>("id"))
                 .execute(&mut *transaction)
                 .await?;
             }
             transaction.commit().await?;
+            if branch_review_id.is_some() {
+                audit(
+                    &state.db,
+                    "user",
+                    Some(&user.user_id),
+                    "cluster.application.confirm_matching_plan",
+                    "kubernetes_application",
+                    Some(&existing.get::<String, _>("id")),
+                    "success",
+                    json!({"cluster_id":cluster_id,"environment_id":environment_id,"branch_review_id":branch_review_id,"commit_sha":commit_sha,"manifest_hash":hash}),
+                )
+                .await?;
+            }
             return Ok((
                 StatusCode::OK,
                 axum::Json(json!({
@@ -2252,7 +2384,7 @@ async fn apply_cluster_application(
         "manifest_hash":hash,
         "resources":plan.resources
     });
-    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,environment_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json,drift_state_json,status,applied_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'{}','queued',?,?,?) ON CONFLICT(cluster_id,application,namespace) DO UPDATE SET environment_id=COALESCE(excluded.environment_id,kubernetes_applications.environment_id),manifest_yaml=excluded.manifest_yaml,manifest_hash=excluded.manifest_hash,components_json=excluded.components_json,migrations_json=excluded.migrations_json,desired_state_json=excluded.desired_state_json,drift_state_json='{}',status='queued',job_id=NULL,last_error=NULL,applied_by=excluded.applied_by,updated_at=excluded.updated_at")
+    sqlx::query("INSERT INTO kubernetes_applications(id,cluster_id,environment_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json,drift_state_json,status,applied_by,created_at,updated_at,branch_review_id) VALUES (?,?,?,?,?,?,?,?,?,?,'{}','queued',?,?,?,?) ON CONFLICT(cluster_id,application,namespace) DO UPDATE SET environment_id=COALESCE(excluded.environment_id,kubernetes_applications.environment_id),manifest_yaml=excluded.manifest_yaml,manifest_hash=excluded.manifest_hash,components_json=excluded.components_json,migrations_json=excluded.migrations_json,desired_state_json=excluded.desired_state_json,drift_state_json='{}',status='queued',job_id=NULL,last_error=NULL,applied_by=excluded.applied_by,updated_at=excluded.updated_at,branch_review_id=excluded.branch_review_id")
         .bind(&application_id)
         .bind(&cluster_id)
         .bind(&environment_id)
@@ -2266,6 +2398,7 @@ async fn apply_cluster_application(
         .bind(&user.user_id)
         .bind(&now)
         .bind(&now)
+        .bind(&branch_review_id)
         .execute(&mut *transaction)
         .await?;
     let job_id = jobs::enqueue_on(
@@ -2294,7 +2427,7 @@ async fn apply_cluster_application(
         "kubernetes_application",
         Some(&application_id),
         "success",
-        json!({"cluster_id":cluster_id,"environment_id":environment_id,"application":plan.application,"namespace":plan.namespace,"manifest_hash":hash}),
+        json!({"cluster_id":cluster_id,"environment_id":environment_id,"application":plan.application,"namespace":plan.namespace,"manifest_hash":hash,"branch_review_id":branch_review_id,"commit_sha":commit_sha}),
     )
     .await?;
     Ok((
@@ -4478,7 +4611,7 @@ async fn get_project(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.source_strategy_version,p.created_at,p.updated_at,p.group_id,g.name group_name,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.clone_url,r.default_branch,r.private FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id LEFT JOIN project_groups g ON g.id=p.group_id WHERE p.id=?")
+    let row = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.source_strategy_version,p.created_at,p.updated_at,p.group_id,g.name group_name,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.clone_url,r.default_branch,r.private,r.integration_id FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id LEFT JOIN project_groups g ON g.id=p.group_id WHERE p.id=?")
         .bind(&id).fetch_optional(&state.db).await?.ok_or_else(|| ApiError::not_found("Project not found"))?;
     Ok(axum::Json(project_json(row)))
 }
@@ -5168,7 +5301,7 @@ fn project_json(row: sqlx::sqlite::SqliteRow) -> Value {
         "group_id":row.try_get::<Option<String>,_>("group_id").ok().flatten(), "group_name":row.try_get::<Option<String>,_>("group_name").ok().flatten(),
         "source_strategy":row.try_get::<Option<String>,_>("source_strategy_json").ok().flatten().and_then(|s|serde_json::from_str::<Value>(&s).ok()),
         "source_strategy_version":row.try_get::<i64,_>("source_strategy_version").ok(), "updated_at":row.try_get::<String,_>("updated_at").ok(),
-        "repository":{"provider":row.try_get::<String,_>("repository_provider").ok(),"owner":row.try_get::<String,_>("repository_owner").ok(),"name":row.try_get::<String,_>("repository_name").ok(),"clone_url":row.try_get::<String,_>("clone_url").ok(),"default_branch":row.try_get::<String,_>("default_branch").ok(),"private":row.try_get::<i64,_>("private").ok().map(|v|v!=0)},
+        "repository":{"provider":row.try_get::<String,_>("repository_provider").ok(),"owner":row.try_get::<String,_>("repository_owner").ok(),"name":row.try_get::<String,_>("repository_name").ok(),"clone_url":row.try_get::<String,_>("clone_url").ok(),"default_branch":row.try_get::<String,_>("default_branch").ok(),"private":row.try_get::<i64,_>("private").ok().map(|v|v!=0),"integration_id":row.try_get::<Option<String>,_>("integration_id").ok().flatten()},
         "environment_count":row.try_get::<i64,_>("environment_count").ok(), "last_release_status":row.try_get::<Option<String>,_>("last_release_status").ok().flatten()
     })
 }
@@ -5391,7 +5524,7 @@ async fn list_environments(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
+    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
     ))
@@ -5402,7 +5535,7 @@ async fn list_all_environments(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
+    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
         .fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
@@ -5429,7 +5562,7 @@ fn environment_json(r: sqlx::sqlite::SqliteRow) -> Value {
             }
         })
         .unwrap_or_default();
-    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"project_slug":r.try_get::<String,_>("project_slug").ok(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"runtime_engine":r.try_get::<String,_>("runtime_engine").unwrap_or_else(|_|"docker".into()),"docker_destination_id":r.try_get::<Option<String>,_>("docker_destination_id").ok().flatten(),"docker_destination_name":r.try_get::<Option<String>,_>("docker_destination_name").ok().flatten(),"docker_destination_status":r.try_get::<Option<String>,_>("docker_destination_status").ok().flatten(),"cluster_id":r.try_get::<Option<String>,_>("cluster_id").ok().flatten(),"cluster_name":r.try_get::<Option<String>,_>("cluster_name").ok().flatten(),"cluster_status":r.try_get::<Option<String>,_>("cluster_status").ok().flatten(),"cluster_ownership_class":r.try_get::<Option<String>,_>("cluster_ownership_class").ok().flatten(),"cluster_distribution":r.try_get::<Option<String>,_>("cluster_distribution").ok().flatten(),"kubernetes_namespace":r.try_get::<Option<String>,_>("kubernetes_namespace").ok().flatten(),"route_targets":route_targets,"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
+    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"project_slug":r.try_get::<String,_>("project_slug").ok(),"repository_provider":r.try_get::<Option<String>,_>("repository_provider").ok().flatten(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"runtime_engine":r.try_get::<String,_>("runtime_engine").unwrap_or_else(|_|"docker".into()),"docker_destination_id":r.try_get::<Option<String>,_>("docker_destination_id").ok().flatten(),"docker_destination_name":r.try_get::<Option<String>,_>("docker_destination_name").ok().flatten(),"docker_destination_status":r.try_get::<Option<String>,_>("docker_destination_status").ok().flatten(),"cluster_id":r.try_get::<Option<String>,_>("cluster_id").ok().flatten(),"cluster_name":r.try_get::<Option<String>,_>("cluster_name").ok().flatten(),"cluster_status":r.try_get::<Option<String>,_>("cluster_status").ok().flatten(),"cluster_ownership_class":r.try_get::<Option<String>,_>("cluster_ownership_class").ok().flatten(),"cluster_distribution":r.try_get::<Option<String>,_>("cluster_distribution").ok().flatten(),"kubernetes_namespace":r.try_get::<Option<String>,_>("kubernetes_namespace").ok().flatten(),"route_targets":route_targets,"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
 }
 
 async fn validate_docker_destination_reference(
@@ -7433,7 +7566,7 @@ async fn github_webhook(
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| ApiError::bad_request("Missing GitHub event type"))?;
-    if event != "push" && event != "create" {
+    if event != "push" {
         return Ok(StatusCode::ACCEPTED);
     }
     let repository = sqlx::query(
@@ -7482,76 +7615,116 @@ async fn github_webhook(
         ));
     }
     let ref_name = payload.get("ref").and_then(Value::as_str).unwrap_or("");
+    if !ref_name.starts_with("refs/heads/") || payload["deleted"] == true {
+        return Ok(StatusCode::ACCEPTED);
+    }
     let sha = payload.get("after").and_then(Value::as_str).unwrap_or("");
     let sender = payload
         .pointer("/sender/login")
         .and_then(Value::as_str)
         .unwrap_or("github");
     validate_sha(sha)?;
-    let env=sqlx::query("SELECT e.id,e.auto_deploy,e.runtime_engine,e.docker_destination_id,d.status docker_destination_status FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND e.trigger_mode='push' AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
+    let queued_review =
+        queue_pushed_branch_reviews(&state, &project_id, ref_name, &sha.to_ascii_lowercase())
+            .await?;
+    let env=sqlx::query("SELECT e.id,e.docker_destination_id,d.status docker_destination_status FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND e.runtime_engine='docker' AND e.trigger_mode='push' AND p.status!='pending_deletion' AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
     let result = if let Some(env) = env {
         let environment_id: String = env.get("id");
-        if env.get::<String, _>("runtime_engine") == "kubernetes" {
-            "ignored_kubernetes_plan_required"
-        } else {
-            let docker_destination_id: Option<String> = env.get("docker_destination_id");
-            if docker_destination_id.is_some()
-                && env
-                    .get::<Option<String>, _>("docker_destination_status")
-                    .as_deref()
-                    != Some("connected")
-            {
-                return Err(ApiError::conflict(
-                    "Test the selected Docker destination successfully before accepting a release",
-                ));
-            }
-            let project = sqlx::query(
-                "SELECT source_strategy_version,source_strategy_json FROM projects WHERE id=?",
-            )
-            .bind(&project_id)
-            .fetch_one(&state.db)
-            .await?;
-            let source_config: Option<String> = project.get("source_strategy_json");
-            let source_config = source_config.ok_or_else(|| {
-                ApiError::conflict(
-                    "Select and validate a source strategy before accepting webhooks",
-                )
-            })?;
-            let source_config_version = project.get::<i64, _>("source_strategy_version");
-            let secret_snapshot = secret_snapshot(&state, &environment_id).await?;
-            let rid = Uuid::now_v7().to_string();
-            let now = Utc::now().to_rfc3339();
-            let inserted=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?,?) ON CONFLICT(environment_id,commit_sha,source_config_version) DO NOTHING").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(source_config_version).bind(source_config).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await?;
-            if inserted.rows_affected() == 0 {
-                "ignored_duplicate_release"
-            } else {
-                let existing:Option<String>=sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=? AND status='queued' AND id<>? ORDER BY created_at DESC LIMIT 1").bind(&environment_id).bind(&rid).fetch_optional(&state.db).await?;
-                if let Some(old) = existing {
-                    sqlx::query("UPDATE releases SET status='superseded',updated_at=? WHERE id=?")
-                        .bind(Utc::now().to_rfc3339())
-                        .bind(&old)
-                        .execute(&state.db)
-                        .await?;
-                    sqlx::query("UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE job_type='release.pipeline' AND json_extract(payload_json,'$.release_id')=? AND status IN ('queued','retrying')")
-                    .bind(Utc::now().to_rfc3339()).bind(old).execute(&state.db).await?;
-                }
-                sqlx::query("INSERT INTO release_events(release_id,to_status,message,created_at) VALUES (?,'queued','Release queued by GitHub webhook',?)")
-                .bind(&rid).bind(&now).execute(&state.db).await?;
-                jobs::enqueue(
-                    &state,
-                    "release.pipeline",
-                    json!({"release_id":rid}),
-                    &format!("release.pipeline:{rid}"),
-                )
-                .await?;
-                "queued"
-            }
+        let docker_destination_id: Option<String> = env.get("docker_destination_id");
+        if docker_destination_id.is_some()
+            && env
+                .get::<Option<String>, _>("docker_destination_status")
+                .as_deref()
+                != Some("connected")
+        {
+            return Err(ApiError::conflict(
+                "Test the selected Docker destination successfully before accepting a release",
+            ));
         }
+        let project = sqlx::query(
+            "SELECT source_strategy_version,source_strategy_json FROM projects WHERE id=?",
+        )
+        .bind(&project_id)
+        .fetch_one(&state.db)
+        .await?;
+        let source_config: Option<String> = project.get("source_strategy_json");
+        let source_config = source_config.ok_or_else(|| {
+            ApiError::conflict("Select and validate a source strategy before accepting webhooks")
+        })?;
+        let source_config_version = project.get::<i64, _>("source_strategy_version");
+        let secret_snapshot = secret_snapshot(&state, &environment_id).await?;
+        let rid = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let inserted=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?,?) ON CONFLICT(environment_id,commit_sha,source_config_version) DO NOTHING").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(source_config_version).bind(source_config).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await?;
+        if inserted.rows_affected() == 0 {
+            "ignored_duplicate_release"
+        } else {
+            let existing:Option<String>=sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=? AND status='queued' AND id<>? ORDER BY created_at DESC LIMIT 1").bind(&environment_id).bind(&rid).fetch_optional(&state.db).await?;
+            if let Some(old) = existing {
+                sqlx::query("UPDATE releases SET status='superseded',updated_at=? WHERE id=?")
+                    .bind(Utc::now().to_rfc3339())
+                    .bind(&old)
+                    .execute(&state.db)
+                    .await?;
+                sqlx::query("UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE job_type='release.pipeline' AND json_extract(payload_json,'$.release_id')=? AND status IN ('queued','retrying')")
+                    .bind(Utc::now().to_rfc3339()).bind(old).execute(&state.db).await?;
+            }
+            sqlx::query("INSERT INTO release_events(release_id,to_status,message,created_at) VALUES (?,'queued','Release queued by GitHub webhook',?)")
+                .bind(&rid).bind(&now).execute(&state.db).await?;
+            jobs::enqueue(
+                &state,
+                "release.pipeline",
+                json!({"release_id":rid}),
+                &format!("release.pipeline:{rid}"),
+            )
+            .await?;
+            "queued"
+        }
+    } else if queued_review {
+        "queued_kubernetes_review"
     } else {
         "ignored_no_environment"
     };
-    sqlx::query("INSERT INTO webhook_deliveries(id,provider,delivery_id,event_type,repository_id,ref_name,sender,result,received_at) VALUES (?,'github',?,?,?,?,?,?,?)").bind(Uuid::now_v7().to_string()).bind(delivery).bind(event).bind(repository_id).bind(ref_name).bind(sender).bind(result).bind(Utc::now().to_rfc3339()).execute(&state.db).await?;
+    sqlx::query("INSERT INTO webhook_deliveries(id,provider,delivery_id,event_type,repository_id,ref_name,sender,result,received_at) VALUES (?,'github',?,?,?,?,?,?,?) ON CONFLICT(provider,delivery_id) DO NOTHING").bind(Uuid::now_v7().to_string()).bind(delivery).bind(event).bind(repository_id).bind(ref_name).bind(sender).bind(result).bind(Utc::now().to_rfc3339()).execute(&state.db).await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn queue_pushed_branch_reviews(
+    state: &AppState,
+    project_id: &str,
+    ref_name: &str,
+    sha: &str,
+) -> ApiResult<bool> {
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let environments: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM environments
+        WHERE project_id=? AND runtime_engine='kubernetes' AND trigger_mode='push'
+        AND (branch_pattern=? OR 'refs/heads/'||branch_pattern=?)",
+    )
+    .bind(project_id)
+    .bind(ref_name)
+    .bind(ref_name)
+    .fetch_all(&mut *transaction)
+    .await?;
+    let mut job_ids = Vec::new();
+    let mut matched = false;
+    for environment_id in environments {
+        if let Some(source) =
+            kubernetes_source::current_source(&mut transaction, &environment_id).await?
+        {
+            let (_, job_id, queued) =
+                kubernetes_source::queue(&mut transaction, source, Some(sha)).await?;
+            matched = true;
+            if queued {
+                job_ids.push(job_id);
+            }
+        }
+    }
+    transaction.commit().await?;
+    for job_id in job_ids {
+        jobs::announce_queued(state, &job_id);
+    }
+    Ok(matched)
 }
 
 fn webhook_repository_matches(
