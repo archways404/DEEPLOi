@@ -25,7 +25,7 @@ COPY --from=backend /build/deplj-host-helper /bin/deplj-host-helper
 COPY --from=frontend /build/frontend/dist /frontend/dist
 COPY deploy/full/ /deploy/full/
 
-FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
+FROM docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
 LABEL org.opencontainers.image.title="DEPLj" \
       org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
