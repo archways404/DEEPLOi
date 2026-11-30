@@ -4,7 +4,10 @@ use anyhow::{Context, Result, bail};
 #[cfg(any(unix, test))]
 use serde_json::Value;
 #[cfg(unix)]
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::{Output, Stdio},
+    time::Duration,
+};
 #[cfg(unix)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -162,6 +165,7 @@ async fn require_active_service() -> Result<()> {
         Duration::from_secs(15),
     )
     .await
+    .and_then(successful_stdout)
     .map_err(|_| ServiceNotReady)?;
     Ok(())
 }
@@ -315,6 +319,34 @@ pub(crate) async fn run_kubectl(
     stdin: Option<&[u8]>,
     seconds: u64,
 ) -> Result<Vec<u8>> {
+    kubectl_output(args, stdin, seconds)
+        .await
+        .and_then(successful_stdout)
+}
+
+#[cfg(unix)]
+pub(crate) async fn kubectl_authorization_decision(args: &[&str]) -> Result<bool> {
+    let mut command = vec!["auth", "can-i"];
+    command.extend_from_slice(args);
+    let output = kubectl_output(&command, None, 30).await?;
+    if let Some(allowed) = authorization_decision(output.status.code(), &output.stdout) {
+        return Ok(allowed);
+    }
+    successful_stdout(output)?;
+    bail!("Kubernetes permission probe returned an unrecognized result")
+}
+
+#[cfg(any(unix, test))]
+fn authorization_decision(code: Option<i32>, stdout: &[u8]) -> Option<bool> {
+    match (code, stdout.trim_ascii()) {
+        (Some(0), b"yes") => Some(true),
+        (Some(1), b"no") => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+async fn kubectl_output(args: &[&str], stdin: Option<&[u8]>, seconds: u64) -> Result<Output> {
     let mut complete = vec!["kubectl"];
     complete.extend_from_slice(args);
     run_command(
@@ -332,7 +364,7 @@ async fn run_command(
     args: &[&str],
     stdin: Option<&[u8]>,
     duration: Duration,
-) -> Result<Vec<u8>> {
+) -> Result<Output> {
     let mut child = tokio::process::Command::new(program)
         .args(args)
         .stdin(if stdin.is_some() {
@@ -373,13 +405,22 @@ async fn run_command(
     if stdout_overflow || stderr_overflow {
         bail!("fixed host probe output exceeded 64 KiB");
     }
-    if !status.success() {
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(unix)]
+fn successful_stdout(output: Output) -> Result<Vec<u8>> {
+    if !output.status.success() {
         bail!(
             "fixed host probe failed: {}",
-            String::from_utf8_lossy(&stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(stdout)
+    Ok(output.stdout)
 }
 
 #[cfg(unix)]
@@ -484,6 +525,21 @@ spec:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_denials_are_distinct_from_command_failures() {
+        assert_eq!(authorization_decision(Some(0), b"yes\n"), Some(true));
+        assert_eq!(authorization_decision(Some(1), b"no\n"), Some(false));
+        for (code, output) in [
+            (Some(1), b"".as_slice()),
+            (Some(0), b"no"),
+            (Some(1), b"yes"),
+            (Some(2), b"no"),
+            (None, b"no"),
+        ] {
+            assert_eq!(authorization_decision(code, output), None);
+        }
+    }
 
     #[test]
     fn confirmation_is_bound_to_operation_and_plan() {

@@ -7,9 +7,10 @@ use serde_json::Value;
 
 #[cfg(unix)]
 use crate::host_acceptance::run_kubectl;
+#[cfg(unix)]
+use crate::host_credentials::verify_permission;
+use crate::host_credentials::{CONTROL_NAMESPACE, SERVICE_ACCOUNT};
 
-const CONTROL_NAMESPACE: &str = "deplj-system";
-const SERVICE_ACCOUNT: &str = "deplj-control-plane";
 const OPERATOR_ROLE: &str = "deplj-application-operator";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -129,18 +130,19 @@ async fn apply_linux(plan: NamespaceGrantPlan) -> Result<NamespaceGrantEvidence>
     .context("apply fixed namespace grant")?;
 
     verify_namespace_identity(&plan.cluster_id, &plan.namespace).await?;
-    verify_permission(&plan.namespace, &["create", "deployments.apps"], true).await?;
-    verify_permission(&plan.namespace, &["create", "secrets"], true).await?;
-    verify_permission(&plan.namespace, &["create", "persistentvolumeclaims"], true).await?;
+    let namespace = Some(plan.namespace.as_str());
+    verify_permission(namespace, &["create", "deployments.apps"], true).await?;
+    verify_permission(namespace, &["create", "secrets"], true).await?;
+    verify_permission(namespace, &["create", "persistentvolumeclaims"], true).await?;
     for resource in [
         "roles.rbac.authorization.k8s.io",
         "rolebindings.rbac.authorization.k8s.io",
         "resourcequotas",
         "limitranges",
     ] {
-        verify_permission(&plan.namespace, &["patch", resource], true).await?;
+        verify_permission(namespace, &["patch", resource], true).await?;
     }
-    verify_permission(&plan.namespace, &["delete", "namespaces"], false).await?;
+    verify_permission(None, &["delete", "namespaces"], false).await?;
 
     Ok(NamespaceGrantEvidence {
         schema_version: 1,
@@ -206,26 +208,6 @@ async fn verify_namespace_identity(cluster_id: &str, namespace: &str) -> Result<
             != Some(cluster_id)
     {
         bail!("namespace ownership verification failed");
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-async fn verify_permission(namespace: &str, action: &[&str], expected: bool) -> Result<()> {
-    let mut arguments = vec!["auth", "can-i"];
-    arguments.extend_from_slice(action);
-    arguments.extend([
-        "--namespace",
-        namespace,
-        "--as=system:serviceaccount:deplj-system:deplj-control-plane",
-    ]);
-    let output = run_kubectl(&arguments, None, 30).await?;
-    let allowed = String::from_utf8_lossy(&output).trim() == "yes";
-    if allowed != expected {
-        bail!(
-            "namespace permission probe for '{}' returned {allowed}, expected {expected}",
-            action.join(" ")
-        );
     }
     Ok(())
 }
