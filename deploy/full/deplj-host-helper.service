@@ -12,7 +12,6 @@ RuntimeDirectory=deplj
 RuntimeDirectoryMode=0750
 StateDirectory=deplj-host rancher
 StateDirectoryMode=0700
-StateDirectoryPreserve=yes
 ConfigurationDirectory=rancher
 ConfigurationDirectoryMode=0700
 UMask=0007
