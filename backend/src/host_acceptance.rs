@@ -40,6 +40,22 @@ pub struct InstallAcceptanceResult {
     pub checks: Vec<&'static str>,
 }
 
+#[derive(Debug)]
+pub(crate) struct ServiceNotReady;
+
+impl ServiceNotReady {
+    pub(crate) const CODE: &'static str = "service_not_ready";
+}
+
+impl std::fmt::Display for ServiceNotReady {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .write_str("K3s is not active yet. Check k3s.service on the host and retry acceptance.")
+    }
+}
+
+impl std::error::Error for ServiceNotReady {}
+
 pub async fn verify_install(input: VerifyInstallInput) -> Result<InstallAcceptanceResult> {
     validate_confirmation(&input)?;
     #[cfg(not(unix))]
@@ -89,6 +105,7 @@ async fn verify_linux(input: VerifyInstallInput) -> Result<InstallAcceptanceResu
         bail!("the install operation is not ready for API acceptance");
     }
 
+    require_active_service().await?;
     start_expected(&store, &mut journal, "api")?;
     if let Err(error) = verify_api_and_node().await {
         store.fail_current(&mut journal, FailureCode::AcceptanceProbe)?;
@@ -137,7 +154,7 @@ fn start_expected(
 }
 
 #[cfg(unix)]
-async fn verify_api_and_node() -> Result<()> {
+async fn require_active_service() -> Result<()> {
     run_command(
         "/usr/bin/systemctl",
         &["is-active", "--quiet", "k3s.service"],
@@ -145,7 +162,12 @@ async fn verify_api_and_node() -> Result<()> {
         Duration::from_secs(15),
     )
     .await
-    .context("k3s service is not active")?;
+    .map_err(|_| ServiceNotReady)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn verify_api_and_node() -> Result<()> {
     let version = run_kubectl(&["version", "-o", "json"], None, 30).await?;
     let version: Value = serde_json::from_slice(&version).context("parse Kubernetes version")?;
     let observed = version

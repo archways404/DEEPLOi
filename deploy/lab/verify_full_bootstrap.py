@@ -7,6 +7,7 @@ import ipaddress
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,6 +29,12 @@ REQUIRED_CHECKS = {
 class RejectRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, file_pointer, code, message, headers, url):
         return None
+
+
+class RequestFailed(RuntimeError):
+    def __init__(self, path, status):
+        super().__init__(f"{path} returned HTTP {status}")
+        self.status = status
 
 
 class FullControlPlane:
@@ -52,7 +59,7 @@ class FullControlPlane:
             with self.connection.open(request, timeout=900) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
-            raise RuntimeError(f"{path} returned HTTP {error.code}") from error
+            raise RequestFailed(path, error.code) from error
 
 
 def verify(args):
@@ -94,12 +101,20 @@ def verify(args):
     plan_id = plan["plan_id"]
     boot = plane.request("/managed-host/execute", {**node, "plan_id": plan_id, "confirmation": f"install:{plan_id}"})
     operation_id = str(uuid.UUID(boot["operation_id"]))
-    if boot["plan_id"] != plan_id or boot["phase"] != "service_started":
-        raise RuntimeError("Bootstrap did not start the reviewed service")
+    if boot["plan_id"] != plan_id or boot["phase"] not in {"service_start_queued", "service_started"}:
+        raise RuntimeError("Bootstrap did not schedule the reviewed service")
     print(json.dumps({"plan_id": plan_id, "operation_id": operation_id, "phase": boot["phase"]}), flush=True)
 
     identities = {"plan_id": plan_id, "operation_id": operation_id}
-    accepted = plane.request("/managed-host/verify", {**identities, "confirmation": f"verify:{operation_id}:{plan_id}"})
+    deadline = time.monotonic() + 600
+    while True:
+        try:
+            accepted = plane.request("/managed-host/verify", {**identities, "confirmation": f"verify:{operation_id}:{plan_id}"})
+            break
+        except RequestFailed as error:
+            if error.status != 409 or time.monotonic() >= deadline:
+                raise
+            time.sleep(5)
     if (
         any(accepted.get(key) != value for key, value in identities.items())
         or accepted["phase"] != "acceptance_verified"

@@ -1424,9 +1424,13 @@ async fn managed_host_verify(
     axum::Json(input): axum::Json<VerifyInstallInput>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, true).await?;
-    Ok(axum::Json(
-        host_client::request(HostOperation::VerifyInstall(input)).await?,
-    ))
+    match host_client::request(HostOperation::VerifyInstall(input)).await {
+        Ok(result) => Ok(axum::Json(result)),
+        Err(error) if error.is::<crate::host_acceptance::ServiceNotReady>() => {
+            Err(ApiError::conflict(error.to_string()))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

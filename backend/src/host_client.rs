@@ -101,6 +101,9 @@ async fn request_unix(operation: HostOperation) -> Result<Value> {
         let error = response
             .error
             .context("host-helper returned no error detail")?;
+        if error.code == crate::host_acceptance::ServiceNotReady::CODE {
+            return Err(crate::host_acceptance::ServiceNotReady.into());
+        }
         bail!("host-helper {}: {}", error.code, error.message);
     }
     response.result.context("host-helper returned no result")

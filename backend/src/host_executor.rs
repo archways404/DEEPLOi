@@ -149,7 +149,7 @@ async fn execute_linux(input: ExecuteInstallInput) -> Result<InstallBootstrapRes
     Ok(InstallBootstrapResult {
         operation_id: journal.operation_id.clone(),
         plan_id: journal.plan_id.clone(),
-        phase: "service_started",
+        phase: "service_start_queued",
         complete: false,
         journal,
     })
@@ -305,7 +305,8 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
 async fn start_k3s_service() -> Result<()> {
     for arguments in [
         &["daemon-reload"][..],
-        &["enable", "--now", "k3s.service"][..],
+        &["enable", "k3s.service"][..],
+        &["--no-block", "start", "k3s.service"][..],
     ] {
         let status = tokio::time::timeout(
             Duration::from_secs(180),

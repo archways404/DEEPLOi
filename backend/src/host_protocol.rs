@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::host_acceptance::{VerifyInstallInput, verify_install};
+use crate::host_acceptance::{ServiceNotReady, VerifyInstallInput, verify_install};
 use crate::host_credentials::{
     CompleteRegistrationInput, ProvisionCredentialsInput, complete_registration,
     provision_credentials,
@@ -164,6 +164,11 @@ pub async fn handle_request_async(bytes: &[u8]) -> HostResponse {
                     "Install acceptance result could not be serialized",
                 ),
             },
+            Err(error) if error.is::<ServiceNotReady>() => HostResponse::error(
+                Some(request.request_id),
+                ServiceNotReady::CODE,
+                error.to_string(),
+            ),
             Err(error) => HostResponse::error(
                 Some(request.request_id),
                 "install_acceptance_failed",

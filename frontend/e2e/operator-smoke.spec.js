@@ -872,7 +872,7 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
       actions: [
         { type: 'download_artifact', destination: '/var/lib/deplj-host/artifacts/k3s', sha256: '265b3e' },
         { type: 'write_file', destination: '/etc/rancher/k3s/config.yaml' },
-        { type: 'manage_service', unit: 'k3s.service', action: 'daemon_reload_enable_start' },
+        { type: 'manage_service', unit: 'k3s.service', action: 'daemon_reload_enable_queue_start' },
       ],
       blockers: [],
     } })
@@ -884,14 +884,19 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
       plan_id: planId,
       confirmation: `install:${planId}`,
     })
-    await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'service_started', complete: false } })
+    await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'service_start_queued', complete: false } })
   })
+  let verifyAttempts = 0
   await page.route('**/api/managed-host/verify', async (route) => {
     expect(route.request().postDataJSON()).toEqual({
       operation_id: operationId,
       plan_id: planId,
       confirmation: `verify:${operationId}:${planId}`,
     })
+    if (++verifyAttempts === 1) {
+      await route.fulfill({ status: 409, json: { error: { message: 'K3s is not active yet. Check k3s.service on the host and retry acceptance.' } } })
+      return
+    }
     await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'acceptance_verified', complete: false, checks: ['service_active', 'server_version', 'node_ready', 'pod_scheduled', 'cluster_dns', 'persistent_volume_replacement', 'resource_metrics', 'acceptance_cleanup'] } })
   })
   await page.route('**/api/managed-host/register', async (route) => {
@@ -921,7 +926,10 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
   await expect(dialog.getByRole('button', { name: 'Install the reviewed service' })).toBeDisabled()
   await dialog.getByLabel('Type the exact install confirmation').fill(`install:${planId}`)
   await dialog.getByRole('button', { name: 'Install the reviewed service' }).click()
-  await expect(dialog.getByRole('heading', { name: 'K3s service started' })).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'K3s start requested' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Run acceptance probes' }).click()
+  await expect(dialog.getByText(/K3s is not active yet/)).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'K3s start requested' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Run acceptance probes' }).click()
   await expect(dialog.getByRole('heading', { name: 'Cluster contract verified' })).toBeVisible()
   await expect(dialog.getByText('Persistent Volume Replacement')).toBeVisible()
