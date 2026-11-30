@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use anyhow::{Context, Result, bail};
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use serde_json::Value;
 #[cfg(unix)]
 use std::{process::Stdio, time::Duration};
@@ -203,23 +203,6 @@ async fn verify_disposable_workload() -> Result<()> {
     )
     .await?;
     wait_for_pod("deplj-acceptance-writer").await?;
-    let evidence = run_kubectl(
-        &[
-            "exec",
-            "-n",
-            ACCEPTANCE_NAMESPACE,
-            "deplj-acceptance-writer",
-            "--",
-            "cat",
-            "/data/evidence",
-        ],
-        None,
-        30,
-    )
-    .await?;
-    if evidence != b"deplj-acceptance" {
-        bail!("the acceptance volume did not contain the expected evidence");
-    }
     run_kubectl(
         &[
             "delete",
@@ -417,15 +400,84 @@ async fn read_bounded(mut reader: impl AsyncRead + Unpin) -> std::io::Result<(Ve
 
 #[cfg(any(unix, test))]
 fn writer_manifest() -> String {
+    let pod = acceptance_pod_manifest(
+        "deplj-acceptance-writer",
+        "printf '%s' deplj-acceptance > /data/evidence",
+    );
     format!(
-        "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {ACCEPTANCE_NAMESPACE}\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: evidence\n  namespace: {ACCEPTANCE_NAMESPACE}\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: local-path\n  resources:\n    requests:\n      storage: 32Mi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: deplj-acceptance-writer\n  namespace: {ACCEPTANCE_NAMESPACE}\nspec:\n  restartPolicy: Never\n  containers:\n    - name: probe\n      image: {ACCEPTANCE_IMAGE}\n      imagePullPolicy: IfNotPresent\n      command: [sh, -c]\n      args: ['set -eu; nslookup kubernetes.default.svc >/dev/null; printf deplj-acceptance > /data/evidence; sleep 3600']\n      resources:\n        requests: {{cpu: 5m, memory: 8Mi}}\n        limits: {{cpu: 100m, memory: 32Mi}}\n      volumeMounts:\n        - {{name: evidence, mountPath: /data}}\n  volumes:\n    - name: evidence\n      persistentVolumeClaim:\n        claimName: evidence\n"
+        "\
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {ACCEPTANCE_NAMESPACE}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: evidence
+  namespace: {ACCEPTANCE_NAMESPACE}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 32Mi
+---
+{pod}"
     )
 }
 
 #[cfg(any(unix, test))]
 fn reader_manifest() -> String {
+    acceptance_pod_manifest(
+        "deplj-acceptance-reader",
+        r#"test "$(cat /data/evidence)" = deplj-acceptance"#,
+    )
+}
+
+#[cfg(any(unix, test))]
+fn acceptance_pod_manifest(name: &str, check_storage: &str) -> String {
     format!(
-        "apiVersion: v1\nkind: Pod\nmetadata:\n  name: deplj-acceptance-reader\n  namespace: {ACCEPTANCE_NAMESPACE}\nspec:\n  restartPolicy: Never\n  containers:\n    - name: probe\n      image: {ACCEPTANCE_IMAGE}\n      imagePullPolicy: IfNotPresent\n      command: [sh, -c]\n      args: ['set -eu; test \"$(cat /data/evidence)\" = deplj-acceptance; nslookup kubernetes.default.svc >/dev/null; sleep 3600']\n      resources:\n        requests: {{cpu: 5m, memory: 8Mi}}\n        limits: {{cpu: 100m, memory: 32Mi}}\n      volumeMounts:\n        - {{name: evidence, mountPath: /data}}\n  volumes:\n    - name: evidence\n      persistentVolumeClaim:\n        claimName: evidence\n"
+        r#"apiVersion: v1
+kind: Pod
+metadata:
+  name: {name}
+  namespace: {ACCEPTANCE_NAMESPACE}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: probe
+      image: {ACCEPTANCE_IMAGE}
+      imagePullPolicy: IfNotPresent
+      command: [sh, -ec]
+      args:
+        - |
+          attempts=0
+          until nslookup kubernetes.default.svc.cluster.local >/dev/null 2>&1; do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge 30 ]; then
+              echo 'Kubernetes DNS did not respond' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          {check_storage}
+          touch /tmp/deplj-ready
+          exec sleep 3600
+      readinessProbe:
+        exec:
+          command: [sh, -ec, "test -f /tmp/deplj-ready"]
+        periodSeconds: 2
+      resources:
+        requests: {{cpu: 5m, memory: 8Mi}}
+        limits: {{cpu: 100m, memory: 32Mi}}
+      volumeMounts:
+        - {{name: evidence, mountPath: /data}}
+  volumes:
+    - name: evidence
+      persistentVolumeClaim:
+        claimName: evidence
+"#
     )
 }
 
@@ -456,7 +508,15 @@ mod tests {
             assert!(!manifest.contains(":latest"));
             assert!(manifest.len() < 4096);
             for document in manifest.split("\n---\n") {
-                serde_yaml::from_str::<serde_yaml::Value>(document).unwrap();
+                let resource: Value = serde_yaml::from_str(document).unwrap();
+                if resource["kind"] == "Pod" {
+                    let probe = &resource["spec"]["containers"][0];
+                    assert_eq!(
+                        probe["readinessProbe"]["exec"]["command"],
+                        serde_json::json!(["sh", "-ec", "test -f /tmp/deplj-ready"])
+                    );
+                    assert!(probe["args"][0].as_str().unwrap().contains("-ge 30"));
+                }
             }
         }
         assert!(writer_manifest().contains("nslookup kubernetes.default.svc"));

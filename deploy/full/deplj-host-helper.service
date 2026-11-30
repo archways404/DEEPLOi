@@ -6,6 +6,7 @@ After=local-fs.target
 [Service]
 Type=simple
 ExecStart=/usr/local/libexec/deplj-host-helper serve
+Environment=KUBERC=off
 User=root
 Group=deplj
 RuntimeDirectory=deplj
