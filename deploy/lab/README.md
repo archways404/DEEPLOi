@@ -111,6 +111,16 @@ Run `npm run test:acceptance:kubernetes-branch-reviews` from `frontend/` against
 
 Set `DEPLJ_ACCEPTANCE_BASE_URL`, `DEPLJ_BRANCH_SETUP_TOKEN_FILE`, `DEPLJ_BRANCH_K3S_CONTAINER`, and `DEPLJ_BRANCH_K3S_ADDRESS` for the disposable lab. Set `DEPLJ_BRANCH_FIXTURE` to a dedicated empty directory visible locally. Give only the disposable DEPLj process a separate `GIT_CONFIG_GLOBAL` with `protocol.file.allow=always` and a URL rewrite from `https://github.com/deplj-acceptance/kubernetes-branch-fixture.git` to that directory's `file://` URL. If DEPLj runs in a container, mount the fixture directory and use its container path in the Git configuration.
 
+### Full preview bootstrap on disposable Linux
+
+After installing the version-matched Full preview services and claiming the test owner on a disposable supported Linux host, run `verify_full_bootstrap.py` there. It takes the owner password from a private file and connects to the loopback control plane.
+
+```sh
+python3 deploy/lab/verify_full_bootstrap.py --owner lab-owner --password-file /run/user/1000/deplj-lab-password --node-name deplj-lab --advertise-address 192.168.1.30
+```
+
+The first run prints the current install plan. Review its actions and pass `--confirm-plan PLAN_ID` on a second run of the same command to execute it. The runner checks host preflight, verifies k3s scheduling, networking, storage, and metrics through the typed helper, and tests the encrypted credential after registration. An unsupported host exits before preparing or executing an install.
+
 ## Remove
 
 ```powershell
