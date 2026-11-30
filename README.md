@@ -4,7 +4,7 @@ DEPLj is a self-hosted deployment control plane for Docker and Kubernetes enviro
 
 Version 1.0.0 is the first production release target. The disposable lab covers Docker, Compose, private GitHub source, immutable OCI images, k3s/Kubernetes, Nginx UI ingress, VoidAuth guidance, recovery, and observability. The release checklist records the gates for each candidate.
 
-The shipped distribution remains **DEPLj Connect**. The separate **DEPLj Full** host lifecycle is under active development; its implemented foundation includes a non-mutating, fail-closed Linux preflight and a peer-authenticated, typed local helper protocol with no arbitrary command channel. It is not yet a managed-k3s installer. See [`docs/deplj-full.md`](docs/deplj-full.md).
+**DEPLj Connect** is the shipped distribution. It deploys to existing Kubernetes clusters and Docker hosts. The separate **DEPLj Full** preview adds a guided local k3s setup on supported Linux hosts. It can review and run a pinned bootstrap through a peer-authenticated helper. Full still requires clean-host installation and recovery verification. See [`docs/deplj-full.md`](docs/deplj-full.md).
 
 ## What is implemented
 
@@ -50,7 +50,7 @@ The shipped distribution remains **DEPLj Connect**. The separate **DEPLj Full** 
 - A VoidAuth `v1.19.2` fail-closed acceptance path covering structured manual actions, bounded group policy, persistent blocking state, disabled unsafe mutations, release-readiness refusal, responsive operator guidance, recovery deletion, and cleanup.
 - A production trust-boundary gate that automatically checks the configured HTTPS origin and requires audited operator confirmation of proxy access, managed-port firewalling, Docker authority, and Docker credential storage.
 - A real private-GitHub release gate that keeps PAT authentication transient, checks out an exact commit, deploys it to the separate mTLS Docker destination, scans every observable surface for credential disclosure, and removes the encrypted integration secret after cleanup.
-- A separate `deplj-host-helper` for the emerging DEPLj Full distribution, with versioned preflight JSON, supported-host/resource/port/conflict checks, a compiled official k3s `v1.37.2+k3s1` amd64 SHA-256 pin, and a fixed Unix-socket protocol authenticated by kernel peer UID. Its non-mutating `plan_install` operation exposes a content-addressed review of every intended artifact, file, service, and acceptance check before future lifecycle work can execute anything.
+- The Full preview checks Linux host compatibility, resources, and port conflicts before presenting a versioned install plan. Its local helper verifies the pinned Linux AMD64 k3s binary and runs the approved setup stages. The interface requires workload acceptance and encrypted credential registration before showing the cluster as managed.
 
 ## Security boundary
 
