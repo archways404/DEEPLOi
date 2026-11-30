@@ -101,6 +101,14 @@ docker compose -f compose.demo.yaml up --build
 
 Open `http://localhost:8081`. The workspace contains three projects, including the private `archways404/homelab-demo-app` test repository modeled without stored credentials, four environments, active Docker and Kubernetes deployments, managed routes, integrations, release history, audit events, and a simulated three-node k3s cluster. Release history includes one complete successful pipeline and one readiness failure with stage-linked, syntax-highlighted terminal output. The overview controls change sample state only. Ordinary deploy, route, secret, integration, and configuration mutations are blocked. Do not enable `DEPLJ_DEMO_MODE` on a production installation.
 
+## Projects and environments
+
+Open **Projects → Create project** and add the repositories or pinned container images that make up your application. The project page lists its sources, environments, and recent releases. **Overview** shows health and recent releases across projects. Existing sources can be added to a project without changing their deployment IDs or history.
+
+Each repository can have a **Production** environment following `main` and a **Development** environment following `dev`. Change either branch under **Branch settings**. For a repository with GitHub webhooks configured, a matching push queues a Docker or Compose release. Production defaults to manual promotion.
+
+Open **Variables** for the environment you want to configure. For Docker and Compose, DEPLj encrypts the values and uses them for new releases in that environment. The same variable name can have a different value in Production and Development. For Kubernetes, open the environment's application planner and set runtime values in the manifest, using Kubernetes Secret references for sensitive values. Kubernetes applies are started from the planner.
+
 ## Kubernetes technical preview
 
 Open **Kubernetes** in the console to connect an existing cluster or follow the k3s setup guide. Every current connection is classified as external infrastructure; `kubernetes` remains the workload engine while distribution metadata records k3s, RKE2, MicroK8s, a cloud service, or a generic conformant cluster. DEPLj parses the submitted kubeconfig and accepts only an embedded token or embedded client certificate/key for an HTTPS API server. Executable and legacy auth plugins, file-backed credentials, proxy URLs, basic authentication, and insecure TLS are rejected. The accepted document is encrypted, revalidated before every `kubectl` invocation, materialized as a short-lived local file, and never returned by the API. The wizard shows commands but never installs software on another host automatically.

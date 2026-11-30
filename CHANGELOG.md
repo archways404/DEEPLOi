@@ -4,6 +4,8 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 
 ## Unreleased
 
+- Added projects that group repositories and images, with scoped environment settings and release history alongside the global Overview.
+- Added per-environment branch editing and encrypted Docker and Compose variables. New Production and Development environments default to `main` and `dev`.
 - Added a guided Kubernetes image deployment from the Applications menu, with a shared manifest editor and a review before apply. The same menu keeps standalone Docker and Compose available.
 - Fixed external cluster registration and committed the connection and encrypted kubeconfig together. Kubernetes apply now queues the job and desired application state in one transaction.
 - Application applies use an existing dedicated namespace, preserve field ownership evidence, and require complete image digests for workloads and migrations. Automatic scaling leaves the replica field to the HPA.

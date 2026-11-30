@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useOutletContext, useParams, useSearchParams, Link } from "react-router";
 import {
@@ -47,89 +47,50 @@ import { formatTime, shortSha, titleCase } from "../lib/utils";
 import { useAuth } from "../app/providers";
 import { ProjectXray } from "../components/project-xray";
 import { LiveTerminal } from "../components/live-terminal";
+import { ProjectGroupCard, ProjectGroupForm } from "./project-groups";
 
 export function ProjectsPage() {
   const auth = useAuth();
   const demoMode = Boolean(auth.bootstrap?.demo_mode);
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const query = useQuery({ queryKey: ["projects"], queryFn: queries.projects });
-  if (query.isLoading) return <LoadingState label="Loading projects" />;
-  if (query.error)
-    return <ErrorState error={query.error} retry={query.refetch} />;
-  return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-sm font-semibold text-accent">Source inventory</p>
-          <h1 className="mt-2 text-4xl font-semibold tracking-tight">
-            Projects
-          </h1>
-          <p className="mt-2 text-sm text-muted">
-            Git repositories and immutable OCI images, each with explicit
-            release tracks.
-          </p>
-        </div>
-        {!demoMode && <Link
-          to="/projects/import"
-          className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong"
-        >
-          <Plus className="size-4" />
-          Import project
-        </Link>}
-      </header>
-      {query.data.items.length ? (
-        <div className="grid gap-3">
-          {query.data.items.map((project) => (
-            <Link
-              key={project.id}
-              to={`/projects/${project.id}`}
-              className="group grid gap-4 rounded-[var(--radius-lg)] border bg-surface p-5 transition hover:border-border-strong hover:bg-surface-raised sm:grid-cols-[1fr_auto] sm:items-center"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-semibold group-hover:text-accent-strong">
-                    {project.name}
-                  </h2>
-                  <Status value={project.status} />
-                  {project.repository.private && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2 py-1 text-[0.6875rem] font-semibold text-muted">
-                      <ShieldCheck className="size-3" aria-hidden="true" />
-                      Private source
-                    </span>
-                  )}
-                </div>
-                <p className="mt-2 truncate text-sm text-muted">
-                  {project.repository.provider === "oci"
-                    ? project.source_strategy?.image
-                    : `${project.repository.owner}/${project.repository.name}`}
-                </p>
-                <p className="mt-3 text-xs text-subtle">
-                  {project.environment_count || 0} environments · Last release{" "}
-                  {project.last_release_status
-                    ? titleCase(project.last_release_status)
-                    : "not started"}
-                </p>
-              </div>
-              <ArrowRight className="size-5 text-muted transition-transform group-hover:translate-x-1 group-hover:text-foreground" />
-            </Link>
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          icon={Box}
-          title="No projects imported"
-          description="Connect a GitHub repository or deploy a digest-pinned OCI image."
-          action={
-            <Link
-              to="/projects/import"
-              className="text-sm font-semibold text-accent"
-            >
-              Import the first project
-            </Link>
-          }
-        />
-      )}
-    </div>
-  );
+  const groups = useQuery({ queryKey: ["project-groups"], queryFn: queries.projectGroups });
+  const close = useCallback(() => setParams((current) => {
+    const next = new URLSearchParams(current);
+    next.delete("create");
+    return next;
+  }, { replace: true }), [setParams]);
+  if (query.isLoading || groups.isLoading) return <LoadingState label="Loading projects" />;
+  if (query.error || groups.error) return <ErrorState error={query.error || groups.error} retry={() => { query.refetch(); groups.refetch(); }} />;
+  const ungrouped = query.data.items.filter((source) => !source.group_id);
+  const createOpen = !demoMode && params.get("create") === "true";
+  return <div className="space-y-6">
+    <header className="flex flex-wrap items-center justify-between gap-4">
+      <h1 className="text-4xl font-semibold tracking-tight">Projects</h1>
+      {!demoMode && <div className="flex flex-wrap gap-2">
+        <Link to="/projects/import" className="inline-flex min-h-10 items-center rounded-[var(--radius-sm)] border px-4 text-sm font-semibold hover:bg-surface-raised">Import source</Link>
+        <Button onClick={() => setParams({ create: "true" })}><Plus className="size-4" aria-hidden="true" />Create project</Button>
+      </div>}
+    </header>
+    {groups.data.items.length > 0 && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {groups.data.items.map((project) => <ProjectGroupCard key={project.id} project={project} />)}
+    </div>}
+    {ungrouped.length > 0 && <section aria-labelledby="ungrouped-sources" className="space-y-3">
+      <h2 id="ungrouped-sources" className="text-lg font-semibold">Ungrouped sources</h2>
+      <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
+        {ungrouped.map((source) => <Link key={source.id} to={`/projects/${source.id}`} className="group flex items-center justify-between gap-4 px-4 py-3 hover:bg-surface-raised">
+          <div className="min-w-0">
+            <p className="break-words font-semibold group-hover:text-accent-strong">{source.name}</p>
+            <p className="mt-1 break-all text-xs text-muted">{source.repository.provider === "oci" ? source.source_strategy?.image : `${source.repository.owner}/${source.repository.name}`}</p>
+          </div>
+          <Status value={source.last_release_status || source.status} />
+        </Link>)}
+      </div>
+    </section>}
+    {!groups.data.items.length && !ungrouped.length && <EmptyState icon={Box} title="No projects yet" description="Create a project to group its repositories, environments, and releases." />}
+    {createOpen && <ProjectGroupForm onClose={close} onSaved={(id) => navigate(`/projects/groups/${id}`)} />}
+  </div>;
 }
 
 const strategyOptions = [
@@ -163,6 +124,10 @@ export function ImportProjectPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedStrategy = searchParams.get("strategy");
+  const groupId = searchParams.get("group");
+  const group = useQuery({ queryKey: ["project-groups", groupId], queryFn: () => queries.projectGroup(groupId), enabled: Boolean(groupId) });
+  const client = useQueryClient();
+  const createdSource = useRef(null);
   const [step, setStep] = useState(1);
   const [form, setForm] = useState({
     name: "",
@@ -188,15 +153,23 @@ export function ImportProjectPage() {
     branch_pattern: "main",
   });
   const [error, setError] = useState(null);
+  function sourceSlug(name) {
+    const part = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const prefix = groupId ? part(group.data?.project.name || "").slice(0, 24).replace(/-$/, "") || `project-${groupId.slice(-8)}` : "";
+    return [prefix, part(name)].filter(Boolean).join("-").slice(0, 63).replace(/-$/, "");
+  }
   function update(name, value) {
     const next = { ...form, [name]: value };
-    if (name === "name" && !form.slug)
-      next.slug = value
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
+    if (name === "name" && (!form.slug || form.slug === sourceSlug(form.name)))
+      next.slug = value.trim() ? sourceSlug(value) : "";
     if (name === "owner" || name === "repository")
       next.clone_url = `https://github.com/${next.owner}/${next.repository}.git`;
+    if (name === "default_branch" && form.environment_slug === "production" && form.branch_pattern === form.default_branch)
+      next.branch_pattern = value;
+    if (name === "environment_name" && value.trim().toLowerCase() === "development" && form.environment_slug === "production") {
+      next.environment_slug = "development";
+      next.branch_pattern = "dev";
+    }
     setForm(next);
   }
   const mutation = useMutation({
@@ -235,11 +208,12 @@ export function ImportProjectPage() {
         },
       };
       const imageSource = form.strategy === "image";
-      const project = await api("/projects", {
+      const project = createdSource.current || await api("/projects", {
         method: "POST",
         body: {
           name: form.name,
           slug: form.slug,
+          ...(groupId ? { group_id: groupId } : {}),
           repository: {
             provider: imageSource ? "oci" : "github",
             owner: imageSource ? "registry" : form.owner,
@@ -251,6 +225,7 @@ export function ImportProjectPage() {
           source_strategy: strategies[form.strategy],
         },
       });
+      createdSource.current = project;
       await api(`/projects/${project.id}/environments`, {
         method: "POST",
         body: {
@@ -269,7 +244,12 @@ export function ImportProjectPage() {
       });
       return project;
     },
-    onSuccess: (project) => navigate(`/projects/${project.id}`),
+    onSuccess: (project) => {
+      void client.invalidateQueries({ queryKey: ["projects"] });
+      void client.invalidateQueries({ queryKey: ["project-groups"] });
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      navigate(groupId ? `/projects/${project.id}/environments` : `/projects/${project.id}`);
+    },
   });
   function next() {
     setError(null);
@@ -288,20 +268,21 @@ export function ImportProjectPage() {
       return setError("Pin the OCI image with its full sha256 digest before continuing.");
     setStep((current) => current + 1);
   }
+  if (groupId && group.isLoading) return <LoadingState label="Loading project" />;
+  if (groupId && group.error) return <ErrorState error={group.error} retry={group.refetch} />;
   return (
     <div className="mx-auto max-w-5xl">
       <Link
-        to="/projects"
+        to={groupId ? `/projects/groups/${groupId}` : "/projects"}
         className="mb-6 inline-flex items-center gap-2 text-sm font-medium text-muted hover:text-foreground"
       >
         <ArrowLeft className="size-4" />
-        Projects
+        {group.data?.project.name || "Projects"}
       </Link>
       <div className="grid gap-8 lg:grid-cols-[15rem_1fr]">
         <aside>
-          <p className="text-sm font-semibold text-accent">Import workflow</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight">
-            New project
+            {groupId ? "Add source" : "Import source"}
           </h1>
           <ol className="mt-7 grid gap-2">
             {["Source", "Runtime strategy", "Environment", "Review"].map(
@@ -349,13 +330,13 @@ export function ImportProjectPage() {
           {step === 1 && (
             <div className="grid gap-5 sm:grid-cols-2">
               <Input
-                label="Project name"
+                label={groupId ? "Source name" : "Project name"}
                 value={form.name}
                 onChange={(e) => update("name", e.target.value)}
                 required
               />
               <Input
-                label="Project slug"
+                label={groupId ? "Source slug" : "Project slug"}
                 value={form.slug}
                 onChange={(e) => update("slug", e.target.value)}
                 required
@@ -570,7 +551,7 @@ export function ImportProjectPage() {
                 loading={mutation.isPending}
                 onClick={() => mutation.mutate()}
               >
-                Import project
+                Import source
               </Button>
             )}
           </div>
@@ -790,6 +771,13 @@ function ProjectSettings({ project }) {
 export function EnvironmentsPage() {
   const { project } = useOutletContext();
   const client = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const editedId = params.get("edit");
+  const closeBranch = useCallback(() => setParams((current) => {
+    const next = new URLSearchParams(current);
+    next.delete("edit");
+    return next;
+  }, { replace: true }), [setParams]);
   const [open, setOpen] = useState(false);
   const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
@@ -832,7 +820,9 @@ export function EnvironmentsPage() {
         },
       }),
     onSuccess: () => {
-      client.invalidateQueries({ queryKey: ["environments", project.id] });
+      client.invalidateQueries({ queryKey: ["environments"] });
+      client.invalidateQueries({ queryKey: ["project-groups"] });
+      client.invalidateQueries({ queryKey: ["dashboard"] });
       setCreateGrantReady(false);
       setOpen(false);
     },
@@ -874,6 +864,7 @@ export function EnvironmentsPage() {
   if (query.isLoading || destinations.isLoading || clusters.isLoading) return <LoadingState />;
   if (query.error || destinations.error || clusters.error)
     return <ErrorState error={query.error || destinations.error || clusters.error} />;
+  const editing = query.data.items.find((item) => item.id === editedId);
   const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected");
   const formCluster = connectedClusters.find((cluster) => cluster.id === form.cluster_id);
   const createNeedsGrant = form.runtime_engine === "kubernetes" && formCluster?.ownership_class === "managed";
@@ -883,7 +874,7 @@ export function EnvironmentsPage() {
         <div>
           <h2 className="text-xl font-semibold">Environments</h2>
           <p className="mt-1 text-sm text-muted">
-            Branch policies and promotion behavior for this project.
+            Branches, variables, and runtime placement for this source.
           </p>
         </div>
         <Button onClick={() => setOpen(true)}>
@@ -945,7 +936,10 @@ export function EnvironmentsPage() {
               </div>
               {item.runtime_engine === "kubernetes" && <div className="col-span-2 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><dt className="text-xs text-muted">Dedicated namespace</dt><dd className="mt-1 font-mono text-xs font-semibold">{item.kubernetes_namespace}</dd></div>}
             </dl>
-            <div className="mt-5 flex flex-wrap gap-2 border-t pt-4"><Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
+            <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
+              <Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
+              <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
+              <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
       </div>
@@ -953,7 +947,7 @@ export function EnvironmentsPage() {
         open={open}
         onClose={() => setOpen(false)}
         title="Add environment"
-        description="Create a branch-mapped release track."
+        description="Choose the branch and runtime for this environment."
         actions={
           <>
             <Button variant="secondary" onClick={() => setOpen(false)}>
@@ -970,6 +964,15 @@ export function EnvironmentsPage() {
         }
       >
         <div className="grid gap-4">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { name: "Production", slug: "production", branch_pattern: "main" },
+              { name: "Development", slug: "development", branch_pattern: "dev" },
+            ].map((preset) => <Button key={preset.slug} variant="secondary" size="sm" onClick={() => {
+              setCreateGrantReady(false);
+              setForm({ ...form, ...preset, kubernetes_namespace: form.runtime_engine === "kubernetes" ? `${project.slug}-${preset.slug}` : "" });
+            }}>Use {preset.name} defaults</Button>)}
+          </div>
           <Input
             label="Name"
             value={form.name}
@@ -981,7 +984,7 @@ export function EnvironmentsPage() {
             onChange={(e) => setForm({ ...form, slug: e.target.value })}
           />
           <Input
-            label="Branch or tag pattern"
+            label="Branch"
             value={form.branch_pattern}
             onChange={(e) =>
               setForm({ ...form, branch_pattern: e.target.value })
@@ -998,9 +1001,36 @@ export function EnvironmentsPage() {
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>
       </Dialog>
+      {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
     </div>
   );
+}
+
+function EnvironmentBranchDialog({ environment, onClose }) {
+  const [branch, setBranch] = useState(environment.branch_pattern);
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: () => api(`/environments/${environment.id}/branch`, { method: "PUT", body: { branch_pattern: branch.trim() } }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["environments"] });
+      void client.invalidateQueries({ queryKey: ["project-groups"] });
+      onClose();
+    },
+  });
+  return <Dialog open onClose={onClose} title={`${environment.name} branch`} actions={<>
+    <Button variant="secondary" onClick={onClose}>Cancel</Button>
+    <Button type="submit" form="environment-branch-form" loading={save.isPending} disabled={!branch.trim()}>Save branch</Button>
+  </>}>
+    <form id="environment-branch-form" className="grid gap-4" onSubmit={(event) => {
+      event.preventDefault();
+      if (branch.trim() && !save.isPending) save.mutate();
+    }}>
+      <Input label="Branch" value={branch} onChange={(event) => setBranch(event.target.value)} maxLength={256} required
+        hint={environment.runtime_engine === "kubernetes" ? "Kubernetes workloads are applied from the application planner." : undefined} />
+      {save.error && <ErrorState error={save.error} />}
+    </form>
+  </Dialog>;
 }
 
 function PlacementDialog({ environment, placement, setPlacement, destinations, clusters, mutation, onClose }) {
@@ -1507,216 +1537,159 @@ function releaseElapsed(release) {
 
 export function ProjectSecretsPage() {
   const { project } = useOutletContext();
-  const client = useQueryClient();
-  const secrets = useQuery({ queryKey: ["secrets"], queryFn: queries.secrets });
+  const [params, setParams] = useSearchParams();
   const environments = useQuery({
     queryKey: ["environments", project.id],
     queryFn: () => queries.environments(project.id),
   });
-  const [environmentId, setEnvironmentId] = useState("");
-  const selectedEnvironment =
-    environmentId || environments.data?.items?.[0]?.id || "";
+  if (environments.isLoading) return <LoadingState label="Loading environments" />;
+  if (environments.error) return <ErrorState error={environments.error} retry={environments.refetch} />;
+  const items = environments.data.items;
+  const selected = items.find((item) => item.id === params.get("environment")) || items[0];
+  return <section className="space-y-4">
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <h2 className="text-xl font-semibold">Environment variables</h2>
+      {selected && <div className="w-full sm:max-w-72"><SelectField label="Environment" value={selected.id}
+        options={items.map((item) => ({ value: item.id, label: item.name }))}
+        onChange={(id) => setParams({ environment: id }, { replace: true })} /></div>}
+    </div>
+    {!selected ? <EmptyState icon={KeyRound} title="Add an environment first"
+      action={<Link to={`/projects/${project.id}/environments`} className="inline-flex min-h-9 items-center text-sm font-semibold text-accent">Open environments</Link>} />
+      : selected.runtime_engine === "kubernetes" ? <Card>
+        <h3 className="font-semibold">{selected.name}</h3>
+        <p className="mt-2 text-sm text-muted">Set runtime values in the application manifest. Reference Kubernetes Secrets for sensitive values.</p>
+        <Link to={`/clusters?plan=true&environment=${encodeURIComponent(selected.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(selected.kubernetes_namespace)}`}
+          className="mt-3 inline-flex min-h-9 items-center text-sm font-semibold text-accent">Open application planner</Link>
+      </Card> : <EnvironmentVariables key={selected.id} environment={selected} project={project} />}
+  </section>;
+}
+
+const emptyVariable = { name: "", value: "", use_at_build: false };
+
+function EnvironmentVariables({ environment, project }) {
+  const client = useQueryClient();
+  const [variable, setVariable] = useState(emptyVariable);
+  const [saved, setSaved] = useState("");
   const links = useQuery({
-    queryKey: ["environment-secrets", selectedEnvironment],
-    queryFn: () => queries.environmentSecrets(selectedEnvironment),
-    enabled: Boolean(selectedEnvironment),
+    queryKey: ["environment-secrets", environment.id],
+    queryFn: () => queries.environmentSecrets(environment.id),
   });
-  const [form, setForm] = useState({ name: "", value: "" });
-  const [linkForm, setLinkForm] = useState({
-    secret_id: "",
-    runtime_name: "",
-    use_at_build: false,
-  });
-  const store = useMutation({
-    mutationFn: () =>
-      api("/secrets", {
-        method: "POST",
-        body: { scope_type: "project", scope_id: project.id, ...form },
-      }),
-    onSuccess: () => {
-      setForm({ name: "", value: "" });
-      client.invalidateQueries({ queryKey: ["secrets"] });
+  async function refresh() {
+    await client.invalidateQueries({ queryKey: ["environment-secrets", environment.id] });
+    void client.invalidateQueries({ queryKey: ["project-xray", project.id] });
+  }
+  const save = useMutation({
+    mutationFn: ({ name, value, use_at_build }) => api(`/environments/${environment.id}/variables/${encodeURIComponent(name)}`, {
+      method: "PUT", body: { value, use_at_build },
+    }),
+    onSuccess: async (_result, { name }) => {
+      await refresh();
+      setVariable(emptyVariable);
+      setSaved(`${name} saved for ${environment.name}.`);
     },
   });
-  const link = useMutation({
-    mutationFn: () =>
-      api(`/environments/${selectedEnvironment}/secrets`, {
-        method: "POST",
-        body: linkForm,
-      }),
-    onSuccess: () => {
-      setLinkForm({ secret_id: "", runtime_name: "", use_at_build: false });
-      client.invalidateQueries({
-        queryKey: ["environment-secrets", selectedEnvironment],
-      });
+  const remove = useMutation({
+    mutationFn: (name) => api(`/environments/${environment.id}/secrets/${encodeURIComponent(name)}`, { method: "DELETE" }),
+    onSuccess: async (_result, name) => {
+      await refresh();
+      setSaved(`${name} removed from ${environment.name}.`);
     },
   });
-  const unlink = useMutation({
-    mutationFn: (runtimeName) =>
-      api(
-        `/environments/${selectedEnvironment}/secrets/${encodeURIComponent(runtimeName)}`,
-        { method: "DELETE" },
-      ),
-    onSuccess: () =>
-      client.invalidateQueries({
-        queryKey: ["environment-secrets", selectedEnvironment],
-      }),
-  });
-  if (secrets.isLoading || environments.isLoading) return <LoadingState />;
-  const items = secrets.data.items.filter((i) => i.scope_id === project.id);
-  return (
-    <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
-      <div>
-        <h2 className="text-xl font-semibold">Project secrets</h2>
-        <p className="mt-2 text-sm text-muted">
-          Encrypted values remain separate from environment bindings and are
-          never returned after creation.
-        </p>
-        <div className="mt-5 grid gap-3">
-          {items.length ? (
-            items.map((item) => (
-              <Card
-                key={item.id}
-                className="flex items-center justify-between p-4"
-              >
-                <div className="flex items-center gap-3">
-                  <KeyRound className="size-4 text-muted" />
-                  <div>
-                    <p className="font-mono text-sm font-semibold">
-                      {item.name}
-                    </p>
-                    <p className="mt-1 text-xs text-muted">
-                      Updated {formatTime(item.updated_at)}
-                    </p>
-                  </div>
-                </div>
-                <Status value="active" />
-              </Card>
-            ))
-          ) : (
-            <EmptyState
-              icon={KeyRound}
-              title="No project secrets"
-              description="Add runtime or BuildKit secret values without exposing them in release records."
-            />
-          )}
-        </div>
-        {environments.data.items.length > 0 && (
-          <Card className="mt-5">
-            <h3 className="font-semibold">Environment bindings</h3>
-            <div className="mt-4 grid items-start gap-3 sm:grid-cols-2">
-              <SelectField
-                label="Environment"
-                value={selectedEnvironment}
-                onChange={setEnvironmentId}
-                options={environments.data.items.map((environment) => ({
-                  value: environment.id,
-                  label: environment.name,
-                }))}
-              />
-              <SelectField
-                label="Encrypted secret"
-                value={linkForm.secret_id}
-                placeholder="Select a secret"
-                options={items.map((item) => ({
-                  value: item.id,
-                  label: item.name,
-                }))}
-                onChange={(value) => {
-                  const secret = items.find((item) => item.id === value);
-                  setLinkForm({
-                    ...linkForm,
-                    secret_id: value,
-                    runtime_name: secret?.name || linkForm.runtime_name,
-                  });
-                }}
-              />
-              <Input
-                label="Container variable / BuildKit ID"
-                value={linkForm.runtime_name}
-                onChange={(e) =>
-                  setLinkForm({ ...linkForm, runtime_name: e.target.value })
-                }
-              />
-              <label className="flex min-h-11 items-center gap-3 self-end rounded-[var(--radius-sm)] border px-3 text-sm">
-                <input
-                  type="checkbox"
-                  checked={linkForm.use_at_build}
-                  onChange={(e) =>
-                    setLinkForm({ ...linkForm, use_at_build: e.target.checked })
-                  }
-                />
-                Use only during image build
-              </label>
+  const nameValid = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(variable.name);
+  return <>
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.8fr)]">
+      <Card className="p-0">
+        <h3 className="border-b px-4 py-3 font-semibold">{environment.name} variables</h3>
+        {links.isLoading ? <LoadingState label="Loading variables" /> : links.error ? <div className="p-4"><ErrorState error={links.error} retry={links.refetch} /></div> : links.data.items.length ? (
+          <ul className="divide-y">{links.data.items.map((item) => <li key={item.runtime_name} className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="min-w-0">
+              <p className="break-all font-mono text-sm font-semibold">{item.runtime_name}</p>
+              <p className="mt-1 text-xs text-muted">{item.use_at_build ? "BuildKit secret" : "Runtime"}{item.direct ? "" : " · Linked vault value"}</p>
             </div>
-            {(link.error || unlink.error) && (
-              <ErrorState error={link.error || unlink.error} />
-            )}
-            <Button
-              className="mt-4"
-              loading={link.isPending}
-              disabled={!linkForm.secret_id || !linkForm.runtime_name}
-              onClick={() => link.mutate()}
-            >
-              Bind secret
-            </Button>
-            <div className="mt-4 grid gap-2">
-              {links.data?.items.map((item) => (
-                <div
-                  key={item.runtime_name}
-                  className="flex items-center justify-between gap-3 rounded-[var(--radius-sm)] bg-surface-muted px-3 py-2 text-sm"
-                >
-                  <div>
-                    <span className="font-mono">{item.runtime_name}</span>
-                    <span className="ml-3 text-xs text-muted">
-                      {item.use_at_build
-                        ? "BuildKit mount"
-                        : "Runtime environment"}
-                    </span>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    aria-label={`Unlink ${item.runtime_name}`}
-                    loading={unlink.isPending}
-                    onClick={() => unlink.mutate(item.runtime_name)}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </Button>
-                </div>
-              ))}
+            <div className="flex gap-2">
+              <Button variant="secondary" size="sm" disabled={save.isPending} onClick={() => {
+                save.reset();
+                setSaved("");
+                setVariable({ name: item.runtime_name, value: "", use_at_build: item.use_at_build });
+              }}>Replace value<span className="sr-only"> for {item.runtime_name}</span></Button>
+              <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(item.runtime_name)}>Remove<span className="sr-only"> {item.runtime_name}</span></Button>
             </div>
-          </Card>
-        )}
-      </div>
-      <Card className="h-fit">
-        <h3 className="font-semibold">Store or replace a secret</h3>
-        <form
-          className="mt-5 grid gap-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            store.mutate();
-          }}
-        >
-          <Input
-            label="Secret name"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-          />
-          <Input
-            label="Secret value"
-            type="password"
-            autoComplete="new-password"
-            value={form.value}
-            onChange={(e) => setForm({ ...form, value: e.target.value })}
-          />
-          {store.error && <ErrorState error={store.error} />}
-          <Button type="submit" loading={store.isPending}>
-            <ShieldCheck className="size-4" />
-            Store encrypted value
-          </Button>
+          </li>)}</ul>
+        ) : <p className="p-4 text-sm text-muted">No variables set for this environment.</p>}
+        {remove.error && <div className="p-4"><ErrorState error={remove.error} /></div>}
+      </Card>
+      <Card>
+        <h3 className="font-semibold">Add or replace a variable</h3>
+        <form className="mt-4 grid gap-4" onSubmit={(event) => {
+          event.preventDefault();
+          if (nameValid && !save.isPending) { setSaved(""); save.mutate(variable); }
+        }}>
+          <Input label="Variable name" value={variable.name} onChange={(event) => setVariable({ ...variable, name: event.target.value })}
+            maxLength={128} placeholder="API_URL" required autoComplete="off" />
+          {variable.use_at_build
+            ? <Textarea label="Value" value={variable.value} onChange={(event) => setVariable({ ...variable, value: event.target.value })} autoComplete="off" />
+            : <Input label="Value" type="password" value={variable.value} onChange={(event) => setVariable({ ...variable, value: event.target.value })} autoComplete="new-password" />}
+          <label className="flex min-h-10 items-center gap-3 text-sm">
+            <input type="checkbox" className="size-6 accent-[var(--color-accent)]" checked={variable.use_at_build} onChange={(event) => setVariable({ ...variable, use_at_build: event.target.checked })} />
+            Use as a BuildKit secret
+          </label>
+          {save.error && <ErrorState error={save.error} />}
+          <Button type="submit" loading={save.isPending} disabled={!nameValid}>Save variable</Button>
+          <p className="text-xs leading-5 text-muted">Values are encrypted and used by new releases for {environment.name}.</p>
+          {saved && <p role="status" className="text-xs font-semibold text-success">{saved}</p>}
         </form>
       </Card>
     </div>
-  );
+    <VaultBindings projectId={project.id} environmentId={environment.id} onChange={refresh} />
+  </>;
+}
+
+function VaultBindings({ projectId, environmentId, onChange }) {
+  const client = useQueryClient();
+  const [expanded, setExpanded] = useState(false);
+  const secrets = useQuery({ queryKey: ["secrets"], queryFn: queries.secrets, enabled: expanded });
+  const items = (secrets.data?.items || []).filter((item) => item.scope_type === "project" && item.scope_id === projectId);
+  const [secret, setSecret] = useState({ name: "", value: "" });
+  const [binding, setBinding] = useState({ secret_id: "", runtime_name: "", use_at_build: false });
+  const store = useMutation({
+    mutationFn: () => api("/secrets", { method: "POST", body: { scope_type: "project", scope_id: projectId, ...secret } }),
+    onSuccess: () => {
+      setSecret({ name: "", value: "" });
+      void client.invalidateQueries({ queryKey: ["secrets"] });
+    },
+  });
+  const link = useMutation({
+    mutationFn: () => api(`/environments/${environmentId}/secrets`, { method: "POST", body: binding }),
+    onSuccess: async () => {
+      setBinding({ secret_id: "", runtime_name: "", use_at_build: false });
+      await onChange();
+    },
+  });
+
+  return <details className="rounded-[var(--radius-lg)] border bg-surface" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm font-semibold">Shared vault values</summary>
+    {expanded && <div className="grid gap-5 border-t p-4 lg:grid-cols-2">
+      <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (secret.name.trim() && secret.value && !store.isPending) store.mutate(); }}>
+        <h3 className="text-sm font-semibold">Store a source-level value</h3>
+        <Input label="Vault name" value={secret.name} onChange={(event) => setSecret({ ...secret, name: event.target.value })} required />
+        <Input label="Vault value" type="password" value={secret.value} onChange={(event) => setSecret({ ...secret, value: event.target.value })} required autoComplete="new-password" />
+        {store.error && <ErrorState error={store.error} />}
+        <Button variant="secondary" type="submit" loading={store.isPending}>Store value</Button>
+      </form>
+      <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (binding.secret_id && binding.runtime_name && !link.isPending) link.mutate(); }}>
+        <h3 className="text-sm font-semibold">Use a vault value in this environment</h3>
+        {secrets.error && <ErrorState error={secrets.error} />}
+        <SelectField label="Vault value" value={binding.secret_id} options={items.map((item) => ({ value: item.id, label: item.name }))}
+          disabled={!items.length} onChange={(id) => setBinding({ ...binding, secret_id: id, runtime_name: items.find((item) => item.id === id)?.name || "" })} />
+        <Input label="Runtime variable name" value={binding.runtime_name} onChange={(event) => setBinding({ ...binding, runtime_name: event.target.value })} required />
+        <label className="flex min-h-10 items-center gap-3 text-sm">
+          <input type="checkbox" className="size-6 accent-[var(--color-accent)]" checked={binding.use_at_build}
+            onChange={(event) => setBinding({ ...binding, use_at_build: event.target.checked })} />
+          Use as a BuildKit secret
+        </label>
+        {link.error && <ErrorState error={link.error} />}
+        <Button variant="secondary" type="submit" loading={link.isPending} disabled={!binding.secret_id || !binding.runtime_name}>Link value</Button>
+      </form>
+    </div>}
+  </details>;
 }

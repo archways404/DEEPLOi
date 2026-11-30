@@ -51,6 +51,8 @@ export async function downloadApi(path, fallbackName) {
 export const queries = {
   dashboard: () => api('/dashboard'),
   projects: () => api('/projects'),
+  projectGroups: () => api('/project-groups'),
+  projectGroup: (id) => api(`/project-groups/${encodeURIComponent(id)}`),
   project: (id) => api(`/projects/${id}`),
   projectXray: (id) => api(`/projects/${id}/xray`),
   projectKubernetes: (id) => api(`/projects/${id}/kubernetes`),

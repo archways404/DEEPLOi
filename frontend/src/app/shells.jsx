@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, AlertTriangle, Blocks, Box, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
+import { Activity, AlertTriangle, Blocks, Box, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
 import { useAuth } from './providers'
 import { queries } from '../lib/api'
 import { Button, ErrorState, LoadingState, Status } from '../components/ui'
@@ -20,12 +20,12 @@ export function AppGate() {
 }
 
 const navigationGroups = [
-  { label: 'Operate', items: [['/dashboard', 'Overview', CircleGauge], ['/applications', 'Applications', Layers3], ['/deployments', 'Deployments', Boxes]] },
+  { label: 'Operate', items: [['/dashboard', 'Overview', CircleGauge], ['/projects', 'Projects', FolderGit2], ['/applications', 'Applications', Layers3], ['/deployments', 'Deployments', Boxes]] },
   { label: 'Infrastructure', items: [['/destinations', 'Destinations', Server], ['/clusters', 'Kubernetes', CloudCog], ['/topology', 'Topology', GitFork], ['/routes', 'Routes', Route], ['/integrations', 'Integrations', Blocks]] },
   { label: 'Observe', items: [['/issues', 'Issues', AlertTriangle], ['/observability', 'Observability', Radar], ['/activity', 'Activity', Activity], ['/settings', 'Settings', Settings]] },
 ]
 
-const routeTitles = { dashboard: 'Operations overview', applications: 'Application control', projects: 'Source inventory', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
+const routeTitles = { dashboard: 'Overview', applications: 'Application control', projects: 'Projects', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
 
 export function AppLayout() {
   const [open, setOpen] = useState(false)
@@ -96,7 +96,7 @@ function Brand({ inverse = false }) {
   return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v1.0.0</span></NavLink>
 }
 
-const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Secrets'], ['settings', 'Settings']]
+const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Variables'], ['settings', 'Settings']]
 
 export function ProjectLayout() {
   const { projectId } = useParams()
@@ -105,5 +105,5 @@ export function ProjectLayout() {
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
   const project = query.data
   const sourceLabel = project.repository.provider === 'oci' ? project.source_strategy?.image : `${project.repository.owner}/${project.repository.name}`
-  return <div><div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><div className="mb-3 flex items-center gap-2 font-mono text-xs text-muted"><NavLink to="/projects" className="inline-flex min-h-6 items-center hover:text-foreground">Projects</NavLink><ChevronRight className="size-3.5" /><span>{project.name}</span></div><h1 className="text-4xl font-semibold tracking-[-0.04em] sm:text-5xl">{project.name}</h1><p className="mt-3 max-w-[70ch] break-all font-mono text-sm text-muted">{sourceLabel}</p></div><Status value={project.status} /></div><nav className="scroll-cue mb-7 flex gap-1 overflow-x-auto border-b" aria-label="Project sections">{projectTabs.map(([path, label]) => <NavLink key={label} to={`/projects/${projectId}/${path}`} end={path === ''} className={({ isActive }) => cn('min-h-11 shrink-0 border-b-2 border-transparent px-3 text-sm font-medium text-muted transition-colors hover:text-foreground', isActive && 'border-accent text-foreground')}>{label}</NavLink>)}</nav><Outlet context={{ project }} /></div>
+  return <div><div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><div className="mb-3 flex items-center gap-2 font-mono text-xs text-muted"><NavLink to="/projects" className="inline-flex min-h-6 items-center hover:text-foreground">Projects</NavLink><ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />{project.group_id && <><NavLink to={`/projects/groups/${project.group_id}`} className="inline-flex min-h-6 items-center break-words hover:text-foreground">{project.group_name}</NavLink><ChevronRight className="size-3.5 shrink-0" aria-hidden="true" /></>}<span className="break-words">{project.name}</span></div><h1 className="text-4xl font-semibold tracking-[-0.04em] sm:text-5xl">{project.name}</h1><p className="mt-3 max-w-[70ch] break-all font-mono text-sm text-muted">{sourceLabel}</p></div><Status value={project.status} /></div><nav className="scroll-cue mb-7 flex gap-1 overflow-x-auto border-b" aria-label="Project sections">{projectTabs.map(([path, label]) => <NavLink key={label} to={`/projects/${projectId}/${path}`} end={path === ''} className={({ isActive }) => cn('min-h-11 shrink-0 border-b-2 border-transparent px-3 text-sm font-medium text-muted transition-colors hover:text-foreground', isActive && 'border-accent text-foreground')}>{label}</NavLink>)}</nav><Outlet context={{ project }} /></div>
 }

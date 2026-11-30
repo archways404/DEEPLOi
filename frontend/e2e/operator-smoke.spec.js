@@ -23,7 +23,7 @@ async function mockDashboard(page, configured = true, demoMode = false) {
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
   await mockDashboard(page)
   await page.goto('/dashboard')
-  await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Applications')
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
@@ -38,7 +38,7 @@ test('the command center navigates and starts real workflows from the keyboard',
   await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 0, total_requests: 0, recent: [] } }))
 
   await page.goto('/dashboard')
-  await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
   await page.keyboard.press('Control+k')
   const palette = page.getByRole('dialog', { name: 'Command center' })
   await expect(palette).toBeVisible()
@@ -58,7 +58,7 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 1, total_requests: 84, recent: [{ id: 'one', duration_ms: 4.2 }, { id: 'two', duration_ms: 7.8 }, { id: 'three', duration_ms: 3.1 }] } }))
 
   await page.goto('/applications')
-  await expect(page.getByRole('heading', { name: 'One application. Any runtime.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Applications', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /Studio/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /payments/ })).toBeVisible()
   await page.getByRole('button', { name: /Studio/ }).click()
@@ -598,7 +598,7 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
   await page.getByLabel('Container port').fill('8080')
   await page.getByRole('button', { name: /Continue/ }).click()
   await page.getByRole('button', { name: /Continue/ }).click()
-  await page.getByRole('button', { name: /Import project/ }).click()
+  await page.getByRole('button', { name: /Import source/ }).click()
 
   await expect.poll(() => projectPayload?.source_strategy?.kind).toBe('image')
   await expect.poll(() => environmentPayload?.trigger_mode).toBe('manual')
@@ -620,7 +620,7 @@ test('first-run setup accepts a valid origin and deployment address', async ({ p
   await page.getByLabel('Owner username').fill('owner')
   await page.getByLabel('Owner password').fill('correct horse battery staple')
   await page.getByRole('button', { name: 'Create owner and continue' }).click()
-  await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
 })
 
 test('an operator can follow traffic, routing, and combined runtime output', async ({ page }) => {

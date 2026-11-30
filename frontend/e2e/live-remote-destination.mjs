@@ -76,7 +76,7 @@ try {
   await page.getByLabel('Owner password').fill(password)
   await page.getByLabel('Deployment host address').fill(advertisedAddress)
   await page.getByRole('button', { name: 'Create owner and continue' }).click()
-  await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()
+  await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor()
 
   const session = await api('/auth/me')
   const csrf = session.csrf_token

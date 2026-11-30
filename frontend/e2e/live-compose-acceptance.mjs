@@ -174,7 +174,7 @@ try {
   await page.getByLabel('Username').fill(username)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()
+  await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor()
   csrf = (await api('/auth/me')).csrf_token
 
   const staleProjects = (await api('/projects')).items.filter((item) => item.slug?.startsWith('compose-acceptance-'))
@@ -219,7 +219,11 @@ try {
   })
   const environment = await createEnvironment(project.id, destination.id)
   await addSecret(project.id, environment.id, { name: 'build_marker', runtimeName: 'BUILD_MARKER', value: buildMarker, useAtBuild: true })
-  await addSecret(project.id, environment.id, { name: 'runtime_marker', runtimeName: 'ACCEPTANCE_TOKEN', value: runtimeMarker, useAtBuild: false })
+  await api(`/environments/${environment.id}/variables/ACCEPTANCE_TOKEN`, {
+    method: 'PUT',
+    csrf,
+    body: { value: runtimeMarker },
+  })
   const release = await releaseProject(project.id, environment.id)
   const detail = await waitForRelease(release.id, 900_000)
   const lastEvent = [...(detail.job_events || []), ...(detail.events || [])].at(-1)

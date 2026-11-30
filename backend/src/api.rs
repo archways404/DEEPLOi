@@ -114,7 +114,16 @@ pub fn router(state: AppState) -> Router {
         .route("/console", get(project_console))
         .route("/console/events", get(project_console_events))
         .route("/events", get(events))
+        .route(
+            "/project-groups",
+            get(list_project_groups).post(create_project_group),
+        )
+        .route(
+            "/project-groups/{id}",
+            get(get_project_group).put(update_project_group),
+        )
         .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}/group", put(set_project_group))
         .route("/environments", get(list_all_environments))
         .route(
             "/projects/{id}",
@@ -131,6 +140,7 @@ pub fn router(state: AppState) -> Router {
             get(list_releases).post(create_release),
         )
         .route("/environments/{id}", put(update_environment))
+        .route("/environments/{id}/branch", put(update_environment_branch))
         .route(
             "/environments/{id}/secrets",
             get(list_environment_secrets).post(link_environment_secret),
@@ -138,6 +148,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/environments/{id}/secrets/{runtime_name}",
             delete(unlink_environment_secret),
+        )
+        .route(
+            "/environments/{id}/variables/{runtime_name}",
+            put(store_environment_variable),
         )
         .route("/releases/{id}", get(get_release))
         .route("/releases/{id}/promote", post(promote_release))
@@ -718,7 +732,7 @@ async fn dashboard(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+    let projects: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM project_groups) + (SELECT COUNT(*) FROM projects WHERE group_id IS NULL AND status!='pending_deletion')")
         .fetch_one(&state.db)
         .await?;
     let active: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE active=1")
@@ -736,9 +750,10 @@ async fn dashboard(
         sqlx::query_scalar("SELECT COUNT(*) FROM clusters WHERE status='connected'")
             .fetch_one(&state.db)
             .await?;
-    let releases = rows_json(sqlx::query("SELECT r.id,r.commit_sha,r.status,r.created_at,p.name project_name,e.name environment_name FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id ORDER BY r.created_at DESC LIMIT 8").fetch_all(&state.db).await?, &["id","commit_sha","status","created_at","project_name","environment_name"]);
+    let releases = recent_project_releases(&state.db, None).await?;
+    let groups = project_group_summaries(&state.db, None).await?;
     Ok(axum::Json(
-        json!({"demo_mode":state.config.demo_mode,"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running,"connected_clusters":clusters},"recent_releases":releases}),
+        json!({"demo_mode":state.config.demo_mode,"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running,"connected_clusters":clusters},"recent_releases":releases,"project_groups":groups}),
     ))
 }
 
@@ -4174,6 +4189,7 @@ struct ProjectInput {
     name: String,
     slug: String,
     description: Option<String>,
+    group_id: Option<String>,
     repository: RepositoryInput,
     source_strategy: Option<SourceStrategy>,
 }
@@ -4199,10 +4215,261 @@ async fn list_projects(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.default_branch,r.private,(SELECT COUNT(*) FROM environments e WHERE e.project_id=p.id) environment_count,(SELECT status FROM releases x WHERE x.project_id=p.id ORDER BY x.created_at DESC LIMIT 1) last_release_status FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id ORDER BY p.updated_at DESC")
-        .fetch_all(&state.db).await?;
-    let items = rows.into_iter().map(project_json).collect::<Vec<_>>();
+    let items = project_sources(&state.db, None).await?;
     Ok(axum::Json(json!({"items":items})))
+}
+
+async fn project_sources(db: &sqlx::SqlitePool, group_id: Option<&str>) -> ApiResult<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,p.group_id,g.name group_name,
+                r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.default_branch,r.private,
+                (SELECT COUNT(*) FROM environments e WHERE e.project_id=p.id) environment_count,
+                (SELECT status FROM releases x WHERE x.project_id=p.id ORDER BY x.created_at DESC LIMIT 1) last_release_status
+         FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id LEFT JOIN project_groups g ON g.id=p.group_id
+         WHERE (?1 IS NULL OR p.group_id=?1) ORDER BY p.updated_at DESC,p.id",
+    )
+    .bind(group_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(project_json).collect())
+}
+
+async fn recent_project_releases(
+    db: &sqlx::SqlitePool,
+    group_id: Option<&str>,
+) -> ApiResult<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT r.id,r.commit_sha,r.status,r.created_at,p.id project_id,p.name project_name,
+                p.group_id,g.name group_name,e.name environment_name
+         FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id
+         LEFT JOIN project_groups g ON g.id=p.group_id
+         WHERE (?1 IS NULL OR p.group_id=?1) ORDER BY r.created_at DESC,r.id DESC LIMIT 8",
+    )
+    .bind(group_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows_json(
+        rows,
+        &[
+            "id",
+            "commit_sha",
+            "status",
+            "created_at",
+            "project_id",
+            "project_name",
+            "group_id",
+            "group_name",
+            "environment_name",
+        ],
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectGroupInput {
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+async fn project_group_summaries(db: &sqlx::SqlitePool, id: Option<&str>) -> ApiResult<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT g.id,g.name,g.description,
+                (SELECT COUNT(*) FROM projects p WHERE p.group_id=g.id AND p.status!='pending_deletion') source_count,
+                (SELECT COUNT(*) FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.group_id=g.id AND p.status!='pending_deletion') environment_count
+         FROM project_groups g WHERE (?1 IS NULL OR g.id=?1) ORDER BY g.name,g.id",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "name":row.get::<String,_>("name"),
+                "description":row.get::<String,_>("description"),
+                "source_count":row.get::<i64,_>("source_count"),
+                "environment_count":row.get::<i64,_>("environment_count"),
+            })
+        })
+        .collect())
+}
+
+async fn list_project_groups(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    Ok(axum::Json(
+        json!({ "items": project_group_summaries(&state.db, None).await? }),
+    ))
+}
+
+async fn get_project_group(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let project = project_group_summaries(&state.db, Some(&id))
+        .await?
+        .pop()
+        .ok_or_else(|| ApiError::not_found("Project not found"))?;
+    let sources = project_sources(&state.db, Some(&id)).await?;
+    let releases = recent_project_releases(&state.db, Some(&id)).await?;
+    let environments = sqlx::query(
+        "SELECT e.id,e.name,e.slug,e.branch_pattern,e.runtime_engine,e.trigger_mode,p.id project_id,p.name project_name
+         FROM environments e JOIN projects p ON p.id=e.project_id
+         WHERE p.group_id=? AND p.status!='pending_deletion' ORDER BY e.name,p.name,e.id",
+    ).bind(&id).fetch_all(&state.db).await?;
+    Ok(axum::Json(json!({
+        "project": project,
+        "sources": sources,
+        "recent_releases": releases,
+        "environments": rows_json(environments, &["id","name","slug","branch_pattern","runtime_engine","trigger_mode","project_id","project_name"]),
+    })))
+}
+
+fn validate_project_group(input: &ProjectGroupInput) -> ApiResult<()> {
+    let name_length = input.name.trim().chars().count();
+    if !(1..=80).contains(&name_length) || input.description.trim().chars().count() > 512 {
+        return Err(ApiError::bad_request(
+            "Enter a project name up to 80 characters and a description up to 512 characters",
+        ));
+    }
+    Ok(())
+}
+
+fn project_group_write_error(error: sqlx::Error) -> ApiError {
+    if matches!(&error, sqlx::Error::Database(database) if database.is_unique_violation()) {
+        return ApiError::conflict("A project with that name already exists");
+    }
+    error.into()
+}
+
+async fn create_project_group(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ProjectGroupInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    validate_project_group(&input)?;
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO project_groups(id,name,description,created_at,updated_at) VALUES (?,?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(input.name.trim())
+    .bind(input.description.trim())
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.db)
+    .await
+    .map_err(project_group_write_error)?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "project_group.create",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, axum::Json(json!({ "id": id }))))
+}
+
+async fn update_project_group(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectGroupInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    validate_project_group(&input)?;
+    let updated =
+        sqlx::query("UPDATE project_groups SET name=?,description=?,updated_at=? WHERE id=?")
+            .bind(input.name.trim())
+            .bind(input.description.trim())
+            .bind(Utc::now().to_rfc3339())
+            .bind(&id)
+            .execute(&state.db)
+            .await
+            .map_err(project_group_write_error)?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::not_found("Project not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "project_group.update",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(axum::Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectGroupAssignment {
+    group_id: Option<String>,
+}
+
+async fn ensure_project_group_exists(
+    connection: &mut sqlx::SqliteConnection,
+    id: Option<&str>,
+) -> ApiResult<()> {
+    if let Some(id) = id {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_groups WHERE id=?)")
+                .bind(id)
+                .fetch_one(connection)
+                .await?;
+        if !exists {
+            return Err(ApiError::not_found("Project group not found"));
+        }
+    }
+    Ok(())
+}
+
+async fn set_project_group(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectGroupAssignment>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    ensure_project_group_exists(&mut transaction, input.group_id.as_deref()).await?;
+    let updated =
+        sqlx::query("UPDATE projects SET group_id=? WHERE id=? AND status!='pending_deletion'")
+            .bind(&input.group_id)
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::not_found("Source not found"));
+    }
+    transaction.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "project.group.assign",
+        "project",
+        Some(&id),
+        "success",
+        json!({ "group_id": input.group_id }),
+    )
+    .await?;
+    Ok(axum::Json(json!({ "group_id": input.group_id })))
 }
 
 async fn get_project(
@@ -4211,7 +4478,7 @@ async fn get_project(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.source_strategy_version,p.created_at,p.updated_at,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.clone_url,r.default_branch,r.private FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id WHERE p.id=?")
+    let row = sqlx::query("SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.source_strategy_version,p.created_at,p.updated_at,p.group_id,g.name group_name,r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.clone_url,r.default_branch,r.private FROM projects p LEFT JOIN repositories r ON r.id=p.repository_id LEFT JOIN project_groups g ON g.id=p.group_id WHERE p.id=?")
         .bind(&id).fetch_optional(&state.db).await?.ok_or_else(|| ApiError::not_found("Project not found"))?;
     Ok(axum::Json(project_json(row)))
 }
@@ -4256,7 +4523,7 @@ async fn project_xray(
         .bind(&id)
         .fetch_all(&state.db)
         .await?;
-    let secret_rows = sqlx::query("SELECT l.environment_id,l.runtime_name,l.use_at_build,s.id secret_id,s.name,s.updated_at FROM environment_secret_links l JOIN environments e ON e.id=l.environment_id JOIN secrets s ON s.id=l.secret_id WHERE e.project_id=? ORDER BY l.runtime_name")
+    let secret_rows = sqlx::query("SELECT l.environment_id,l.runtime_name,l.use_at_build,s.id secret_id,CASE WHEN s.scope_type='environment_variable' THEN l.runtime_name ELSE s.name END AS name,s.updated_at FROM environment_secret_links l JOIN environments e ON e.id=l.environment_id JOIN secrets s ON s.id=l.secret_id WHERE e.project_id=? ORDER BY l.runtime_name")
         .bind(&id)
         .fetch_all(&state.db)
         .await?;
@@ -4898,6 +5165,7 @@ fn project_json(row: sqlx::sqlite::SqliteRow) -> Value {
     json!({
         "id": row.try_get::<String,_>("id").ok(), "slug":row.try_get::<String,_>("slug").ok(), "name":row.try_get::<String,_>("name").ok(),
         "description":row.try_get::<String,_>("description").ok(), "status":row.try_get::<String,_>("status").ok(),
+        "group_id":row.try_get::<Option<String>,_>("group_id").ok().flatten(), "group_name":row.try_get::<Option<String>,_>("group_name").ok().flatten(),
         "source_strategy":row.try_get::<Option<String>,_>("source_strategy_json").ok().flatten().and_then(|s|serde_json::from_str::<Value>(&s).ok()),
         "source_strategy_version":row.try_get::<i64,_>("source_strategy_version").ok(), "updated_at":row.try_get::<String,_>("updated_at").ok(),
         "repository":{"provider":row.try_get::<String,_>("repository_provider").ok(),"owner":row.try_get::<String,_>("repository_owner").ok(),"name":row.try_get::<String,_>("repository_name").ok(),"clone_url":row.try_get::<String,_>("clone_url").ok(),"default_branch":row.try_get::<String,_>("default_branch").ok(),"private":row.try_get::<i64,_>("private").ok().map(|v|v!=0)},
@@ -4922,10 +5190,11 @@ async fn create_project(
         .transpose()
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let mut tx = state.db.begin().await?;
+    ensure_project_group_exists(&mut tx, input.group_id.as_deref()).await?;
     sqlx::query("INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,private,integration_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
         .bind(&repo_id).bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&now).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'configured',?,?)")
-        .bind(&project_id).bind(&input.slug).bind(input.name.trim()).bind(&repo_id).bind(input.description.as_deref().unwrap_or("")).bind(&strategy_json).bind(if strategy_json.is_some(){1}else{0}).bind(&now).bind(&now).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at,group_id) VALUES (?,?,?,?,?,?,?,'configured',?,?,?)")
+        .bind(&project_id).bind(&input.slug).bind(input.name.trim()).bind(&repo_id).bind(input.description.as_deref().unwrap_or("")).bind(&strategy_json).bind(if strategy_json.is_some(){1}else{0}).bind(&now).bind(&now).bind(&input.group_id).execute(&mut *tx).await?;
     if let Some(strategy) = strategy_json {
         sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES (?,?,1,?,?,?)")
             .bind(Uuid::now_v7().to_string()).bind(&project_id).bind(strategy).bind(&user.user_id).bind(&now).execute(&mut *tx).await?;
@@ -5258,9 +5527,7 @@ fn validate_environment(i: &EnvironmentInput) -> ApiResult<()> {
     if name.is_empty()
         || name.len() > 128
         || !validate_slug(&i.slug)
-        || branch.is_empty()
-        || branch.len() > 256
-        || branch.chars().any(char::is_control)
+        || !valid_environment_branch(branch)
     {
         return Err(ApiError::bad_request(
             "Environment name, slug, and branch pattern are invalid",
@@ -5348,6 +5615,48 @@ fn validate_environment(i: &EnvironmentInput) -> ApiResult<()> {
         }
     }
     Ok(())
+}
+
+fn valid_environment_branch(branch: &str) -> bool {
+    !branch.is_empty() && branch.len() <= 256 && !branch.chars().any(char::is_control)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvironmentBranchInput {
+    branch_pattern: String,
+}
+
+async fn update_environment_branch(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<EnvironmentBranchInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = input.branch_pattern.trim();
+    if !valid_environment_branch(branch) {
+        return Err(ApiError::bad_request(
+            "Enter a branch name up to 256 characters",
+        ));
+    }
+    let changed = sqlx::query("UPDATE environments SET branch_pattern=?,updated_at=? WHERE id=? AND EXISTS(SELECT 1 FROM projects p WHERE p.id=environments.project_id AND p.status!='pending_deletion')")
+        .bind(branch).bind(Utc::now().to_rfc3339()).bind(&id).execute(&state.db).await?;
+    if changed.rows_affected() == 0 {
+        return Err(ApiError::not_found("Environment not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.branch.update",
+        "environment",
+        Some(&id),
+        "success",
+        json!({ "branch_pattern":branch }),
+    )
+    .await?;
+    Ok(axum::Json(json!({ "id": id, "branch_pattern": branch })))
 }
 
 async fn create_environment(
@@ -5806,9 +6115,9 @@ async fn list_secrets(
     require_auth(&headers, &state, false).await?;
     let scope = q.get("scope_id").cloned();
     let rows = if let Some(scope) = scope {
-        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_id=? ORDER BY name").bind(scope).fetch_all(&state.db).await?
+        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_id=? AND scope_type!='environment_variable' ORDER BY name").bind(scope).fetch_all(&state.db).await?
     } else {
-        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets ORDER BY scope_type,name").fetch_all(&state.db).await?
+        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_type!='environment_variable' ORDER BY scope_type,name").fetch_all(&state.db).await?
     };
     let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"scope_type":r.get::<String,_>("scope_type"),"scope_id":r.get::<Option<String>,_>("scope_id"),"name":r.get::<String,_>("name"),"key_version":r.get::<i64,_>("key_version"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at"),"last_used_at":r.get::<Option<String>,_>("last_used_at"),"value":"[stored]"})).collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
@@ -5820,6 +6129,11 @@ async fn create_secret(
     axum::Json(i): axum::Json<SecretInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
+    if i.scope_type == "environment_variable" {
+        return Err(ApiError::bad_request(
+            "Save variables through their environment",
+        ));
+    }
     if i.name.trim().is_empty() || i.value.is_empty() {
         return Err(ApiError::bad_request("Secret name and value are required"));
     }
@@ -5850,11 +6164,12 @@ async fn delete_secret(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let user = require_auth(&headers, &state, true).await?;
-    let changed = sqlx::query("DELETE FROM secrets WHERE id=?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?
-        .rows_affected();
+    let changed =
+        sqlx::query("DELETE FROM secrets WHERE id=? AND scope_type!='environment_variable'")
+            .bind(&id)
+            .execute(&state.db)
+            .await?
+            .rows_affected();
     if changed == 0 {
         return Err(ApiError::not_found("Secret not found"));
     }
@@ -5900,21 +6215,93 @@ async fn list_environment_secrets(
     if exists == 0 {
         return Err(ApiError::not_found("Environment not found"));
     }
-    let rows = sqlx::query("SELECT l.secret_id,l.runtime_name,l.use_at_build,s.name,s.updated_at FROM environment_secret_links l JOIN secrets s ON s.id=l.secret_id WHERE l.environment_id=? ORDER BY l.runtime_name")
+    let rows = sqlx::query("SELECT l.secret_id,l.runtime_name,l.use_at_build,s.name,s.updated_at,s.scope_type FROM environment_secret_links l JOIN secrets s ON s.id=l.secret_id WHERE l.environment_id=? ORDER BY l.runtime_name")
         .bind(&id).fetch_all(&state.db).await?;
     let items = rows
         .into_iter()
         .map(|row| {
+            let direct = row.get::<String, _>("scope_type") == "environment_variable";
+            let runtime_name = row.get::<String, _>("runtime_name");
             json!({
                 "secret_id": row.get::<String, _>("secret_id"),
-                "secret_name": row.get::<String, _>("name"),
-                "runtime_name": row.get::<String, _>("runtime_name"),
+                "secret_name": if direct { runtime_name.clone() } else { row.get::<String, _>("name") },
+                "runtime_name": runtime_name,
+                "direct": direct,
                 "use_at_build": row.get::<i64, _>("use_at_build") != 0,
                 "updated_at": row.get::<String, _>("updated_at"),
             })
         })
         .collect::<Vec<_>>();
     Ok(axum::Json(json!({"items": items})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvironmentVariableInput {
+    value: String,
+    #[serde(default)]
+    use_at_build: bool,
+}
+
+async fn store_environment_variable(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, runtime_name)): Path<(String, String)>,
+    axum::Json(input): axum::Json<EnvironmentVariableInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    if !valid_environment_name(&runtime_name) {
+        return Err(ApiError::bad_request(
+            "Enter a valid environment variable name",
+        ));
+    }
+    let value = zeroize::Zeroizing::new(input.value);
+    if value.len() > 64 * 1024
+        || value.contains('\0')
+        || (!input.use_at_build && value.contains(['\n', '\r']))
+    {
+        return Err(ApiError::bad_request(
+            "Use a single-line runtime value up to 64 KiB or an encrypted BuildKit value",
+        ));
+    }
+    let (nonce, ciphertext) = state.vault.encrypt(value.as_bytes())?;
+    drop(value);
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let runtime: Option<String> = sqlx::query_scalar(
+        "SELECT e.runtime_engine FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.id=? AND p.status!='pending_deletion'",
+    ).bind(&id).fetch_optional(&mut *transaction).await?;
+    match runtime.as_deref() {
+        Some("docker") => {}
+        Some(_) => {
+            return Err(ApiError::conflict(
+                "Set Kubernetes variables in the application manifest using Kubernetes Secret references for sensitive values",
+            ));
+        }
+        None => return Err(ApiError::not_found("Environment not found")),
+    }
+    let secret_id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    // New IDs keep earlier release snapshots bound to their original encrypted values.
+    sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'environment_variable',?,?,?,?,?,?)")
+        .bind(&secret_id).bind(&id).bind(format!("{runtime_name}:{secret_id}"))
+        .bind(nonce).bind(ciphertext).bind(&now).bind(&now).execute(&mut *transaction).await?;
+    sqlx::query("INSERT INTO environment_secret_links(environment_id,secret_id,runtime_name,use_at_build) VALUES (?,?,?,?) ON CONFLICT(environment_id,runtime_name) DO UPDATE SET secret_id=excluded.secret_id,use_at_build=excluded.use_at_build")
+        .bind(&id).bind(&secret_id).bind(&runtime_name).bind(input.use_at_build).execute(&mut *transaction).await?;
+    transaction.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.variable.store",
+        "environment",
+        Some(&id),
+        "success",
+        json!({ "runtime_name":runtime_name,"use_at_build":input.use_at_build }),
+    )
+    .await?;
+    Ok(axum::Json(
+        json!({ "runtime_name": runtime_name, "use_at_build": input.use_at_build }),
+    ))
 }
 
 async fn link_environment_secret(
@@ -6807,7 +7194,7 @@ async fn deployment_log_events(
 }
 
 async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> ApiResult<Value> {
-    let deployment = sqlx::query("SELECT d.runtime_name,d.engine,e.project_id,e.name environment_name,p.name project_name,dd.context_name FROM deployments d JOIN releases r ON r.id=d.release_id JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations dd ON dd.id=r.docker_destination_id WHERE d.id=?")
+    let deployment = sqlx::query("SELECT d.runtime_name,d.engine,e.id environment_id,e.project_id,e.name environment_name,p.name project_name,dd.context_name FROM deployments d JOIN releases r ON r.id=d.release_id JOIN environments e ON e.id=d.environment_id JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations dd ON dd.id=r.docker_destination_id WHERE d.id=?")
         .bind(id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Deployment not found"))?;
     let containers = sqlx::query_scalar::<_, Option<String>>(
         "SELECT container_id FROM deployment_services WHERE deployment_id=? ORDER BY name",
@@ -6817,9 +7204,10 @@ async fn collect_deployment_logs(state: &AppState, id: &str, tail: usize) -> Api
     .await?;
     let runtime_name = deployment.get::<String, _>("runtime_name");
     let secret_rows = sqlx::query(
-        "SELECT nonce,ciphertext FROM secrets WHERE scope_type='project' AND scope_id=?",
+        "SELECT nonce,ciphertext FROM secrets WHERE (scope_type='project' AND scope_id=?) OR (scope_type='environment_variable' AND scope_id=?)",
     )
     .bind(deployment.get::<String, _>("project_id"))
+    .bind(deployment.get::<String, _>("environment_id"))
     .fetch_all(&state.db)
     .await?;
     let mut secrets = Vec::with_capacity(secret_rows.len());
@@ -7563,6 +7951,7 @@ mod tests {
             name: "API".into(),
             slug: "api".into(),
             description: None,
+            group_id: None,
             repository: RepositoryInput {
                 provider: "github".into(),
                 owner: "acme".into(),

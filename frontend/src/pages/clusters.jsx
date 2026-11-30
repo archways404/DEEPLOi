@@ -64,11 +64,7 @@ export function ClustersPage() {
 
   return <div className="space-y-6 signal-in">
     <header className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-      <div>
-        <div className="mb-3 flex items-center gap-3"><span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-accent">Infrastructure</span><span className="h-px w-10 bg-border-strong" /></div>
-        <h1 className="text-4xl font-semibold tracking-[-0.045em] sm:text-5xl">Kubernetes</h1>
-        <p className="mt-3 max-w-[65ch] text-sm leading-6 text-muted">See what is healthy, what needs attention, and where each application is running. Kubernetes detail stays available without making it the starting point.</p>
-      </div>
+      <h1 className="text-4xl font-semibold tracking-tight">Kubernetes</h1>
       <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setPlannerRequested(true)}><FileCode2 className="size-4" aria-hidden="true" />Plan application</Button><Button variant="secondary" onClick={() => setFullOpen(true)}><Workflow className="size-4" aria-hidden="true" />DEPLj Full preview</Button><Button onClick={() => setConnectOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect cluster</Button></div>
     </header>
 

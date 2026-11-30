@@ -12,6 +12,7 @@ const pages = {
   observability: () => import('../pages/observability'),
   operations: () => import('../pages/operations'),
   projects: () => import('../pages/projects'),
+  projectGroups: () => import('../pages/project-groups'),
   states: () => import('../pages/states'),
   topology: () => import('../pages/topology'),
 }
@@ -37,6 +38,7 @@ export const router = createBrowserRouter([
           { path: '/dashboard', lazy: page(pages.dashboard, 'DashboardPage') },
           { path: '/applications', lazy: page(pages.applications, 'ApplicationsPage') },
           { path: '/projects', lazy: page(pages.projects, 'ProjectsPage') },
+          { path: '/projects/groups/:groupId', lazy: page(pages.projectGroups, 'ProjectGroupPage') },
           { path: '/projects/import', lazy: page(pages.projects, 'ImportProjectPage') },
           {
             path: '/projects/:projectId',

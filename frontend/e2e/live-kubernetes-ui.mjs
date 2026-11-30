@@ -30,10 +30,10 @@ try {
   await page.getByLabel('Username').fill(username)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()
+  await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor()
 
   await page.goto('/applications')
-  await page.getByRole('heading', { name: 'One application. Any runtime.' }).waitFor()
+  await page.getByRole('heading', { name: 'Applications', exact: true }).waitFor()
   const applications = page.getByLabel('Applications')
   for (const workload of ['studio-api', 'studio-cache', 'studio-web', 'studio-worker']) {
     await applications.getByRole('button', { name: new RegExp(workload) }).waitFor()
@@ -100,7 +100,7 @@ try {
 
   await page.setViewportSize({ width: 320, height: 780 })
   await page.goto('/applications')
-  await page.getByRole('heading', { name: 'One application. Any runtime.' }).waitFor()
+  await page.getByRole('heading', { name: 'Applications', exact: true }).waitFor()
   await applications.getByRole('button', { name: /studio-worker/ }).waitFor()
   await expectBodyFitsViewport('Applications at 320px')
   await page.screenshot({ path: resolve(outputDir, 'applications-mobile.png'), fullPage: true })
