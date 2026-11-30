@@ -93,6 +93,12 @@ try {
   } })
   assert.equal(invalidImport.status(), 400)
   assert.deepEqual((await api(`/project-groups/${group.id}`)).sources, [])
+  const connection = await api('/integrations', 'POST', {
+    kind: 'github',
+    name: 'Private acceptance connection',
+    base_url: 'https://api.github.com',
+    credential: 'synthetic-credential-for-the-local-fixture',
+  })
 
   await page.goto('/clusters')
   await expect(page.getByRole('heading', { name: 'Kubernetes', exact: true })).toBeVisible()
@@ -102,6 +108,9 @@ try {
   await page.getByLabel('Source slug').fill(app)
   await page.getByLabel('GitHub owner').fill(fixtureRepo.owner)
   await page.getByLabel('Repository', { exact: true }).fill(fixtureRepo.name)
+  await page.getByLabel('Private repository', { exact: true }).check()
+  await page.getByRole('button', { name: /^GitHub connection/ }).click()
+  await page.getByRole('option', { name: 'Private acceptance connection' }).getByRole('button').click()
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByRole('radio', { name: /^Kubernetes/ }).click()
   await page.getByRole('button', { name: 'Continue' }).click()
@@ -118,6 +127,9 @@ try {
   prod.id = groupDetail.environments.find(({ name }) => name === prod.name).id
   assert.equal(new URL(page.url()).searchParams.get('environment'), prod.id)
   assert.equal(source.source_strategy, null)
+  const repository = (await api(`/projects/${source.id}`)).repository
+  assert.equal(repository.private, true)
+  assert.equal(repository.integration_id, connection.id)
   await page.goto(`/projects/${source.id}/environments`)
   await page.getByRole('button', { name: 'Add environment' }).click()
   const add = page.getByRole('dialog', { name: 'Add environment' })
