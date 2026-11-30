@@ -988,7 +988,7 @@ export function SettingsPage() {
               {boundaryControls.map(([name, label, detail]) => (
                 <label key={name} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-[var(--radius-md)] border bg-surface-raised p-4 hover:border-border-strong">
                   <input
-                    className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]"
+                    className="size-6 shrink-0 accent-[var(--color-accent)]"
                     type="checkbox"
                     checked={Boolean(boundaryForm[name])}
                     onChange={(event) => setBoundaryDraft({ ...boundaryForm, [name]: event.target.checked })}

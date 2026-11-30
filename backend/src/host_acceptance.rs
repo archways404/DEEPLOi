@@ -1,10 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 use anyhow::{Context, Result, bail};
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use serde_json::Value;
 #[cfg(unix)]
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::{Output, Stdio},
+    time::Duration,
+};
 #[cfg(unix)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -39,6 +42,22 @@ pub struct InstallAcceptanceResult {
     pub complete: bool,
     pub checks: Vec<&'static str>,
 }
+
+#[derive(Debug)]
+pub(crate) struct ServiceNotReady;
+
+impl ServiceNotReady {
+    pub(crate) const CODE: &'static str = "service_not_ready";
+}
+
+impl std::fmt::Display for ServiceNotReady {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .write_str("K3s is not active yet. Check k3s.service on the host and retry acceptance.")
+    }
+}
+
+impl std::error::Error for ServiceNotReady {}
 
 pub async fn verify_install(input: VerifyInstallInput) -> Result<InstallAcceptanceResult> {
     validate_confirmation(&input)?;
@@ -89,6 +108,7 @@ async fn verify_linux(input: VerifyInstallInput) -> Result<InstallAcceptanceResu
         bail!("the install operation is not ready for API acceptance");
     }
 
+    require_active_service().await?;
     start_expected(&store, &mut journal, "api")?;
     if let Err(error) = verify_api_and_node().await {
         store.fail_current(&mut journal, FailureCode::AcceptanceProbe)?;
@@ -137,7 +157,7 @@ fn start_expected(
 }
 
 #[cfg(unix)]
-async fn verify_api_and_node() -> Result<()> {
+async fn require_active_service() -> Result<()> {
     run_command(
         "/usr/bin/systemctl",
         &["is-active", "--quiet", "k3s.service"],
@@ -145,7 +165,13 @@ async fn verify_api_and_node() -> Result<()> {
         Duration::from_secs(15),
     )
     .await
-    .context("k3s service is not active")?;
+    .and_then(successful_stdout)
+    .map_err(|_| ServiceNotReady)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn verify_api_and_node() -> Result<()> {
     let version = run_kubectl(&["version", "-o", "json"], None, 30).await?;
     let version: Value = serde_json::from_slice(&version).context("parse Kubernetes version")?;
     let observed = version
@@ -181,23 +207,6 @@ async fn verify_disposable_workload() -> Result<()> {
     )
     .await?;
     wait_for_pod("deplj-acceptance-writer").await?;
-    let evidence = run_kubectl(
-        &[
-            "exec",
-            "-n",
-            ACCEPTANCE_NAMESPACE,
-            "deplj-acceptance-writer",
-            "--",
-            "cat",
-            "/data/evidence",
-        ],
-        None,
-        30,
-    )
-    .await?;
-    if evidence != b"deplj-acceptance" {
-        bail!("the acceptance volume did not contain the expected evidence");
-    }
     run_kubectl(
         &[
             "delete",
@@ -310,6 +319,34 @@ pub(crate) async fn run_kubectl(
     stdin: Option<&[u8]>,
     seconds: u64,
 ) -> Result<Vec<u8>> {
+    kubectl_output(args, stdin, seconds)
+        .await
+        .and_then(successful_stdout)
+}
+
+#[cfg(unix)]
+pub(crate) async fn kubectl_authorization_decision(args: &[&str]) -> Result<bool> {
+    let mut command = vec!["auth", "can-i"];
+    command.extend_from_slice(args);
+    let output = kubectl_output(&command, None, 30).await?;
+    if let Some(allowed) = authorization_decision(output.status.code(), &output.stdout) {
+        return Ok(allowed);
+    }
+    successful_stdout(output)?;
+    bail!("Kubernetes permission probe returned an unrecognized result")
+}
+
+#[cfg(any(unix, test))]
+fn authorization_decision(code: Option<i32>, stdout: &[u8]) -> Option<bool> {
+    match (code, stdout.trim_ascii()) {
+        (Some(0), b"yes") => Some(true),
+        (Some(1), b"no") => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+async fn kubectl_output(args: &[&str], stdin: Option<&[u8]>, seconds: u64) -> Result<Output> {
     let mut complete = vec!["kubectl"];
     complete.extend_from_slice(args);
     run_command(
@@ -327,7 +364,7 @@ async fn run_command(
     args: &[&str],
     stdin: Option<&[u8]>,
     duration: Duration,
-) -> Result<Vec<u8>> {
+) -> Result<Output> {
     let mut child = tokio::process::Command::new(program)
         .args(args)
         .stdin(if stdin.is_some() {
@@ -368,13 +405,22 @@ async fn run_command(
     if stdout_overflow || stderr_overflow {
         bail!("fixed host probe output exceeded 64 KiB");
     }
-    if !status.success() {
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(unix)]
+fn successful_stdout(output: Output) -> Result<Vec<u8>> {
+    if !output.status.success() {
         bail!(
             "fixed host probe failed: {}",
-            String::from_utf8_lossy(&stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(stdout)
+    Ok(output.stdout)
 }
 
 #[cfg(unix)]
@@ -395,21 +441,105 @@ async fn read_bounded(mut reader: impl AsyncRead + Unpin) -> std::io::Result<(Ve
 
 #[cfg(any(unix, test))]
 fn writer_manifest() -> String {
+    let pod = acceptance_pod_manifest(
+        "deplj-acceptance-writer",
+        "printf '%s' deplj-acceptance > /data/evidence",
+    );
     format!(
-        "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {ACCEPTANCE_NAMESPACE}\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: evidence\n  namespace: {ACCEPTANCE_NAMESPACE}\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: local-path\n  resources:\n    requests:\n      storage: 32Mi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: deplj-acceptance-writer\n  namespace: {ACCEPTANCE_NAMESPACE}\nspec:\n  restartPolicy: Never\n  containers:\n    - name: probe\n      image: {ACCEPTANCE_IMAGE}\n      imagePullPolicy: IfNotPresent\n      command: [sh, -c]\n      args: ['set -eu; nslookup kubernetes.default.svc >/dev/null; printf deplj-acceptance > /data/evidence; sleep 3600']\n      resources:\n        requests: {{cpu: 5m, memory: 8Mi}}\n        limits: {{cpu: 100m, memory: 32Mi}}\n      volumeMounts:\n        - {{name: evidence, mountPath: /data}}\n  volumes:\n    - name: evidence\n      persistentVolumeClaim:\n        claimName: evidence\n"
+        "\
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {ACCEPTANCE_NAMESPACE}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: evidence
+  namespace: {ACCEPTANCE_NAMESPACE}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 32Mi
+---
+{pod}"
     )
 }
 
 #[cfg(any(unix, test))]
 fn reader_manifest() -> String {
+    acceptance_pod_manifest(
+        "deplj-acceptance-reader",
+        r#"test "$(cat /data/evidence)" = deplj-acceptance"#,
+    )
+}
+
+#[cfg(any(unix, test))]
+fn acceptance_pod_manifest(name: &str, check_storage: &str) -> String {
     format!(
-        "apiVersion: v1\nkind: Pod\nmetadata:\n  name: deplj-acceptance-reader\n  namespace: {ACCEPTANCE_NAMESPACE}\nspec:\n  restartPolicy: Never\n  containers:\n    - name: probe\n      image: {ACCEPTANCE_IMAGE}\n      imagePullPolicy: IfNotPresent\n      command: [sh, -c]\n      args: ['set -eu; test \"$(cat /data/evidence)\" = deplj-acceptance; nslookup kubernetes.default.svc >/dev/null; sleep 3600']\n      resources:\n        requests: {{cpu: 5m, memory: 8Mi}}\n        limits: {{cpu: 100m, memory: 32Mi}}\n      volumeMounts:\n        - {{name: evidence, mountPath: /data}}\n  volumes:\n    - name: evidence\n      persistentVolumeClaim:\n        claimName: evidence\n"
+        r#"apiVersion: v1
+kind: Pod
+metadata:
+  name: {name}
+  namespace: {ACCEPTANCE_NAMESPACE}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: probe
+      image: {ACCEPTANCE_IMAGE}
+      imagePullPolicy: IfNotPresent
+      command: [sh, -ec]
+      args:
+        - |
+          attempts=0
+          until nslookup kubernetes.default.svc.cluster.local >/dev/null 2>&1; do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge 30 ]; then
+              echo 'Kubernetes DNS did not respond' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          {check_storage}
+          touch /tmp/deplj-ready
+          exec sleep 3600
+      readinessProbe:
+        exec:
+          command: [sh, -ec, "test -f /tmp/deplj-ready"]
+        periodSeconds: 2
+      resources:
+        requests: {{cpu: 5m, memory: 8Mi}}
+        limits: {{cpu: 100m, memory: 32Mi}}
+      volumeMounts:
+        - {{name: evidence, mountPath: /data}}
+  volumes:
+    - name: evidence
+      persistentVolumeClaim:
+        claimName: evidence
+"#
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_denials_are_distinct_from_command_failures() {
+        assert_eq!(authorization_decision(Some(0), b"yes\n"), Some(true));
+        assert_eq!(authorization_decision(Some(1), b"no\n"), Some(false));
+        for (code, output) in [
+            (Some(1), b"".as_slice()),
+            (Some(0), b"no"),
+            (Some(1), b"yes"),
+            (Some(2), b"no"),
+            (None, b"no"),
+        ] {
+            assert_eq!(authorization_decision(code, output), None);
+        }
+    }
 
     #[test]
     fn confirmation_is_bound_to_operation_and_plan() {
@@ -434,7 +564,15 @@ mod tests {
             assert!(!manifest.contains(":latest"));
             assert!(manifest.len() < 4096);
             for document in manifest.split("\n---\n") {
-                serde_yaml::from_str::<serde_yaml::Value>(document).unwrap();
+                let resource: Value = serde_yaml::from_str(document).unwrap();
+                if resource["kind"] == "Pod" {
+                    let probe = &resource["spec"]["containers"][0];
+                    assert_eq!(
+                        probe["readinessProbe"]["exec"]["command"],
+                        serde_json::json!(["sh", "-ec", "test -f /tmp/deplj-ready"])
+                    );
+                    assert!(probe["args"][0].as_str().unwrap().contains("-ge 30"));
+                }
             }
         }
         assert!(writer_manifest().contains("nslookup kubernetes.default.svc"));

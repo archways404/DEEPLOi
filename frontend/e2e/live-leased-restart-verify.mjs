@@ -28,7 +28,7 @@ try {
   await page.getByLabel('Username').fill(process.env.DEPLJ_ACCEPTANCE_USERNAME)
   await page.getByLabel('Password').fill(process.env.DEPLJ_ACCEPTANCE_PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()
+  await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor()
   const csrf = (await api('/auth/me')).csrf_token
   const jobId = process.env.DEPLJ_ACCEPTANCE_LEASED_JOB
   const releaseId = process.env.DEPLJ_ACCEPTANCE_LEASED_RELEASE

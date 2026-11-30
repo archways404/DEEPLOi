@@ -13,6 +13,36 @@ sudo install -o root -g root -m 0755 target/release/deplj-host-helper /usr/local
 
 Preflight is safe to run without root. It reads operating-system, cgroup, resource, resolver, command, listener, and known Kubernetes installation state. The report declares `mutating: false`, uses a versioned JSON schema, exits `0` only when every required check passes, exits `2` when the host is not ready, and exits `64` for unsupported arguments.
 
+## Run the preview control plane on the host
+
+`full-preview` is an explicit build target for a version-matched bundle containing both binaries, the built UI, and the service files. Export it from the repository checkout:
+
+```sh
+docker buildx build --platform linux/amd64 --target full-preview --output type=local,dest=./deploy/lab/artifacts/full-preview-dist .
+```
+
+The exported bundle contains `bin`, `frontend/dist`, and `deploy/full`. Use those paths in the install commands below. The default Docker build target produces DEPLj Connect.
+
+`deplj.service` runs the native control plane as the unprivileged `deplj` account. It binds to loopback, owns its SQLite state under `/var/lib/deplj`, and reads the first-run token and vault key as systemd credentials. It can start when either k3s or the helper is unavailable. Install the `deplj` binary and built UI from the same revision as the helper. The service uses `git` and `kubectl` from the host.
+
+```sh
+cargo build --locked --release --package deplj --bin deplj --bin deplj-host-helper
+(cd frontend && npm ci && npm run build)
+getent group deplj >/dev/null || sudo groupadd --system deplj
+id deplj >/dev/null 2>&1 || sudo useradd --system -g deplj -d /var/lib/deplj -s /usr/sbin/nologin deplj
+sudo install -o root -g root -m 0755 target/release/deplj /usr/local/bin/deplj
+sudo install -d -o root -g root -m 0755 /opt/deplj/frontend/dist /etc/deplj
+sudo cp -R frontend/dist/. /opt/deplj/frontend/dist/
+sudo install -o root -g root -m 0644 deploy/full/deplj.service /etc/systemd/system/deplj.service
+sudo sh -c 'umask 077; test -e /etc/deplj/setup-token || openssl rand -hex 32 > /etc/deplj/setup-token'
+sudo sh -c 'umask 077; test -e /etc/deplj/master-key || openssl rand -base64 32 > /etc/deplj/master-key'
+sudo systemctl daemon-reload
+sudo systemctl enable --now deplj.service
+sudo systemctl status deplj.service
+```
+
+Set non-secret overrides such as `DEPLJ_PUBLIC_URL` in root-owned `/etc/deplj/deplj.env` when configuring a TLS proxy. Retain the exact master key with encrypted backups. Set the helper's `allowed_uid` to the value returned by `id -u deplj` before enabling the helper.
+
 ## Authenticated service boundary
 
 The service has no configurable socket or executable path. It listens only at `/run/deplj/host-helper.sock`, reads only `/etc/deplj/host-helper.json`, and accepts exactly nine protocol operations: `status`, `preflight`, `plan_install`, `execute_install`, `verify_install`, `provision_credentials`, `complete_registration`, `plan_namespace_grant`, and `apply_namespace_grant`. The mutating operations require exact confirmations bound to freshly recomputed plans and operation identities. Unknown fields and operations, command/argument objects, payloads over 16 KiB, and protocol versions other than `deplj.host.v1` are rejected.
@@ -22,7 +52,7 @@ Authentication uses the kernel's Unix peer credentials, not a bearer secret. The
 Install this foundation only after replacing the example UID with the actual unprivileged DEPLj worker UID:
 
 ```sh
-sudo groupadd --system deplj
+getent group deplj >/dev/null || sudo groupadd --system deplj
 sudo install -o root -g root -m 0755 target/release/deplj-host-helper /usr/local/libexec/deplj-host-helper
 sudo install -d -o root -g root -m 0755 /etc/deplj
 sudo install -o root -g root -m 0640 deploy/full/host-helper.json.example /etc/deplj/host-helper.json
@@ -41,13 +71,13 @@ sudo -u '#991' /usr/local/libexec/deplj-host-helper request verify-install OPERA
 
 The two client examples assume the example `allowed_uid` of `991`; replace both with the value you configured.
 
-The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after the fixed systemd service has started. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Adding upgrade, backup, restore, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
+The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after systemd accepts the start request. Acceptance can be retried while the service activates. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Adding upgrade, backup, restore, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
 
 `provision_credentials` is intentionally absent from the diagnostic CLI because its successful response contains the one credential envelope that the control plane must immediately encrypt. An authenticated socket client supplies `credentials:<operation-id>:<plan-id>:<cluster-id>`. The helper creates a dedicated service account, read-only cluster discovery and resource-metrics access, plus application-operator permissions only in `deplj-system`; it proves that node deletion and cross-namespace secret reads are denied. Project namespaces receive only the separately reviewed grant described below rather than implicit cluster-wide administration. The embedded-CA/token kubeconfig is never written by the helper or placed in its journal or logs.
 
 The authenticated control-plane endpoint `POST /api/managed-host/register` is the only supported credential consumer. It requires `register:<operation-id>:<plan-id>:<cluster-id>`, calls the socket directly, validates the returned endpoint/context/auth mode, encrypts the kubeconfig with the existing vault, and zeroizes the plaintext buffer. Registration is crash-safe: the database first holds an `external/not_tested/installing` cluster with encrypted credentials; only after idempotent `complete_registration` closes the host journal does one transaction promote it to `managed/connected/healthy`. A matching retry reuses the encrypted record, while ordinary external edit/disconnect paths reject both partial and completed lifecycle ownership.
 
-The Kubernetes screen exposes the same boundary through **Install local k3s**. The control plane proxies only the typed helper operations at `/api/managed-host/status`, `/preflight`, `/plan`, `/execute`, `/verify`, and `/register`; it does not expose a generic command endpoint. The setup rail keeps the immutable host evidence and pinned plan visible, requires the exact `install:<plan-id>` phrase before mutation, runs the disposable acceptance contract, and registers the encrypted scoped credential only after every probe passes. If the helper socket is unavailable, the dialog explains the boundary and leaves external-cluster connection available.
+The Kubernetes screen exposes the same boundary through **DEPLj Full preview**. The control plane proxies only the typed helper operations at `/api/managed-host/status`, `/preflight`, `/plan`, `/execute`, `/verify`, and `/register`. The setup rail keeps the immutable host evidence and pinned plan visible, requires the exact `install:<plan-id>` phrase before mutation, runs the disposable acceptance contract, and registers the encrypted scoped credential only after every probe passes. If the helper socket is unavailable, the dialog explains the boundary and leaves external-cluster connection available.
 
 Managed application namespaces use a second content-addressed contract. `plan_namespace_grant` accepts only a canonical managed-cluster UUID and a dedicated non-system DNS label. `apply_namespace_grant` requires `grant:<cluster-id>:<namespace>:<plan-id>`, refuses to adopt an existing namespace without matching DEPLj ownership labels, then applies only a Namespace, namespaced Role, and RoleBinding. Fixed permission probes require deployment, Secret, and PVC writes inside that namespace while requiring namespace deletion to remain denied. The diagnostic CLI cannot invoke the mutating operation.
 
@@ -57,7 +87,7 @@ The operation journal writes fixed install stages and pinned artifact identity b
 
 The pinned-artifact store streams only the compiled K3s URL through allowlisted GitHub release hosts, caps bytes, verifies SHA-256 before a non-overwriting atomic publication, and rehashes any cached file before reuse. Only the plan-ID-confirmed install operation can trigger that download.
 
-The first supported installer target is Ubuntu 24.04 LTS or Debian 12/13 on x86_64 with systemd, cgroups, at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB available below `/var/lib`. DEPLj intentionally sets a higher RAM/storage floor than the upstream k3s bare minimum because the host must also carry application workloads and recovery data.
+The first targeted installer environment is Ubuntu 24.04 LTS or Debian 12/13 on an x86_64 physical host or full VM with systemd, Linux 6.1 or later, CPU and memory cgroups, at least 2 logical CPU cores, 4 GiB RAM, and 20 GiB available below `/var/lib`. Preflight rejects container environments such as LXC. The host needs enough space and memory for application workloads and recovery data.
 
 The target artifact is pinned in source:
 

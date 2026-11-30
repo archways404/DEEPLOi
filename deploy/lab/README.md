@@ -38,6 +38,8 @@ Set-Location frontend
 npm run test:acceptance:kubernetes-ui
 ```
 
+Run the guided deployment gate from the same directory with `npm run test:acceptance:guided-kubernetes`. It adds a temporary Connect connection to the lab, proves the missing-namespace error, deploys a digest-pinned non-root HTTP container, and checks Kubernetes field ownership. It disconnects the temporary connection and verifies that the workload still runs before removing its own namespace. For a native loopback control plane, set `DEPLJ_GUIDED_K3S_ADDRESS` to the lab's published k3s address.
+
 To prove the public Git/Dockerfile path against the separate Linux daemon, run from the repository root:
 
 ```powershell
@@ -102,6 +104,22 @@ The verifier first rejects missing and incorrect setup claims, accepts the out-o
 Successful external commands persist both stdout and stderr as separate bounded, redacted events. This matters for BuildKit and similar tools that send normal progress to stderr; their successful output is available in DEPLj's terminal without weakening secret handling.
 
 The separate daemon and k3s use privileged containers because they run nested kernel-facing infrastructure. Use this lab only as disposable local acceptance infrastructure; never copy those privileges to the DEPLj application container.
+
+### Kubernetes branch reviews
+
+Run `npm run test:acceptance:kubernetes-branch-reviews` from `frontend/` against a fresh loopback control plane and a dedicated k3s container labeled `dev.deplj.purpose=release-acceptance`. The check creates a local Git repository with distinct Production and Development manifests. It configures a webhook through the browser, sends signed pushes, reviews both commits, and verifies live variable values and Secret references in the assigned namespaces. It deletes the test namespaces when finished.
+
+Set `DEPLJ_ACCEPTANCE_BASE_URL`, `DEPLJ_BRANCH_SETUP_TOKEN_FILE`, `DEPLJ_BRANCH_K3S_CONTAINER`, and `DEPLJ_BRANCH_K3S_ADDRESS` for the disposable lab. Set `DEPLJ_BRANCH_FIXTURE` to a dedicated empty directory visible locally. Give only the disposable DEPLj process a separate `GIT_CONFIG_GLOBAL` with `protocol.file.allow=always` and a URL rewrite from `https://github.com/deplj-acceptance/kubernetes-branch-fixture.git` to that directory's `file://` URL. If DEPLj runs in a container, mount the fixture directory and use its container path in the Git configuration.
+
+### Full preview bootstrap on disposable Linux
+
+After installing the version-matched Full preview services and claiming the test owner on a disposable supported Linux host, run `verify_full_bootstrap.py` there. It takes the owner password from a private file and connects to the loopback control plane.
+
+```sh
+python3 deploy/lab/verify_full_bootstrap.py --owner lab-owner --password-file /run/user/1000/deplj-lab-password --node-name deplj-lab --advertise-address 192.168.1.30
+```
+
+The first run prints the current install plan. Review its actions and pass `--confirm-plan PLAN_ID` on a second run of the same command to execute it. The runner checks host preflight, verifies k3s scheduling, networking, storage, and metrics through the typed helper, and tests the encrypted credential after registration. An unsupported host exits before preparing or executing an install.
 
 ## Remove
 

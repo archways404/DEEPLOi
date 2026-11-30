@@ -17,6 +17,7 @@ pub mod host_protocol;
 pub mod ingress;
 pub mod jobs;
 pub mod kubernetes;
+pub mod kubernetes_source;
 pub mod observability;
 pub mod runtime;
 pub mod security;

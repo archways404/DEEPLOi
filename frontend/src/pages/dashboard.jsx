@@ -1,37 +1,65 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Boxes, CheckCircle2, CircleGauge, CloudCog, FolderGit2, GitCommit, Play, RotateCcw, ShieldAlert, TriangleAlert, XCircle } from 'lucide-react'
+import { ArrowRight, Boxes, CloudCog, FolderGit2, Play, RotateCcw, ShieldAlert, XCircle } from 'lucide-react'
 import { Link } from 'react-router'
 import { api, queries } from '../lib/api'
 import { Button, Card, EmptyState, ErrorState, LoadingState, Status } from '../components/ui'
 import { formatTime, shortSha } from '../lib/utils'
+import { ProjectGroupCard } from './project-groups'
 
 export function DashboardPage() {
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: queries.dashboard, refetchInterval: 15_000 })
   const diagnostics = useQuery({ queryKey: ['diagnostics'], queryFn: queries.diagnostics, staleTime: 30_000 })
-  if (dashboard.isLoading) return <LoadingState label="Loading operations" />
+  if (dashboard.isLoading) return <LoadingState label="Loading overview" />
   if (dashboard.error) return <ErrorState error={dashboard.error} retry={dashboard.refetch} />
-  const { counts, recent_releases: releases, demo_mode: demoMode } = dashboard.data
-  const candidate = releases.find((release) => release.id === 'demo-release-candidate') || releases[0]
-  return <div className="space-y-8 signal-in">
-    <header className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end"><div><div className="mb-4 flex items-center gap-3"><span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-accent">Operations</span><span className="h-px w-12 bg-border-strong" /></div><h1 className="max-w-[19ch] text-balance text-5xl font-semibold tracking-[-0.055em] sm:text-6xl">Know what is running before you change it.</h1><p className="mt-5 max-w-[65ch] text-sm leading-6 text-muted">Releases, runtime health, routes, and cluster state stay visible in one control plane. Promotion remains an explicit operator decision.</p></div><div className="flex flex-wrap gap-2"><Link to="/clusters" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><CloudCog className="size-4" />Manage clusters</Link><Link to="/applications" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong"><Boxes className="size-4" />Open applications</Link></div></header>
+  const { counts, recent_releases: releases, project_groups: projects = [], demo_mode: demoMode } = dashboard.data
 
-    <section className="grid gap-4 lg:grid-cols-12">
-      <Card tone="raised" className="min-h-[21rem] overflow-hidden p-0 lg:col-span-8"><div className="flex flex-wrap items-start justify-between gap-4 border-b px-5 py-5 sm:px-6"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Release signal</p><h2 className="mt-2 text-xl font-semibold tracking-tight">Current candidate</h2></div>{candidate && <Status value={candidate.status} />}</div>{candidate ? <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_15rem]"><div className="p-5 sm:p-6"><div className="flex items-start gap-4"><span className="grid size-11 shrink-0 place-items-center rounded-[var(--radius-md)] bg-accent-soft text-accent"><GitCommit className="size-5" /></span><div className="min-w-0"><p className="truncate text-lg font-semibold">{candidate.project_name}</p><p className="mt-1 text-sm text-muted">{candidate.environment_name} environment</p><p className="mt-4 font-mono text-2xl font-semibold tracking-[-0.04em]">{shortSha(candidate.commit_sha)}</p><p className="mt-2 text-xs text-muted">Created {formatTime(candidate.created_at)}</p></div></div><ReleaseRail status={candidate.status} /></div><div className="border-t bg-surface-inset p-5 lg:border-l lg:border-t-0"><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Decision boundary</p><p className="mt-4 text-sm font-semibold">Verified candidates wait here.</p><p className="mt-2 text-xs leading-5 text-muted">Traffic does not move until health checks pass and an operator promotes the exact release.</p>{demoMode && <DemoControls />}</div></div> : <EmptyState icon={Boxes} title="No releases yet" description="Import a repository, define an environment, then queue the first immutable release." action={<Link to="/projects/import" className="text-sm font-semibold text-accent hover:text-accent-strong">Import a project</Link>} />}</Card>
+  return <div className="space-y-7">
+    <header className="flex flex-wrap items-center justify-between gap-4">
+      <h1 className="text-4xl font-semibold tracking-tight">Overview</h1>
+      {!demoMode && <Link to="/projects?create=true" className="inline-flex min-h-10 items-center rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Create project</Link>}
+    </header>
 
-      <div className="grid gap-4 lg:col-span-4">
-        <Card className="relative overflow-hidden bg-sidebar text-sidebar-foreground"><div className="absolute right-0 top-0 size-28 translate-x-8 -translate-y-8 rounded-full bg-accent/20 blur-2xl" /><div className="relative flex items-start justify-between gap-4"><div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-sidebar-muted">Control plane</p><p className="mt-3 text-3xl font-semibold tracking-[-0.04em]">{diagnostics.data?.ready || demoMode ? 'Operational' : 'Attention'}</p></div>{diagnostics.data?.ready || demoMode ? <CircleGauge className="size-8 text-accent" /> : <TriangleAlert className="size-8 text-warning" />}</div><p className="relative mt-4 text-sm leading-6 text-sidebar-muted">{demoMode ? 'The demo workspace is isolated from host infrastructure.' : diagnostics.data?.ready ? 'Database, worker, Docker, Compose, and Git are responding.' : 'Open settings to review unavailable runtime dependencies.'}</p><Link to="/settings" className="relative mt-5 inline-flex items-center gap-1 text-sm font-semibold text-sidebar-foreground hover:text-accent">Review installation <ArrowRight className="size-4" /></Link></Card>
-        <div className="grid grid-cols-2 gap-4"><Metric icon={FolderGit2} value={counts.projects} label="Projects" /><Metric icon={Boxes} value={counts.active_deployments} label="Active" /><Metric icon={CloudCog} value={counts.connected_clusters} label="Clusters" /><Metric icon={counts.failed_jobs ? ShieldAlert : CheckCircle2} value={counts.failed_jobs} label="Failed jobs" tone={counts.failed_jobs ? 'danger' : 'success'} /></div>
-      </div>
+    <section aria-label="Totals" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <Metric icon={FolderGit2} value={counts.projects} label="Projects" to="/projects" />
+      <Metric icon={Boxes} value={counts.active_deployments} label="Active deployments" to="/deployments" />
+      <Metric icon={CloudCog} value={counts.connected_clusters} label="Connected clusters" to="/clusters" />
+      <Metric icon={ShieldAlert} value={counts.failed_jobs} label="Failed jobs" to="/issues" danger={counts.failed_jobs > 0} />
     </section>
 
-    <section className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(18rem,0.65fr)]"><Card className="overflow-hidden p-0"><div className="flex items-center justify-between border-b px-5 py-4"><div><h2 className="font-semibold">Recent release activity</h2><p className="mt-1 text-xs text-muted">Newest control-plane transitions</p></div><span className="font-mono text-xs text-muted">{counts.running_jobs} running</span></div><div className="divide-y">{releases.slice(0, 6).map((release) => <div key={release.id} className="grid gap-3 px-5 py-4 transition-colors hover:bg-surface-muted sm:grid-cols-[1fr_auto] sm:items-center"><div className="min-w-0"><p className="truncate text-sm font-semibold">{release.project_name} <span className="font-normal text-muted">in {release.environment_name}</span></p><p className="mt-1 font-mono text-xs text-muted">{shortSha(release.commit_sha)} · {formatTime(release.created_at)}</p></div><Status value={release.status} /></div>)}</div></Card><Card tone="inset"><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Operating model</p><h2 className="mt-3 text-xl font-semibold tracking-tight">Desired state stays separate from observed state.</h2><p className="mt-3 text-sm leading-6 text-muted">DEPLj records what should exist, probes what actually exists, and makes drift visible before reconciliation.</p><div className="mt-6 grid gap-3"><ModelRow label="Source" value="Immutable release" /><ModelRow label="Runtime" value="Docker or Kubernetes" /><ModelRow label="Traffic" value="Verified promotion" /></div></Card></section>
-  </div>
-}
+    <section aria-labelledby="overview-projects" className="space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="overview-projects" className="text-lg font-semibold">Projects</h2>
+        <Link to="/projects" className="inline-flex min-h-9 items-center gap-2 text-sm font-semibold text-accent">View projects <ArrowRight className="size-4" aria-hidden="true" /></Link>
+      </div>
+      {projects.length > 0 ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {projects.slice(0, 6).map((project) => <ProjectGroupCard key={project.id} project={project} />)}
+      </div> : <p className="text-sm text-muted">{counts.projects > 0 ? 'Open Projects to see your ungrouped sources.' : 'No projects yet.'}</p>}
+    </section>
 
-function ReleaseRail({ status }) {
-  const steps = ['Built', 'Staged', 'Verified', 'Active']
-  const active = status === 'active' ? 4 : status === 'ready' ? 3 : status === 'failed' ? 1 : 2
-  return <div className="mt-8 grid grid-cols-4" aria-label={`Release progress: ${status}`}>{steps.map((step, index) => <div key={step} className="relative"><span className={`relative z-10 grid size-6 place-items-center rounded-full border font-mono text-[0.625rem] ${index < active ? 'border-accent bg-accent text-accent-ink' : 'border-border-strong bg-surface text-muted'}`}>{index < active ? <CheckCircle2 className="size-3.5" /> : index + 1}</span>{index < steps.length - 1 && <span className={`absolute left-6 right-0 top-3 h-px ${index + 1 < active ? 'bg-accent' : 'bg-border'}`} />}<p className="mt-2 text-[0.6875rem] font-medium text-muted">{step}</p></div>)}</div>
+    <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(17rem,0.6fr)]">
+      <Card className="overflow-hidden p-0">
+        <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
+          <h2 className="font-semibold">Recent releases</h2>
+          <span className="text-xs text-muted">{counts.running_jobs} jobs in progress</span>
+        </div>
+        {releases.length ? <div className="divide-y">{releases.slice(0, 8).map((release) => {
+          const content = <><span className="min-w-0">
+            <span className="block break-words text-sm font-semibold">{release.group_name && `${release.group_name} / `}{release.project_name} <span className="font-normal text-muted">· {release.environment_name}</span></span>
+            <span className="mt-1 block font-mono text-xs text-muted">{shortSha(release.commit_sha)} · {formatTime(release.created_at)}</span>
+          </span><Status value={release.status} /></>
+          const row = 'flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-3'
+          return release.project_id
+            ? <Link key={release.id} to={`/projects/${release.project_id}/releases/${release.id}`} className={row + ' hover:bg-surface-raised'}>{content}</Link>
+            : <div key={release.id} className={row}>{content}</div>
+        })}</div> : <EmptyState icon={Boxes} title="No releases yet" action={<Link to="/applications?deploy=true" className="inline-flex min-h-9 items-center text-sm font-semibold text-accent">Deploy an application</Link>} />}
+      </Card>
+      <Card className="h-fit">
+        <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-semibold">Control plane</h2><Status value={demoMode ? 'simulated' : diagnostics.isPending ? 'pending' : diagnostics.data?.ready ? 'ready' : 'manual_action_required'} /></div>
+        <Link to="/settings" className="mt-3 inline-flex min-h-9 items-center gap-2 text-sm font-semibold text-accent">Readiness and recovery <ArrowRight className="size-4" aria-hidden="true" /></Link>
+        {demoMode && <DemoControls />}
+      </Card>
+    </div>
+  </div>
 }
 
 function DemoControls() {
@@ -40,8 +68,10 @@ function DemoControls() {
   return <div className="mt-5 border-t pt-4"><p className="mb-3 text-xs font-semibold text-muted">Run a simulated outcome</p><div className="grid gap-2"><Button size="sm" loading={mutation.isPending} onClick={() => mutation.mutate('promote')}><Play className="size-3.5" />Promote candidate</Button><Button size="sm" variant="secondary" disabled={mutation.isPending} onClick={() => mutation.mutate('fail')}><XCircle className="size-3.5" />Simulate failure</Button><Button size="sm" variant="ghost" disabled={mutation.isPending} onClick={() => mutation.mutate('reset')}><RotateCcw className="size-3.5" />Reset scenario</Button></div>{mutation.error && <p className="mt-3 text-xs text-danger">{mutation.error.message}</p>}</div>
 }
 
-function Metric({ icon: Icon, value, label, tone }) {
-  return <Card className="p-4"><div className="flex items-center justify-between"><Icon className={`size-4 ${tone === 'danger' ? 'text-danger' : tone === 'success' ? 'text-success' : 'text-muted'}`} /><span className="font-mono text-[0.625rem] uppercase tracking-[0.1em] text-subtle">Live</span></div><p className="mt-5 tabular text-3xl font-semibold tracking-[-0.04em]">{value}</p><p className="mt-1 text-xs text-muted">{label}</p></Card>
+function Metric({ icon: Icon, value, label, to, danger }) {
+  return <Link to={to} className="grid min-w-0 gap-2 rounded-[var(--radius-md)] border bg-surface px-4 py-3 hover:border-border-strong hover:bg-surface-raised">
+    <Icon className={`size-4 ${danger ? 'text-danger' : 'text-muted'}`} aria-hidden="true" />
+    <span className="text-2xl font-semibold tabular-nums">{value}</span>
+    <span className="text-xs text-muted">{label}</span>
+  </Link>
 }
-
-function ModelRow({ label, value }) { return <div className="flex items-center justify-between gap-4 border-t pt-3 text-xs"><span className="text-muted">{label}</span><span className="font-mono font-semibold">{value}</span></div> }

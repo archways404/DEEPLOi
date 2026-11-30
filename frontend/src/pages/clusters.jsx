@@ -1,14 +1,16 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Unplug, Workflow } from 'lucide-react'
 import { api, queries } from '../lib/api'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { LiveTerminal } from '../components/live-terminal'
-import { cn, formatTime, titleCase } from '../lib/utils'
+import { ApplicationPlanDialog } from './kubernetes-application-planner'
+import { scalingLabel } from '../lib/kubernetes-application'
+import { cn, formatTime, shortSha, titleCase } from '../lib/utils'
 
 export function ClustersPage() {
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
   const environmentsQuery = useQuery({ queryKey: ['environments'], queryFn: queries.allEnvironments })
   const client = useQueryClient()
@@ -16,11 +18,22 @@ export function ClustersPage() {
   const [namespace, setNamespace] = useState('all')
   const [connectOpen, setConnectOpen] = useState(() => searchParams.get('connect') === 'true')
   const [fullOpen, setFullOpen] = useState(() => searchParams.get('install') === 'true')
-  const [blueprintOpen, setBlueprintOpen] = useState(() => searchParams.get('plan') === 'true')
+  const [plannerRequested, setPlannerRequested] = useState(false)
+  const requestedPlan = searchParams.get('plan')
+  const plannerOpen = plannerRequested || requestedPlan === 'true' || requestedPlan === 'image'
+  const closePlanner = useCallback(() => {
+    setPlannerRequested(false)
+    if (requestedPlan) {
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current)
+        next.delete('plan')
+        return next
+      }, { replace: true })
+    }
+  }, [requestedPlan, setSearchParams])
   const [metricsPlanOpen, setMetricsPlanOpen] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
   const [selectedPod, setSelectedPod] = useState(null)
-  const [manifest, setManifest] = useState(() => manifestForPlacement(searchParams.get('application'), searchParams.get('namespace')))
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'kubernetes', distribution: 'k3s', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
   const clusters = clustersQuery.data?.items || []
@@ -32,31 +45,33 @@ export function ClustersPage() {
   const podLogs = useQuery({ queryKey: ['cluster-pod-logs', selectedId, selectedPod?.namespace, selectedPod?.name], queryFn: () => queries.clusterPodLogs(selectedId, selectedPod.namespace, selectedPod.name, 500), enabled: Boolean(selectedId && selectedPod) })
   const metricsPlan = useQuery({ queryKey: ['metrics-server-plan', selectedId], queryFn: () => queries.metricsServerPlan(selectedId), enabled: Boolean(selectedId && metricsPlanOpen) })
   const applications = useQuery({ queryKey: ['cluster-applications', selectedId], queryFn: () => queries.clusterApplications(selectedId), enabled: Boolean(selectedId), refetchInterval: (query) => query.state.data?.items?.some((item) => ['queued', 'applying'].includes(item.status)) ? 2_000 : false })
-  const save = useMutation({ mutationFn: () => api('/clusters', { method: 'POST', body: form }), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['clusters'] }); setConnectOpen(false) } })
+  const save = useMutation({
+    mutationFn: () => api('/clusters', { method: 'POST', body: form }),
+    onSuccess: async ({ id }) => {
+      await client.invalidateQueries({ queryKey: ['clusters'] })
+      setSelectedClusterId(id)
+      setNamespace('all')
+      setSelectedPod(null)
+      setForm((current) => ({ ...current, kubeconfig: '' }))
+      setConnectOpen(false)
+    },
+  })
   const test = useMutation({ mutationFn: (id) => api(`/clusters/${id}/test`, { method: 'POST' }), onSuccess: async (_data, id) => { await client.invalidateQueries({ queryKey: ['clusters'] }); await client.invalidateQueries({ queryKey: ['cluster-overview', id] }) } })
   const disconnect = useMutation({ mutationFn: (id) => api(`/clusters/${id}`, { method: 'DELETE' }), onSuccess: async () => { setDisconnectOpen(false); setSelectedClusterId(null); await client.invalidateQueries({ queryKey: ['clusters'] }) } })
-  const scaling = useMutation({ mutationFn: (update) => queries.updateApplicationScaling(manifest, update), onSuccess: (data) => { setManifest(data.manifest); apply.reset() } })
-  const plan = useMutation({ mutationFn: () => queries.applicationPlan(manifest), onSuccess: () => scaling.reset() })
-  const apply = useMutation({ mutationFn: () => queries.applyApplication(selectedId, manifest, focusedEnvironment?.id), onSuccess: async () => { await client.invalidateQueries({ queryKey: ['cluster-applications', selectedId] }) } })
-  const currentPlan = scaling.data?.plan || plan.data
 
   if (clustersQuery.isLoading || environmentsQuery.isLoading) return <LoadingState label="Loading Kubernetes" />
   if (clustersQuery.error || environmentsQuery.error) return <ErrorState error={clustersQuery.error || environmentsQuery.error} retry={() => { clustersQuery.refetch(); environmentsQuery.refetch() }} />
 
   return <div className="space-y-6 signal-in">
     <header className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-      <div>
-        <div className="mb-3 flex items-center gap-3"><span className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-accent">Infrastructure</span><span className="h-px w-10 bg-border-strong" /></div>
-        <h1 className="text-4xl font-semibold tracking-[-0.045em] sm:text-5xl">Kubernetes</h1>
-        <p className="mt-3 max-w-[65ch] text-sm leading-6 text-muted">See what is healthy, what needs attention, and where each application is running. Kubernetes detail stays available without making it the starting point.</p>
-      </div>
-      <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setBlueprintOpen(true)}><FileCode2 className="size-4" aria-hidden="true" />Plan application</Button><Button variant="secondary" onClick={() => setFullOpen(true)}><Workflow className="size-4" aria-hidden="true" />Install local k3s</Button><Button onClick={() => setConnectOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect cluster</Button></div>
+      <h1 className="text-4xl font-semibold tracking-tight">Kubernetes</h1>
+      <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setPlannerRequested(true)}><FileCode2 className="size-4" aria-hidden="true" />Plan application</Button><Button variant="secondary" onClick={() => setFullOpen(true)}><Workflow className="size-4" aria-hidden="true" />DEPLj Full preview</Button><Button onClick={() => setConnectOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect cluster</Button></div>
     </header>
 
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
       <ClusterCommandBar clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all'); setSelectedPod(null) }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
 
-      <ManagedApplicationsPanel query={applications} cluster={selectedCluster} onPlan={() => setBlueprintOpen(true)} />
+      <ManagedApplicationsPanel query={applications} cluster={selectedCluster} onPlan={() => setPlannerRequested(true)} />
 
       {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} onInspectPod={setSelectedPod} />}
     </>}
@@ -70,9 +85,22 @@ export function ClustersPage() {
     <Dialog open={Boolean(selectedPod)} onClose={() => setSelectedPod(null)} title="Inspect Kubernetes pod" description={selectedPod ? `${selectedPod.namespace}/${selectedPod.name} on ${selectedPod.node || 'an unassigned node'}` : 'Read bounded pod output.'} size="lg" actions={<Button variant="secondary" onClick={() => setSelectedPod(null)}>Close</Button>}>
       {podLogs.isLoading ? <LoadingState label="Reading pod logs" /> : podLogs.error ? <ErrorState error={podLogs.error} retry={podLogs.refetch} /> : selectedPod && podLogs.data && <div className="grid gap-4"><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-3"><div><dt className="text-muted">Workload</dt><dd className="mt-1 font-mono font-semibold">{selectedPod.workload_kind} / {selectedPod.workload}</dd></div><div><dt className="text-muted">Node</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.node || selectedPod.node || 'Pending'}</dd></div><div><dt className="text-muted">Containers</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.containers?.join(', ') || 'Unavailable'}</dd></div></dl><LiveTerminal title={`kubernetes.${selectedPod.namespace}.${selectedPod.name}`} initialEntries={podLogs.data.items || []} streamUrl={`/api/clusters/${encodeURIComponent(selectedId)}/pods/${encodeURIComponent(selectedPod.namespace)}/${encodeURIComponent(selectedPod.name)}/logs/events?tail=500`} redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" /></div>}
     </Dialog>
-    <Dialog open={blueprintOpen} onClose={() => setBlueprintOpen(false)} title="Plan and apply an application" description={`Validate the lifecycle and storage rules, inspect every resource, then apply through ${selectedCluster?.name || 'a connected cluster'}.`} size="lg" actions={<><Button variant="secondary" onClick={() => setBlueprintOpen(false)}>Close</Button><Button variant="secondary" loading={plan.isPending} onClick={() => plan.mutate()}>Validate and render</Button><Button loading={apply.isPending} disabled={!currentPlan || !selectedId || (!currentPlan.production_ready && !clustersQuery.data?.demo_mode)} onClick={() => apply.mutate()}>Apply to cluster</Button></>}>
-      <div className="grid gap-5">{focusedEnvironment && <div className="grid gap-3 rounded-[var(--radius-md)] border bg-info-soft p-4 text-info sm:grid-cols-3"><div><p className="text-[0.6875rem] font-medium">Project / environment</p><p className="mt-1 text-sm font-semibold">{focusedEnvironment.project_name} / {focusedEnvironment.name}</p></div><div><p className="text-[0.6875rem] font-medium">Assigned cluster</p><p className="mt-1 text-sm font-semibold">{focusedEnvironment.cluster_name}</p></div><div><p className="text-[0.6875rem] font-medium">Namespace boundary</p><p className="mt-1 font-mono text-xs font-semibold">{focusedEnvironment.kubernetes_namespace}</p></div></div>}<Textarea label="deplj.yaml" className="min-h-72" value={manifest} onChange={(event) => { setManifest(event.target.value); plan.reset(); scaling.reset(); apply.reset() }} hint={focusedEnvironment ? 'Application name, cluster, and namespace are locked to this environment by the server.' : 'Unknown and privileged fields are rejected. Real clusters require image digests; demo mode simulates the apply.'} />{plan.error && <ErrorState error={plan.error} />}{scaling.error && <ErrorState error={scaling.error} />}{apply.error && <ErrorState error={apply.error} />}{apply.data && <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p><p className="mt-1 font-mono text-xs">{apply.data.job_id ? `job ${apply.data.job_id}` : 'no rollout required'}</p></div>}{currentPlan && <><ScalingEditor plan={currentPlan} mutation={scaling} /><PlanResult plan={currentPlan} /></>}</div>
-    </Dialog>
+    {plannerOpen && <ApplicationPlanDialog
+      key={`${requestedPlan || 'image'}:${focusedEnvironmentId || ''}:${focusedEnvironment?.id || ''}`}
+      mode={focusedEnvironmentId || requestedPlan === 'true' ? 'manifest' : 'image'}
+      clusters={clusters}
+      selectedCluster={selectedCluster}
+      environmentId={focusedEnvironmentId}
+      environment={focusedEnvironment}
+      demo={clustersQuery.data?.demo_mode}
+      onClose={closePlanner}
+      onConnect={() => { closePlanner(); setConnectOpen(true) }}
+      onQueued={(clusterId) => {
+        setSelectedClusterId(clusterId)
+        setNamespace('all')
+        setSelectedPod(null)
+      }}
+    />}
   </div>
 }
 
@@ -91,11 +119,12 @@ function ManagedApplicationRow({ item }) {
   const drift = item.drift_state || {}
   const autoscalers = item.observed_state?.autoscalers || []
   const workloads = item.observed_state?.workloads || []
-  return <article className="grid gap-4 px-5 py-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-mono text-sm font-semibold">{item.application}</h3><Status value={item.status} />{item.environment_name && <span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold text-info">{item.project_name} / {item.environment_name}</span>}{['drifted','blocked'].includes(drift.status) && <span className="rounded-full bg-warning-soft px-2 py-1 text-[0.625rem] font-semibold text-warning">{drift.code === 'ownership_conflict' ? 'Ownership conflict' : 'Drift detected'}</span>}</div><p className="mt-1 text-xs text-muted">Namespace <span className="font-mono text-foreground">{item.namespace}</span> · {item.components.length} workloads · {item.migrations.length} migrations{desiredResources > 0 ? ` · ${desiredResources} desired resources` : ''}</p><ul aria-label={`${item.application} component scaling`} className="mt-3 flex flex-wrap gap-2">{item.components.map((component) => { const resourceName = `${item.application}-${component.name}`; const workload = workloads.find((entry) => entry.name === resourceName); const autoscaler = autoscalers.find((entry) => entry.name === resourceName); return <li key={component.name} className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-sm)] bg-surface-inset px-2.5 py-2 text-[0.6875rem] sm:w-auto"><span className="whitespace-nowrap font-mono font-semibold text-foreground">{component.name}</span><span className="whitespace-nowrap text-muted">{scalingLabel(component)}</span>{workload?.target_replicas != null && <span className="whitespace-nowrap font-mono text-muted">{workload.ready_replicas ?? 0}/{workload.target_replicas} ready</span>}{autoscaler && <span className="whitespace-nowrap font-mono text-accent-strong">HPA {autoscaler.current_replicas ?? 0} → {autoscaler.desired_replicas ?? 0}</span>}</li> })}</ul>{item.last_error && <div className="mt-3 rounded-[var(--radius-sm)] border bg-danger-soft px-3 py-2 text-xs text-danger"><p className="font-semibold">Apply blocked without force takeover</p><p className="mt-1 leading-5">{item.last_error}</p></div>}</div><div className="text-left md:text-right"><p className="font-mono text-[0.6875rem] text-muted">{item.manifest_hash.slice(0, 12)}</p><p className="mt-1 text-[0.6875rem] text-muted">{item.applied_at ? `applied ${formatTime(item.applied_at)}` : item.job_id ? `job ${item.job_id.slice(0, 8)}` : 'awaiting apply'}</p><p className="mt-2 text-[0.6875rem] text-muted">manager <span className="font-mono text-foreground">{item.desired_state?.field_manager || 'not recorded'}</span></p></div></article>
+  return <article className="grid gap-4 px-5 py-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-mono text-sm font-semibold">{item.application}</h3><Status value={item.status} />{item.environment_name && <span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold text-info">{item.project_name} / {item.environment_name}</span>}{['drifted','blocked'].includes(drift.status) && <span className="rounded-full bg-warning-soft px-2 py-1 text-[0.625rem] font-semibold text-warning">{drift.code === 'ownership_conflict' ? 'Ownership conflict' : 'Drift detected'}</span>}</div><p className="mt-1 text-xs text-muted">Namespace <span className="font-mono text-foreground">{item.namespace}</span> · {item.components.length} workloads · {item.migrations.length} migrations{desiredResources > 0 ? ` · ${desiredResources} desired resources` : ''}</p>{item.commit_sha && <p className="mt-1 text-xs text-muted">Commit <code title={item.commit_sha}>{shortSha(item.commit_sha)}</code></p>}<ul aria-label={`${item.application} component scaling`} className="mt-3 flex flex-wrap gap-2">{item.components.map((component) => { const resourceName = `${item.application}-${component.name}`; const workload = workloads.find((entry) => entry.name === resourceName); const autoscaler = autoscalers.find((entry) => entry.name === resourceName); return <li key={component.name} className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-sm)] bg-surface-inset px-2.5 py-2 text-[0.6875rem] sm:w-auto"><span className="whitespace-nowrap font-mono font-semibold text-foreground">{component.name}</span><span className="whitespace-nowrap text-muted">{scalingLabel(component)}</span>{workload?.target_replicas != null && <span className="whitespace-nowrap font-mono text-muted">{workload.ready_replicas ?? 0}/{workload.target_replicas} ready</span>}{autoscaler && <span className="whitespace-nowrap font-mono text-accent-strong">HPA {autoscaler.current_replicas ?? 0} → {autoscaler.desired_replicas ?? 0}</span>}</li> })}</ul>{item.last_error && <div className="mt-3 rounded-[var(--radius-sm)] border bg-danger-soft px-3 py-2 text-xs text-danger"><p className="font-semibold">Apply blocked without force takeover</p><p className="mt-1 leading-5">{item.last_error}</p></div>}</div><div className="text-left md:text-right"><p className="font-mono text-[0.6875rem] text-muted">{item.manifest_hash.slice(0, 12)}</p><p className="mt-1 text-[0.6875rem] text-muted">{item.applied_at ? `applied ${formatTime(item.applied_at)}` : item.job_id ? `job ${item.job_id.slice(0, 8)}` : 'awaiting apply'}</p><p className="mt-2 text-[0.6875rem] text-muted">manager <span className="font-mono text-foreground">{item.desired_state?.field_manager || 'not recorded'}</span></p></div></article>
 }
 
 function ClusterCommandBar({ clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing, onDisconnect }) {
-  const namespaceOptions = [{ value: 'all', label: 'All namespaces', detail: 'Everything in this cluster' }, ...(overview?.namespaces || []).map((item) => ({ value: item.name, label: item.name, detail: `${item.workloads} workloads · ${item.pods} pods` }))]
+  const managed = cluster?.ownership_class === 'managed'
+  const namespaceOptions = [{ value: 'all', label: managed ? 'Granted namespaces' : 'All namespaces', detail: managed ? 'Namespaces this connection can observe' : 'Everything in this cluster' }, ...(overview?.namespaces || []).map((item) => ({ value: item.name, label: item.name, detail: `${item.workloads} workloads · ${item.pods} pods` }))]
   const distributionDetection = cluster?.connection_capabilities?.distribution_detection
   const managedLifecycle = cluster?.managed_lifecycle
   return <Card tone="raised" className="grid gap-4 p-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(15rem,0.65fr)_minmax(0,1fr)_auto] xl:items-end">
@@ -105,7 +134,7 @@ function ClusterCommandBar({ clusters, selectedId, onSelect, cluster, namespace,
       <div className="flex flex-wrap items-center gap-2"><Status value={cluster?.status || 'not_tested'} /><span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-info">{titleCase(cluster?.ownership_class || 'external')} · {cluster?.distribution || 'generic'}</span><span className="font-mono text-xs font-semibold">{cluster?.kubernetes_version || 'Not probed'}</span><span className="text-xs text-muted">{cluster?.node_count ?? overview?.summary.nodes.total ?? 0} nodes</span>{distributionDetection?.source && <span className="rounded-full border bg-surface px-2 py-1 font-mono text-[0.625rem] text-muted">{distributionDetection.confidence === 'strong' ? 'Observed' : titleCase(distributionDetection.confidence)} · {titleCase(distributionDetection.source)}</span>}{managedLifecycle && <span className="rounded-full bg-success-soft px-2 py-1 font-mono text-[0.625rem] font-semibold text-success">Lifecycle · {titleCase(managedLifecycle.status)}</span>}{managedLifecycle && <span className={`rounded-full px-2 py-1 font-mono text-[0.625rem] font-semibold ${managedLifecycle.last_backup_at ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}>Backup · {managedLifecycle.last_backup_at ? formatTime(managedLifecycle.last_backup_at) : 'Required'}</span>}</div>
       <p className="mt-1 truncate text-xs text-muted">{cluster?.server_url || 'API endpoint stored in kubeconfig'} · checked {cluster?.last_checked_at ? formatTime(cluster.last_checked_at) : 'never'}</p>
     </div>
-    <div className="flex flex-wrap gap-2"><Button variant="secondary" size="sm" loading={testing} onClick={onTest}>Test</Button><Button variant="secondary" size="sm" loading={refreshing} onClick={onRefresh}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button><Button variant="ghost" size="sm" disabled={cluster?.ownership_class === 'managed'} title={cluster?.ownership_class === 'managed' ? 'Managed clusters require backup and the reviewed uninstall lifecycle.' : undefined} onClick={onDisconnect}><Unplug className="size-3.5" aria-hidden="true" />Disconnect</Button></div>
+    <div className="flex flex-wrap gap-2"><Button variant="secondary" size="sm" loading={testing} onClick={onTest}>Test connection</Button><Button variant="secondary" size="sm" loading={refreshing} onClick={onRefresh}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button><Button variant="ghost" size="sm" disabled={cluster?.ownership_class === 'managed'} title={cluster?.ownership_class === 'managed' ? 'Managed clusters require backup and the reviewed uninstall lifecycle.' : undefined} onClick={onDisconnect}><Unplug className="size-3.5" aria-hidden="true" />Disconnect</Button></div>
   </Card>
 }
 
@@ -114,6 +143,10 @@ function ClusterWorkspace({ data, cluster, onReviewMetrics, onInspectPod }) {
   const deployments = data.summary.deployments
   const nodes = data.summary.nodes
   return <div className="grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,0.55fr)]">
+    {data.observation_scope?.unavailable_namespaces.length > 0 && <div role="status" className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-sm text-warning xl:col-span-2">
+      <p className="font-semibold">Some granted namespaces could not be observed</p>
+      <p className="mt-1 break-words">{data.observation_scope.unavailable_namespaces.join(', ')}</p>
+    </div>}
     <div className="grid min-w-0 gap-4">
       <Card className="overflow-hidden p-0">
         <div className="grid gap-6 p-5 2xl:grid-cols-[minmax(20rem,1fr)_auto] 2xl:items-center">
@@ -278,7 +311,7 @@ function ManagedHostDialog({ open, onClose, onRegistered }) {
   ]
   const error = prepare.error || install.error || verify.error || register.error
 
-  return <Dialog open={open} onClose={onClose} title="Install a DEPLj-managed local cluster" description="Review each host change, verify the running cluster with a disposable workload, then encrypt and register scoped credentials." size="xl" actions={<Button variant="secondary" onClick={onClose}>{register.data ? 'Done' : 'Close'}</Button>}>
+  return <Dialog open={open} onClose={onClose} title="Install a DEPLj-managed local cluster" description="Development preview for hosts with the Full helper attached. Review each host change, verify the cluster with a disposable workload, then register scoped credentials." size="xl" actions={<Button variant="secondary" onClick={onClose}>{register.data ? 'Done' : 'Close'}</Button>}>
     <div className="grid gap-5">
       <ol className="grid gap-2 sm:grid-cols-5" aria-label="Managed cluster setup progress">{steps.map((step, index) => <li key={step.label} className={cn('rounded-[var(--radius-sm)] border p-3 transition-colors', step.done ? 'bg-success-soft text-success' : index === steps.findIndex((item) => !item.done) ? 'border-accent bg-accent-soft text-accent-strong' : 'bg-surface-inset text-muted')} aria-current={!step.done && index === steps.findIndex((item) => !item.done) ? 'step' : undefined}><div className="flex items-center gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full border font-mono text-[0.625rem] font-semibold">{step.done ? <Check className="size-3" aria-hidden="true" /> : index + 1}</span><span className="text-xs font-semibold">{step.label}</span></div><p className="mt-2 truncate font-mono text-[0.625rem] opacity-80">{step.detail}</p></li>)}</ol>
 
@@ -289,7 +322,7 @@ function ManagedHostDialog({ open, onClose, onRegistered }) {
 
         {prepare.data && <div className="grid gap-4 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]"><Card className="p-0 overflow-hidden"><div className="border-b px-4 py-3"><h3 className="text-sm font-semibold">Preflight evidence</h3><p className="mt-1 text-xs text-muted">{prepare.data.preflight.checks.length} checks from the target host</p></div><ul className="max-h-80 divide-y overflow-auto">{prepare.data.preflight.checks.map((check) => <li key={check.id} className="flex items-start gap-3 px-4 py-3"><span className={cn('mt-1 size-2 shrink-0 rounded-full', check.status === 'pass' ? 'bg-success' : check.status === 'warning' ? 'bg-warning' : 'bg-danger')} aria-hidden="true" /><div><p className="text-xs font-semibold">{check.label}</p><p className="mt-1 text-[0.6875rem] leading-5 text-muted">{check.detail}</p>{check.remediation && <p className="mt-1 text-[0.6875rem] leading-5 text-warning">{check.remediation}</p>}</div></li>)}</ul></Card>{plan ? <Card tone="raised"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.1em] text-accent">Pinned target</p><h3 className="mt-2 text-xl font-semibold">k3s {plan.target.version}</h3><p className="mt-1 break-all font-mono text-[0.6875rem] text-muted">{plan.target.sha256}</p></div><Status value={plan.ready ? 'ready' : 'blocked'} /></div><div className="mt-5 grid gap-2">{plan.actions.map((action, index) => <div key={`${action.type}-${index}`} className="flex min-w-0 items-center justify-between gap-3 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2.5"><span className="shrink-0 font-mono text-[0.6875rem] font-semibold">{titleCase(action.type)}</span><span className="min-w-0 truncate text-right text-[0.6875rem] text-muted">{action.destination || action.path || action.unit}</span></div>)}</div>{!install.data && <div className="mt-5 border-t pt-5"><Input label="Type the exact install confirmation" value={installConfirmation} onChange={(event) => setInstallConfirmation(event.target.value)} hint={expectedConfirmation} /><Button className="mt-3 w-full" loading={install.isPending} disabled={!plan.ready || installConfirmation !== expectedConfirmation} onClick={() => install.mutate()}><TerminalSquare className="size-4" aria-hidden="true" />Install the reviewed service</Button></div>}</Card> : <Card tone="inset"><AlertTriangle className="size-5 text-warning" aria-hidden="true" /><h3 className="mt-3 font-semibold">Host changes are blocked</h3><p className="mt-2 text-sm leading-6 text-muted">Required checks did not pass. Resolve the highlighted evidence, then run the host check again. No install plan was produced and nothing was changed.</p></Card>}</div>}
 
-        {install.data && !verify.data && <Card tone="raised" className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="flex items-center gap-2"><Workflow className="size-5 text-accent" aria-hidden="true" /><h3 className="font-semibold">K3s service started</h3></div><p className="mt-2 text-sm leading-6 text-muted">Operation <span className="font-mono text-foreground">{install.data.operation_id}</span> is journaled. The next probe creates and removes a disposable namespace to verify API, node, DNS, storage, scheduling, and resource metrics.</p></div><Button loading={verify.isPending} onClick={() => verify.mutate()}>Run acceptance probes</Button></Card>}
+        {install.data && !verify.data && <Card tone="raised" className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="flex items-center gap-2"><Workflow className="size-5 text-accent" aria-hidden="true" /><h3 className="font-semibold">K3s start requested</h3></div><p className="mt-2 text-sm leading-6 text-muted">Operation <span className="font-mono text-foreground">{install.data.operation_id}</span> is journaled. The next probe creates and removes a disposable namespace to verify API, node, DNS, storage, scheduling, and resource metrics.</p></div><Button loading={verify.isPending} onClick={() => verify.mutate()}>Run acceptance probes</Button></Card>}
 
         {verify.data && !register.data && <Card tone="raised" className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"><div><div className="flex items-center gap-2"><CheckCircle2 className="size-5 text-success" aria-hidden="true" /><h3 className="font-semibold">Cluster contract verified</h3></div><p className="mt-2 text-sm leading-6 text-muted">{verify.data.checks.length} checks passed. DEPLj will now issue scoped credentials, encrypt them in the vault, close the host journal, and claim managed ownership.</p><div className="mt-3 flex flex-wrap gap-2">{verify.data.checks.map((check) => <span key={check} className="rounded-full bg-success-soft px-2 py-1 font-mono text-[0.625rem] text-success">{titleCase(check)}</span>)}</div></div><Button loading={register.isPending} onClick={() => register.mutate()}>Encrypt and register</Button></Card>}
 
@@ -311,83 +344,6 @@ function ConnectClusterDialog({ open, onClose, method, setMethod, form, setForm,
   </Dialog>
 }
 
-function PlanResult({ plan }) {
-  const isolation = plan.isolation
-  return <div className="grid gap-4">
-    <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><div className="flex items-center gap-2 font-semibold"><Check className="size-4" aria-hidden="true" />Valid application plan</div><p className="mt-2 text-xs">{plan.components.length} workloads, {plan.migrations.length} migration jobs, namespace {plan.namespace}</p></div>
-    <div className="grid gap-2">{plan.components.map((component) => <div key={component.name} className="grid gap-3 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div><div className="flex flex-wrap items-center gap-2"><p className="font-mono text-xs font-semibold">{component.name}</p><span className="rounded-full bg-surface-raised px-2 py-1 text-[0.625rem] font-semibold text-muted">{scalingLabel(component)}</span></div><p className="mt-1 text-[0.6875rem] text-muted">{component.update_behavior}</p>{component.scaling?.mode === 'automatic' && <p className="mt-2 flex flex-wrap items-center gap-2 text-[0.6875rem] text-info"><Gauge className="size-3.5" aria-hidden="true" />{metricLabel(component.scaling)}<span className="text-muted">Metrics Server required</span></p>}</div><span className="font-mono text-[0.6875rem] text-muted">{component.workload} · {component.scaling?.mode === 'automatic' ? `${component.scaling.min_replicas} to ${component.scaling.max_replicas}` : component.replicas}</span></div>)}</div>
-    {plan.components.some((component) => component.scheduling) && <div className="rounded-[var(--radius-md)] border bg-info-soft p-4 text-xs text-info"><p className="font-semibold">Replica scheduling</p><ul className="mt-2 grid gap-1.5">{plan.components.map((component) => <li key={component.name}><span className="font-mono font-semibold">{component.name}</span> · {component.scheduling}</li>)}</ul></div>}
-    {isolation && <section aria-labelledby="isolation-plan-title" className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><ShieldCheck className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><h2 id="isolation-plan-title" className="font-semibold">Namespace safety plan</h2><p className="mt-1 text-xs leading-5 text-muted">Review the identity, capacity, traffic, and secret boundaries applied with this application.</p></div></div><div className="mt-4 grid gap-3 md:grid-cols-2">
-      <IsolationCard icon={ShieldCheck} title="Workload identity"><p className="font-mono text-xs font-semibold text-foreground">{isolation.service_account}</p><p className="mt-1">{isolation.rbac}</p><p className="mt-1">API token mount {isolation.automount_service_account_token ? 'enabled' : 'disabled'}</p></IsolationCard>
-      <IsolationCard icon={Gauge} title="Capacity guardrail"><p>{Object.entries(isolation.resource_quota).map(([name, value]) => `${name} ${value}`).join(' · ')}</p><p className="mt-2">Defaults {isolation.container_defaults.cpu_request} CPU / {isolation.container_defaults.memory_request} memory; limits {isolation.container_defaults.cpu_limit} CPU / {isolation.container_defaults.memory_limit} memory.</p></IsolationCard>
-      <IsolationCard icon={Network} title="Traffic boundary"><p>{isolation.network_policy.ingress}</p><p className="mt-1">{isolation.network_policy.egress}</p>{isolation.network_policy.public_components.length > 0 && <p className="mt-2 font-mono text-foreground">Public: {isolation.network_policy.public_components.join(', ')}</p>}</IsolationCard>
-      <IsolationCard icon={FileCode2} title="Secret prerequisites">{isolation.secret_dependencies.length > 0 ? <ul className="grid gap-1">{isolation.secret_dependencies.map((secret) => <li key={secret.name}><span className="font-mono text-foreground">{secret.name}</span> · {secret.keys.join(', ')}</li>)}</ul> : <p>No Kubernetes Secret references declared.</p>}<p className="mt-2">Values are never rendered into the generated YAML.</p></IsolationCard>
-    </div></section>}
-    {plan.warnings.length > 0 && <div className="rounded-[var(--radius-md)] border bg-warning-soft p-4 text-xs text-warning">{plan.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>}
-    <details className="rounded-[var(--radius-md)] border bg-surface-inset"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Generated Kubernetes YAML</summary><pre className="scroll-cue max-h-72 overflow-auto border-t p-4 font-mono text-[0.6875rem] leading-5 text-muted">{plan.manifest_yaml}</pre></details>
-  </div>
-}
-
-function IsolationCard({ icon: Icon, title, children }) {
-  return <article className="rounded-[var(--radius-sm)] border bg-surface p-3"><div className="flex items-center gap-2"><Icon className="size-4 text-accent" aria-hidden="true" /><h3 className="text-xs font-semibold">{title}</h3></div><div className="mt-2 text-[0.6875rem] leading-5 text-muted">{children}</div></article>
-}
-
-function ScalingEditor({ plan, mutation }) {
-  const components = plan.components.filter((component) => component.role === 'stateless')
-  if (!components.length) return null
-  return <section aria-labelledby="scaling-editor-title" className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><Gauge className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><h2 id="scaling-editor-title" className="font-semibold">Component scaling</h2><p className="mt-1 text-xs leading-5 text-muted">Choose how each stateless component runs. DEPLj rewrites and revalidates the manifest; stateful services remain single-instance.</p></div></div><div className="mt-4 grid gap-3">{components.map((component) => <ScalingRow key={`${component.name}-${component.scaling.mode}-${component.scaling.min_replicas}-${component.scaling.max_replicas}`} component={component} mutation={mutation} />)}</div></section>
-}
-
-function ScalingRow({ component, mutation }) {
-  const [form, setForm] = useState(() => ({
-    mode: component.scaling.mode,
-    replicas: String(component.scaling.desired_replicas || 1),
-    minReplicas: String(component.scaling.min_replicas || 1),
-    maxReplicas: String(component.scaling.max_replicas || 3),
-    cpuUtilization: component.scaling.cpu_utilization == null ? '70' : String(component.scaling.cpu_utilization),
-    memoryUtilization: component.scaling.memory_utilization == null ? '' : String(component.scaling.memory_utilization),
-    cpuRequest: component.resources?.requests?.cpu || (component.scaling.mode === 'automatic' ? '200m' : ''),
-    memoryRequest: component.resources?.requests?.memory || '',
-    cpuLimit: component.resources?.limits?.cpu || '',
-    memoryLimit: component.resources?.limits?.memory || '',
-  }))
-  const automatic = form.mode === 'automatic'
-  const fixed = form.mode === 'fixed'
-  const updating = mutation.isPending && mutation.variables?.service === component.name
-  function submit() {
-    const optionalNumber = (value) => value === '' ? null : Number(value)
-    const hasResources = [form.cpuRequest, form.memoryRequest, form.cpuLimit, form.memoryLimit].some(Boolean)
-    mutation.mutate({
-      service: component.name,
-      scaling: {
-        mode: form.mode,
-        replicas: fixed ? Number(form.replicas) : null,
-        minReplicas: automatic ? Number(form.minReplicas) : null,
-        maxReplicas: automatic ? Number(form.maxReplicas) : null,
-        cpuUtilization: automatic ? optionalNumber(form.cpuUtilization) : null,
-        memoryUtilization: automatic ? optionalNumber(form.memoryUtilization) : null,
-      },
-      resources: hasResources ? { requests: { cpu: form.cpuRequest || null, memory: form.memoryRequest || null }, limits: { cpu: form.cpuLimit || null, memory: form.memoryLimit || null } } : null,
-    })
-  }
-  return <article className="rounded-[var(--radius-sm)] border bg-surface p-4"><div className="grid gap-4 lg:grid-cols-[minmax(10rem,0.7fr)_minmax(0,1.3fr)]"><div><p className="font-mono text-sm font-semibold">{component.name}</p><p className="mt-1 text-xs text-muted">{component.workload} · configure independently</p></div><SelectField label={`${component.name} scaling mode`} value={form.mode} onChange={(mode) => setForm({ ...form, mode })} options={[{ value: 'single', label: 'Single instance', detail: 'One predictable copy' }, { value: 'fixed', label: 'Fixed replicas', detail: 'Keep an exact number running' }, { value: 'automatic', label: 'Automatic scaling', detail: 'Respond to CPU or memory use' }]} /></div>{fixed && <div className="mt-4 grid gap-3 sm:grid-cols-2"><Input label="Replicas" type="number" min="1" max="50" value={form.replicas} onChange={(event) => setForm({ ...form, replicas: event.target.value })} /></div>}{automatic && <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Input label="Minimum replicas" type="number" min="1" max="50" value={form.minReplicas} onChange={(event) => setForm({ ...form, minReplicas: event.target.value })} /><Input label="Maximum replicas" type="number" min="1" max="50" value={form.maxReplicas} onChange={(event) => setForm({ ...form, maxReplicas: event.target.value })} /><Input label="CPU target (%)" type="number" min="1" max="100" value={form.cpuUtilization} onChange={(event) => setForm({ ...form, cpuUtilization: event.target.value })} /><Input label="Memory target (%)" type="number" min="1" max="100" value={form.memoryUtilization} onChange={(event) => setForm({ ...form, memoryUtilization: event.target.value })} /><Input label="CPU request" value={form.cpuRequest} placeholder="200m" onChange={(event) => setForm({ ...form, cpuRequest: event.target.value })} /><Input label="Memory request" value={form.memoryRequest} placeholder="256Mi" onChange={(event) => setForm({ ...form, memoryRequest: event.target.value })} /><Input label="CPU limit" value={form.cpuLimit} placeholder="1" onChange={(event) => setForm({ ...form, cpuLimit: event.target.value })} /><Input label="Memory limit" value={form.memoryLimit} placeholder="512Mi" onChange={(event) => setForm({ ...form, memoryLimit: event.target.value })} /></div>}<div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p className="text-[0.6875rem] leading-5 text-muted">{automatic ? 'Automatic scaling requires Metrics Server and a request for every selected metric.' : fixed ? 'Only this component changes replica count.' : 'Single instance is the simplest default.'}</p><Button variant="secondary" size="sm" loading={updating} disabled={mutation.isPending && !updating} onClick={submit}>Update {component.name}</Button></div></article>
-}
-
-function scalingLabel(component) {
-  const scaling = component.scaling
-  if (!scaling) {
-    if (component.replicas == null) return 'Scaling not recorded'
-    return component.replicas === 1 ? 'Single instance' : `Fixed · ${component.replicas}`
-  }
-  if (scaling.mode === 'automatic') return `Automatic · ${scaling.min_replicas} to ${scaling.max_replicas}`
-  if (scaling.mode === 'fixed') return `Fixed · ${scaling.desired_replicas}`
-  return 'Single instance'
-}
-
-function metricLabel(scaling) {
-  return [scaling.cpu_utilization && `CPU ${scaling.cpu_utilization}%`, scaling.memory_utilization && `Memory ${scaling.memory_utilization}%`].filter(Boolean).join(' · ')
-}
-
 function K3sGuide() {
   const [copied, setCopied] = useState(null)
   const commands = [
@@ -398,58 +354,3 @@ function K3sGuide() {
   async function copy(index, value) { await navigator.clipboard.writeText(value); setCopied(index); window.setTimeout(() => setCopied(null), 1600) }
   return <div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><TerminalSquare className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><p className="text-sm font-semibold">Three reviewed host steps</p><p className="mt-1 text-xs leading-5 text-muted">Run these on the Linux server over SSH. DEPLj does not execute them remotely.</p></div></div><ol className="mt-4 grid gap-3">{commands.map((command, index) => <li key={command.label}><p className="mb-1.5 text-xs font-medium text-muted">{index + 1}. {command.label}</p><div className="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised p-2"><code className="scroll-cue min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-1 font-mono text-[0.6875rem]">{command.value}</code><Button variant="ghost" size="sm" aria-label={`Copy ${command.label}`} onClick={() => copy(index, command.value)}>{copied === index ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}</Button></div></li>)}</ol></div>
 }
-
-function manifestForPlacement(application, namespace) {
-  if (!application || !namespace) return EXAMPLE_MANIFEST
-  return EXAMPLE_MANIFEST
-    .replace('name: studio', `name: ${application}`)
-    .replace('namespace: studio-prod', `namespace: ${namespace}`)
-}
-
-const EXAMPLE_MANIFEST = `apiVersion: deplj.io/v1alpha1
-kind: Application
-metadata:
-  name: studio
-  namespace: studio-prod
-spec:
-  services:
-    - name: web
-      image: ghcr.io/acme/studio-web:0.0.2
-      scaling:
-        mode: automatic
-        minReplicas: 2
-        maxReplicas: 8
-        cpuUtilization: 70
-        memoryUtilization: 75
-      resources:
-        requests:
-          cpu: 200m
-          memory: 256Mi
-        limits:
-          cpu: 1
-          memory: 512Mi
-      dependencies: [api]
-      ports:
-        - name: http
-          containerPort: 3000
-          public: true
-    - name: api
-      image: ghcr.io/acme/studio-api:0.0.2
-      scaling:
-        mode: fixed
-        replicas: 3
-      dependencies: [database]
-      ports:
-        - name: http
-          containerPort: 8080
-    - name: database
-      image: postgres:18-alpine
-      role: database
-      storage:
-        size: 20Gi
-        mountPath: /var/lib/postgresql/data
-  migrations:
-    - name: schema
-      image: ghcr.io/acme/studio-api:0.0.2
-      command: ["/app/migrate", "up"]
-`

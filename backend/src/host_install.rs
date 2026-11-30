@@ -12,6 +12,7 @@ pub(crate) const K3S_CONFIG_DIRECTORY: &str = "/etc/rancher/k3s";
 pub(crate) const K3S_CONFIG: &str = "/etc/rancher/k3s/config.yaml";
 pub(crate) const K3S_DATA_DIRECTORY: &str = "/var/lib/rancher/k3s";
 pub(crate) const K3S_SERVICE: &str = "/etc/systemd/system/k3s.service";
+const K3S_SERVICE_ACTION: &str = "daemon_reload_enable_queue_start";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -111,8 +112,14 @@ pub fn plan_install(
     let config = render_k3s_config(&input);
     let service = render_k3s_service();
     let plan_id = content_hash(&format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
-        K3S_VERSION, K3S_AMD64_SHA256, input.node_name, input.advertise_address, config, service
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        K3S_VERSION,
+        K3S_AMD64_SHA256,
+        input.node_name,
+        input.advertise_address,
+        config,
+        service,
+        K3S_SERVICE_ACTION
     ));
     let blockers = preflight
         .checks
@@ -178,7 +185,7 @@ pub fn plan_install(
             },
             InstallAction::ManageService {
                 unit: "k3s.service",
-                action: "daemon_reload_enable_start",
+                action: K3S_SERVICE_ACTION,
                 timeout_seconds: 180,
             },
         ],
@@ -284,6 +291,8 @@ mod tests {
             os_id: "ubuntu".into(),
             os_version: "24.04".into(),
             architecture: "x86_64".into(),
+            kernel_release: "6.1.0-amd64".into(),
+            container_environment: None,
             systemd: true,
             cgroups: true,
             cpu_cores: 4,
@@ -292,6 +301,7 @@ mod tests {
             missing_commands: vec![],
             conflicts: vec![],
             occupied_ports: vec![],
+            listener_probe_ok: true,
             dns_configured: true,
         })
     }

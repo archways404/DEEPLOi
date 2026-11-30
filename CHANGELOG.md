@@ -2,6 +2,20 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## Unreleased
+
+- Added a bulk `.env` editor for encrypted Docker and Compose variables. Project and source defaults can be overridden per branch and environment. Each release records the versions it uses.
+- Enabled project creation, editing, and source organization in the demo. Simplified route details and runtime log overlays, and fixed Activity when no job is selected.
+- Added Kubernetes repository import with branch and namespace placement. Source creation and the first environment commit together.
+- Kubernetes project environments can prepare and apply reviewed `deplj.yaml` manifests from their configured GitHub branch. Signed pushes prepare an exact-commit review, and applying it records the source commit with the application.
+- Added projects that group repositories and images, with scoped environment settings and release history alongside the global Overview.
+- Added per-environment branch editing and encrypted Docker and Compose variables. New Production and Development environments default to `main` and `dev`.
+- Added a guided Kubernetes image deployment from the Applications menu, with a shared manifest editor and a review before apply. The same menu keeps standalone Docker and Compose available.
+- Fixed external cluster registration and committed the connection and encrypted kubeconfig together. Kubernetes apply now queues the job and desired application state in one transaction.
+- Application applies use an existing dedicated namespace, preserve field ownership evidence, and require complete image digests for workloads and migrations. Automatic scaling leaves the replica field to the HPA.
+- Improved the Full preview's kernel, cgroup, and listener preflight checks. Managed grants cover workload guardrails, and the cluster overview reads granted namespaces without requesting cluster-wide workload permissions.
+- Enlarged project breadcrumb and production trust controls and added a live guided k3s acceptance check.
+
 ## 1.0.0 - 2026-11-24
 
 ### Added

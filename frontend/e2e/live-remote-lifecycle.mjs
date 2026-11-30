@@ -133,7 +133,7 @@ try {
   await page.getByLabel('Username').fill(process.env.DEPLJ_ACCEPTANCE_USERNAME)
   await page.getByLabel('Password').fill(process.env.DEPLJ_ACCEPTANCE_PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()
+  await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor()
 
   const session = await api('/auth/me')
   const csrf = session.csrf_token

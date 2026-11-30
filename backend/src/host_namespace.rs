@@ -7,9 +7,10 @@ use serde_json::Value;
 
 #[cfg(unix)]
 use crate::host_acceptance::run_kubectl;
+#[cfg(unix)]
+use crate::host_credentials::verify_permission;
+use crate::host_credentials::{CONTROL_NAMESPACE, SERVICE_ACCOUNT};
 
-const CONTROL_NAMESPACE: &str = "deplj-system";
-const SERVICE_ACCOUNT: &str = "deplj-control-plane";
 const OPERATOR_ROLE: &str = "deplj-application-operator";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -76,6 +77,7 @@ pub fn plan_namespace_grant(input: PlanNamespaceGrantInput) -> Result<NamespaceG
             "manage_namespaced_configuration",
             "manage_namespaced_secrets",
             "manage_namespaced_storage_claims",
+            "apply_namespaced_workload_guardrails",
         ],
         preserves_existing_namespace: true,
     })
@@ -128,10 +130,19 @@ async fn apply_linux(plan: NamespaceGrantPlan) -> Result<NamespaceGrantEvidence>
     .context("apply fixed namespace grant")?;
 
     verify_namespace_identity(&plan.cluster_id, &plan.namespace).await?;
-    verify_permission(&plan.namespace, &["create", "deployments.apps"], true).await?;
-    verify_permission(&plan.namespace, &["create", "secrets"], true).await?;
-    verify_permission(&plan.namespace, &["create", "persistentvolumeclaims"], true).await?;
-    verify_permission(&plan.namespace, &["delete", "namespaces"], false).await?;
+    let namespace = Some(plan.namespace.as_str());
+    verify_permission(namespace, &["create", "deployments.apps"], true).await?;
+    verify_permission(namespace, &["create", "secrets"], true).await?;
+    verify_permission(namespace, &["create", "persistentvolumeclaims"], true).await?;
+    for resource in [
+        "roles.rbac.authorization.k8s.io",
+        "rolebindings.rbac.authorization.k8s.io",
+        "resourcequotas",
+        "limitranges",
+    ] {
+        verify_permission(namespace, &["patch", resource], true).await?;
+    }
+    verify_permission(None, &["delete", "namespaces"], false).await?;
 
     Ok(NamespaceGrantEvidence {
         schema_version: 1,
@@ -146,6 +157,7 @@ async fn apply_linux(plan: NamespaceGrantPlan) -> Result<NamespaceGrantEvidence>
             "deployment_write",
             "secret_write",
             "storage_claim_write",
+            "workload_guardrails_write",
             "namespace_delete_denied",
         ],
     })
@@ -200,26 +212,6 @@ async fn verify_namespace_identity(cluster_id: &str, namespace: &str) -> Result<
     Ok(())
 }
 
-#[cfg(unix)]
-async fn verify_permission(namespace: &str, action: &[&str], expected: bool) -> Result<()> {
-    let mut arguments = vec!["auth", "can-i"];
-    arguments.extend_from_slice(action);
-    arguments.extend([
-        "--namespace",
-        namespace,
-        "--as=system:serviceaccount:deplj-system:deplj-control-plane",
-    ]);
-    let output = run_kubectl(&arguments, None, 30).await?;
-    let allowed = String::from_utf8_lossy(&output).trim() == "yes";
-    if allowed != expected {
-        bail!(
-            "namespace permission probe for '{}' returned {allowed}, expected {expected}",
-            action.join(" ")
-        );
-    }
-    Ok(())
-}
-
 fn validate_identity(cluster_id: &str, namespace: &str) -> Result<()> {
     let parsed = uuid::Uuid::parse_str(cluster_id).context("cluster_id must be a UUID")?;
     if parsed.to_string() != cluster_id {
@@ -247,7 +239,7 @@ fn validate_identity(cluster_id: &str, namespace: &str) -> Result<()> {
 
 fn render_manifest(cluster_id: &str, namespace: &str) -> String {
     format!(
-        "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {namespace}\n  labels:\n    deplj.io/managed-by: deplj\n    deplj.io/cluster-id: {cluster_id}\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: {OPERATOR_ROLE}\n  namespace: {namespace}\n  labels:\n    deplj.io/managed-by: deplj\nrules:\n  - apiGroups: ['', apps, batch, networking.k8s.io, autoscaling]\n    resources: [pods, pods/log, services, endpoints, configmaps, secrets, persistentvolumeclaims, events, serviceaccounts, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs, ingresses, networkpolicies, horizontalpodautoscalers]\n    verbs: [get, list, watch, create, update, patch, delete]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: {OPERATOR_ROLE}\n  namespace: {namespace}\n  labels:\n    deplj.io/managed-by: deplj\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: {OPERATOR_ROLE}\nsubjects:\n  - kind: ServiceAccount\n    name: {SERVICE_ACCOUNT}\n    namespace: {CONTROL_NAMESPACE}\n"
+        "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {namespace}\n  labels:\n    deplj.io/managed-by: deplj\n    deplj.io/cluster-id: {cluster_id}\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: {OPERATOR_ROLE}\n  namespace: {namespace}\n  labels:\n    deplj.io/managed-by: deplj\nrules:\n  - apiGroups: ['', apps, batch, networking.k8s.io, autoscaling]\n    resources: [pods, pods/log, services, endpoints, configmaps, secrets, persistentvolumeclaims, events, serviceaccounts, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs, ingresses, networkpolicies, horizontalpodautoscalers]\n    verbs: [get, list, watch, create, update, patch, delete]\n  - apiGroups: ['']\n    resources: [resourcequotas, limitranges]\n    verbs: [get, list, create, patch]\n  - apiGroups: [rbac.authorization.k8s.io]\n    resources: [roles, rolebindings]\n    verbs: [get, list, create, patch]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: {OPERATOR_ROLE}\n  namespace: {namespace}\n  labels:\n    deplj.io/managed-by: deplj\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: {OPERATOR_ROLE}\nsubjects:\n  - kind: ServiceAccount\n    name: {SERVICE_ACCOUNT}\n    namespace: {CONTROL_NAMESPACE}\n"
     )
 }
 
@@ -275,7 +267,11 @@ mod tests {
         let manifest = render_manifest(CLUSTER_ID, "studio-production");
         assert!(manifest.contains("namespace: studio-production"));
         assert!(manifest.contains("name: deplj-control-plane"));
+        assert!(manifest.contains("resources: [resourcequotas, limitranges]"));
+        assert!(manifest.contains("resources: [roles, rolebindings]"));
         assert!(!manifest.contains("ClusterRoleBinding"));
+        assert!(!manifest.contains("escalate"));
+        assert!(!manifest.contains("verbs: [bind"));
     }
 
     #[test]

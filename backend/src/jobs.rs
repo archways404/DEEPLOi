@@ -9,11 +9,23 @@ use uuid::Uuid;
 use crate::{
     AppState,
     domain::{ReleaseStatus, release_runtime_key},
-    ingress, kubernetes, runtime,
+    ingress, kubernetes, kubernetes_source, runtime,
 };
 
 pub async fn enqueue(
     state: &AppState,
+    job_type: &str,
+    payload: Value,
+    idempotency_key: &str,
+) -> Result<String> {
+    let mut connection = state.db.acquire().await?;
+    let id = enqueue_on(&mut connection, job_type, payload, idempotency_key).await?;
+    announce_queued(state, &id);
+    Ok(id)
+}
+
+pub(crate) async fn enqueue_on(
+    connection: &mut sqlx::SqliteConnection,
     job_type: &str,
     payload: Value,
     idempotency_key: &str,
@@ -29,16 +41,19 @@ pub async fn enqueue(
     .bind(idempotency_key)
     .bind(&now)
     .bind(&now)
-    .execute(&state.db)
+    .execute(&mut *connection)
     .await?;
     let existing: String = sqlx::query_scalar("SELECT id FROM jobs WHERE idempotency_key = ?")
         .bind(idempotency_key)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *connection)
         .await?;
+    Ok(existing)
+}
+
+pub(crate) fn announce_queued(state: &AppState, id: &str) {
     let _ = state
         .events
-        .send(json!({"kind":"job.queued","job_id":existing}).to_string());
-    Ok(existing)
+        .send(json!({"kind":"job.queued","job_id":id}).to_string());
 }
 
 pub fn spawn(state: AppState) {
@@ -155,6 +170,7 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
         "release.rollback" => run_rollback(state, job_id, &payload).await,
         "project.cleanup" => run_project_cleanup(state, job_id, &payload).await,
         "cluster.application.apply" => run_cluster_application_apply(state, job_id, &payload).await,
+        kubernetes_source::JOB_TYPE => kubernetes_source::prepare(state, job_id, &payload).await,
         other => bail!("unsupported job type {other}"),
     };
 
@@ -215,7 +231,10 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
             }
             let (status, next_retry) = if cancellation != 0 {
                 ("canceled", None)
-            } else if !release_pipeline && attempts < max_attempts {
+            } else if !release_pipeline
+                && !error.is::<MissingApplicationNamespace>()
+                && attempts < max_attempts
+            {
                 let delay = 2_i64.pow(attempts.min(8) as u32);
                 (
                     "retrying",
@@ -265,13 +284,14 @@ async fn run_cluster_application_apply(
         };
         let drift_state = application_failure_state(error);
         sqlx::query(
-            "UPDATE kubernetes_applications SET status=?,last_error=?,drift_state_json=CASE WHEN drift_state_json='{}' THEN ? ELSE drift_state_json END,updated_at=? WHERE id=?",
+            "UPDATE kubernetes_applications SET status=?,last_error=?,drift_state_json=CASE WHEN drift_state_json='{}' THEN ? ELSE drift_state_json END,updated_at=? WHERE id=? AND job_id=?",
         )
         .bind(status)
         .bind(error.to_string())
         .bind(drift_state.to_string())
         .bind(now)
         .bind(application_id)
+        .bind(job_id)
         .execute(&state.db)
         .await?;
     }
@@ -283,11 +303,23 @@ async fn apply_cluster_application(
     job_id: &str,
     application_id: &str,
 ) -> Result<()> {
-    let row = sqlx::query("SELECT cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json FROM kubernetes_applications WHERE id=?")
+    let row = sqlx::query("SELECT cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json FROM kubernetes_applications WHERE id=? AND job_id=?")
         .bind(application_id)
+        .bind(job_id)
         .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("Kubernetes application no longer exists"))?;
+        .await?;
+    let Some(row) = row else {
+        event(
+            state,
+            job_id,
+            "info",
+            "cluster_apply_skipped",
+            "This job no longer owns the application apply",
+            json!({}),
+        )
+        .await?;
+        return Ok(());
+    };
     let cluster_id: String = row.get("cluster_id");
     let application: String = row.get("application");
     let namespace: String = row.get("namespace");
@@ -343,9 +375,16 @@ async fn apply_cluster_application(
         return Ok(());
     }
 
+    let workload_yaml = application_workload_yaml(&manifest_yaml, &namespace)?;
     ensure_not_canceled(state, job_id).await?;
-    let preview = kubernetes::apply_manifest(state, &cluster_id, &manifest_yaml, true).await?;
+    let preview = kubernetes::apply_manifest(state, &cluster_id, workload_yaml, true).await?;
     if !preview.success {
+        if preview
+            .stderr
+            .contains(&format!("namespaces \"{namespace}\" not found"))
+        {
+            return Err(MissingApplicationNamespace(namespace).into());
+        }
         return Err(classify_kubernetes_apply_failure(
             "server-side validation",
             &preview.stderr,
@@ -362,7 +401,7 @@ async fn apply_cluster_application(
     .await?;
 
     ensure_not_canceled(state, job_id).await?;
-    let applied = kubernetes::apply_manifest(state, &cluster_id, &manifest_yaml, false).await?;
+    let applied = kubernetes::apply_manifest(state, &cluster_id, workload_yaml, false).await?;
     if !applied.success {
         return Err(classify_kubernetes_apply_failure(
             "server-side apply",
@@ -453,6 +492,7 @@ async fn apply_cluster_application(
             "--selector".to_owned(),
             format!("app.kubernetes.io/name={application},app.kubernetes.io/managed-by=deplj"),
             "--output=json".to_owned(),
+            "--show-managed-fields=true".to_owned(),
             "--request-timeout=15s".to_owned(),
         ],
         Duration::from_secs(25),
@@ -538,6 +578,35 @@ async fn apply_cluster_application(
     Ok(())
 }
 
+#[derive(Debug)]
+struct MissingApplicationNamespace(String);
+
+impl std::fmt::Display for MissingApplicationNamespace {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            output,
+            "Namespace {} is missing on the target cluster. Create the dedicated namespace or apply its managed namespace grant before retrying.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for MissingApplicationNamespace {}
+
+fn application_workload_yaml<'a>(manifest: &'a str, namespace: &str) -> Result<&'a str> {
+    // Older queued jobs stored a generated Namespace as the first document.
+    if let Some((first, workloads)) = manifest.split_once("\n---\n") {
+        let resource: Value = serde_yaml::from_str(first)?;
+        if resource.get("kind").and_then(Value::as_str) == Some("Namespace") {
+            if resource.pointer("/metadata/name").and_then(Value::as_str) != Some(namespace) {
+                bail!("Stored application namespace does not match its recorded namespace");
+            }
+            return Ok(workloads);
+        }
+    }
+    Ok(manifest)
+}
+
 fn classify_kubernetes_apply_failure(stage: &str, stderr: &str) -> anyhow::Error {
     let detail = stderr.trim();
     let normalized = detail.to_ascii_lowercase();
@@ -556,7 +625,9 @@ fn classify_kubernetes_apply_failure(stage: &str, stderr: &str) -> anyhow::Error
 fn application_failure_state(error: &anyhow::Error) -> Value {
     let detail = error.to_string();
     let normalized = detail.to_ascii_lowercase();
-    let code = if normalized.contains("field ownership conflict") {
+    let code = if error.is::<MissingApplicationNamespace>() {
+        "namespace_missing"
+    } else if normalized.contains("field ownership conflict") {
         "ownership_conflict"
     } else if normalized.contains("observed-state drift") {
         "observed_drift"
@@ -940,7 +1011,8 @@ async fn run_project_cleanup(state: &AppState, job_id: &str, payload: &Value) ->
     .bind(project_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM secrets WHERE scope_type='project' AND scope_id=?")
+    sqlx::query("DELETE FROM secrets WHERE (scope_type='project' AND scope_id=?) OR (scope_type='environment_variable' AND scope_id IN (SELECT id FROM environments WHERE project_id=?))")
+        .bind(project_id)
         .bind(project_id)
         .execute(&mut *tx)
         .await?;
@@ -1092,6 +1164,23 @@ pub async fn event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_legacy_plans_keep_namespaced_resources_without_reapplying_the_namespace() {
+        let workload = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n  namespace: studio-prod\n";
+        let legacy = format!(
+            "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: studio-prod\n---\n{workload}"
+        );
+        assert_eq!(
+            application_workload_yaml(&legacy, "studio-prod").unwrap(),
+            workload
+        );
+        assert!(application_workload_yaml(&legacy, "other-prod").is_err());
+        assert_eq!(
+            application_workload_yaml(workload, "studio-prod").unwrap(),
+            workload
+        );
+    }
 
     #[test]
     fn application_drift_tracks_hpa_hash_and_field_ownership() {

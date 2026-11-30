@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $previousMasterKey = $env:DEPLJ_MASTER_KEY
 $previousSetupToken = $env:DEPLJ_SETUP_TOKEN
+$previousImage = $env:DEPLJ_IMAGE
 
 function Assert-ImmutableImageReference {
     param(
@@ -44,6 +45,7 @@ $stacks = @(
 try {
     $env:DEPLJ_MASTER_KEY = 'release-gate-placeholder-master-key'
     $env:DEPLJ_SETUP_TOKEN = 'release-gate-placeholder-setup-token'
+    $env:DEPLJ_IMAGE = $null
 
     $evidence = foreach ($stack in $stacks) {
         $composePath = Join-Path $repoRoot $stack.File
@@ -57,6 +59,9 @@ try {
 
         foreach ($image in $images) {
             Assert-ImmutableImageReference -Image $image -Stack $stack.Name -RequireReleaseTag:$stack.RequireReleaseTag
+            if ($stack.RequireReleaseTag -and $image -notmatch '^ghcr\.io/archways404/deplj[:@]') {
+                throw "$($stack.Name) must point to the DEPLj release workflow's GHCR repository: $image"
+            }
             [pscustomobject]@{
                 Stack = $stack.Name
                 Image = $image
@@ -81,4 +86,5 @@ try {
 finally {
     $env:DEPLJ_MASTER_KEY = $previousMasterKey
     $env:DEPLJ_SETUP_TOKEN = $previousSetupToken
+    $env:DEPLJ_IMAGE = $previousImage
 }

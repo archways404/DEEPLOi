@@ -51,6 +51,8 @@ export async function downloadApi(path, fallbackName) {
 export const queries = {
   dashboard: () => api('/dashboard'),
   projects: () => api('/projects'),
+  projectGroups: () => api('/project-groups'),
+  projectGroup: (id) => api(`/project-groups/${encodeURIComponent(id)}`),
   project: (id) => api(`/projects/${id}`),
   projectXray: (id) => api(`/projects/${id}/xray`),
   projectKubernetes: (id) => api(`/projects/${id}/kubernetes`),
@@ -84,4 +86,8 @@ export const queries = {
   applicationPlan: (manifest) => api('/applications/plan', { method: 'POST', body: { manifest } }),
   updateApplicationScaling: (manifest, update) => api('/applications/scaling', { method: 'POST', body: { manifest, ...update } }),
   applyApplication: (clusterId, manifest, environmentId = null) => api(`/clusters/${clusterId}/applications/apply`, { method: 'POST', body: { manifest, environment_id: environmentId } }),
+  branchReviews: (environmentId) => api(`/environments/${environmentId}/branch-reviews`),
+  prepareBranchReview: (environmentId) => api(`/environments/${environmentId}/branch-reviews`, { method: 'POST' }),
+  branchReview: (environmentId, reviewId) => api(`/environments/${environmentId}/branch-reviews/${reviewId}`),
+  applyBranchReview: (clusterId, environmentId, reviewId) => api(`/clusters/${clusterId}/applications/apply`, { method: 'POST', body: { environment_id: environmentId, branch_review_id: reviewId } }),
 }

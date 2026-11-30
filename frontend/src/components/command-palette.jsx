@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, AlertTriangle, Blocks, Boxes, CloudCog, GitFork, Layers3, Plus, Radar, Route, Search, Server, Settings } from 'lucide-react'
+import { Activity, AlertTriangle, Blocks, Boxes, CloudCog, FolderGit2, GitFork, Layers3, Plus, Radar, Route, Search, Server, Settings } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { Dialog } from './ui'
 import { cn } from '../lib/utils'
 
 const commands = [
   { label: 'Overview', description: 'Control-plane health and recent changes', href: '/dashboard', group: 'Navigate', icon: Radar },
+  { label: 'Projects', description: 'Repositories, environments, and variables', href: '/projects', group: 'Navigate', icon: FolderGit2 },
+  { label: 'Create project', description: 'Group repositories and their environments', href: '/projects?create=true', group: 'Create', icon: Plus },
   { label: 'Applications', description: 'Docker and Kubernetes applications together', href: '/applications', group: 'Navigate', icon: Layers3 },
   { label: 'Deploy application', description: 'Choose Git, Compose, or an immutable OCI image', href: '/applications?deploy=true', group: 'Create', icon: Plus, keywords: 'new import image repository' },
   { label: 'Issues', description: 'Prioritized failures and recommended recovery actions', href: '/issues', group: 'Operate', icon: AlertTriangle },

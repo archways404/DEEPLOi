@@ -23,7 +23,7 @@ async function mockDashboard(page, configured = true, demoMode = false) {
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
   await mockDashboard(page)
   await page.goto('/dashboard')
-  await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Applications')
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
@@ -38,7 +38,7 @@ test('the command center navigates and starts real workflows from the keyboard',
   await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 0, total_requests: 0, recent: [] } }))
 
   await page.goto('/dashboard')
-  await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
   await page.keyboard.press('Control+k')
   const palette = page.getByRole('dialog', { name: 'Command center' })
   await expect(palette).toBeVisible()
@@ -58,7 +58,7 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 1, total_requests: 84, recent: [{ id: 'one', duration_ms: 4.2 }, { id: 'two', duration_ms: 7.8 }, { id: 'three', duration_ms: 3.1 }] } }))
 
   await page.goto('/applications')
-  await expect(page.getByRole('heading', { name: 'One application. Any runtime.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Applications', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /Studio/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /payments/ })).toBeVisible()
   await page.getByRole('button', { name: /Studio/ }).click()
@@ -67,6 +67,91 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toContainText('A cluster is optional.')
   await expect(page.getByRole('link', { name: /Docker Compose/ })).toHaveAttribute('href', '/projects/import?strategy=compose')
   await expect(page.getByRole('link', { name: /Container image/ })).toHaveAttribute('href', '/projects/import?strategy=image')
+})
+
+test('a Kubernetes image can be planned without YAML and applied to the reviewed target', async ({ page }) => {
+  await mockDashboard(page)
+  for (const resource of ['projects', 'deployments', 'routes']) {
+    await page.route(`**/api/${resource}`, (route) => route.fulfill({ json: { items: [] } }))
+  }
+  await page.route('**/api/traffic', (route) => route.fulfill({ json: { recent: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [
+    { id: 'edge', name: 'Edge cluster', status: 'connected', ownership_class: 'external' },
+    { id: 'home', name: 'Home cluster', status: 'connected', ownership_class: 'external' },
+    { id: 'untested', name: 'Untested cluster', status: 'not_tested', ownership_class: 'external' },
+  ] } }))
+  for (const id of ['edge', 'home', 'untested']) {
+    await page.route(`**/api/clusters/${id}/applications`, (route) => route.fulfill({ json: { items: [] } }))
+    await page.route(`**/api/clusters/${id}/overview**`, (route) => route.fulfill({ json: {
+      observed_at: new Date().toISOString(), namespaces: [], workloads: [], nodes: [], pods: [], issues: [],
+      capacity: { metrics_available: false, detail: 'Metrics Server is unavailable' },
+      summary: { nodes: { total: 0, ready: 0 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0, capacity: { metrics_available: false } },
+    } }))
+  }
+
+  const image = `ghcr.io/example/status@sha256:${'a'.repeat(64)}`
+  const reviewedDocuments = []
+  await page.route('**/api/applications/plan', (route) => {
+    const { manifest } = route.request().postDataJSON()
+    reviewedDocuments.push(manifest)
+    return route.fulfill({ json: {
+      application: 'home-status', namespace: 'home-status',
+      production_ready: manifest.includes('@sha256:'),
+      components: [{ name: 'app', role: 'stateless', workload: 'Deployment', replicas: 1, scaling: { mode: 'single', desired_replicas: 1 } }],
+      migrations: [], warnings: [], manifest_yaml: 'kind: Deployment',
+    } })
+  })
+  let appliedDocument
+  await page.route('**/api/clusters/home/applications/apply', (route) => {
+    appliedDocument = route.request().postDataJSON()
+    return route.fulfill({ status: 202, json: { id: 'app-1', job_id: 'job-home', status: 'queued' } })
+  })
+
+  await page.goto('/applications?deploy=true')
+  await page.getByRole('link', { name: /Image on Kubernetes/ }).click()
+  const planner = page.getByRole('dialog', { name: 'Plan and apply an application' })
+  const apply = planner.getByRole('button', { name: 'Apply to cluster' })
+  const validate = planner.getByRole('button', { name: 'Validate and render' })
+  await planner.getByRole('button', { name: /Target cluster Edge cluster/ }).click()
+  await expect(planner.getByRole('option', { name: 'Untested cluster' })).toHaveCount(0)
+  await planner.getByRole('option', { name: 'Home cluster' }).getByRole('button').click()
+  await expect(apply).toBeDisabled()
+  await planner.getByRole('textbox', { name: 'Application name', exact: true }).fill('home-status')
+  await planner.getByRole('textbox', { name: /^Container image/ }).fill('ghcr.io/example/status:latest')
+  await planner.getByRole('spinbutton', { name: /^Container port/ }).fill('8080')
+  await validate.click()
+  await expect(planner.getByText('Valid application plan')).toBeVisible()
+  await expect(apply).toBeDisabled()
+  await planner.getByRole('textbox', { name: /^Container image/ }).fill(image)
+  await expect(planner.getByText('Valid application plan')).toHaveCount(0)
+  await validate.click()
+  await expect(apply).toBeEnabled()
+  expect(reviewedDocuments.at(-1)).toContain('namespace: "home-status"')
+  expect(reviewedDocuments.at(-1)).toContain(`image: "${image}"`)
+  expect(reviewedDocuments.at(-1)).toContain('containerPort: 8080')
+  expect(reviewedDocuments.at(-1)).not.toContain('public:')
+  await planner.getByRole('button', { name: 'Edit manifest' }).click()
+  const editor = planner.getByRole('textbox', { name: /^deplj.yaml/ })
+  await expect(editor).toHaveValue(reviewedDocuments.at(-1))
+  await editor.fill(reviewedDocuments.at(-1).replace('8080', '8081'))
+  await expect(apply).toBeDisabled()
+  await validate.click()
+  await apply.click()
+  await expect(planner.getByRole('status')).toContainText('Application queued')
+  await expect(planner.getByRole('status')).toContainText('Home cluster')
+  expect(appliedDocument).toEqual({ manifest: reviewedDocuments.at(-1), environment_id: null })
+})
+
+test('the Kubernetes image planner leads to cluster connection when no cluster exists', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+
+  await page.goto('/clusters')
+  await page.getByRole('button', { name: 'Plan application', exact: true }).click()
+  const planner = page.getByRole('dialog', { name: 'Plan and apply an application' })
+  await expect(planner.getByRole('button', { name: 'Apply to cluster' })).toBeDisabled()
+  await planner.getByRole('button', { name: 'Connect cluster' }).click()
+  await expect(page.getByRole('dialog', { name: 'Connect a Kubernetes control plane' })).toBeVisible()
 })
 
 test('an environment selects one runtime and binds Kubernetes plans to its cluster and namespace', async ({ page }) => {
@@ -489,7 +574,6 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
   await mockDashboard(page)
   const digest = 'a'.repeat(64)
   let projectPayload
-  let environmentPayload
   await page.route('**/api/projects', async (route) => {
     if (route.request().method() === 'POST') {
       projectPayload = route.request().postDataJSON()
@@ -498,10 +582,6 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
     return route.fulfill({ json: { items: [] } })
   })
   await page.route('**/api/projects/project-oci-1/environments', async (route) => {
-    if (route.request().method() === 'POST') {
-      environmentPayload = route.request().postDataJSON()
-      return route.fulfill({ status: 201, json: { id: 'environment-1' } })
-    }
     await route.fulfill({ json: { items: [] } })
   })
   await page.route('**/api/projects/project-oci-1', (route) => route.fulfill({ json: { id: 'project-oci-1', name: 'Payments', status: 'configured', repository: { provider: 'oci', owner: 'registry', name: 'ghcr.io/acme/payments' }, source_strategy: { kind: 'image', image: `ghcr.io/acme/payments@sha256:${digest}`, runtime_port: 8080 } } }))
@@ -513,10 +593,10 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
   await page.getByLabel('Container port').fill('8080')
   await page.getByRole('button', { name: /Continue/ }).click()
   await page.getByRole('button', { name: /Continue/ }).click()
-  await page.getByRole('button', { name: /Import project/ }).click()
+  await page.getByRole('button', { name: /Import source/ }).click()
 
   await expect.poll(() => projectPayload?.source_strategy?.kind).toBe('image')
-  await expect.poll(() => environmentPayload?.trigger_mode).toBe('manual')
+  expect(projectPayload.initial_environment.trigger_mode).toBe('manual')
   expect(projectPayload.repository.provider).toBe('oci')
   expect(projectPayload.repository.clone_url).toBe(`oci://ghcr.io/acme/payments@sha256:${digest}`)
 })
@@ -535,7 +615,7 @@ test('first-run setup accepts a valid origin and deployment address', async ({ p
   await page.getByLabel('Owner username').fill('owner')
   await page.getByLabel('Owner password').fill('correct horse battery staple')
   await page.getByRole('button', { name: 'Create owner and continue' }).click()
-  await expect(page.getByRole('heading', { name: 'Know what is running before you change it.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
 })
 
 test('an operator can follow traffic, routing, and combined runtime output', async ({ page }) => {
@@ -792,7 +872,7 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
       actions: [
         { type: 'download_artifact', destination: '/var/lib/deplj-host/artifacts/k3s', sha256: '265b3e' },
         { type: 'write_file', destination: '/etc/rancher/k3s/config.yaml' },
-        { type: 'manage_service', unit: 'k3s.service', action: 'daemon_reload_enable_start' },
+        { type: 'manage_service', unit: 'k3s.service', action: 'daemon_reload_enable_queue_start' },
       ],
       blockers: [],
     } })
@@ -804,14 +884,19 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
       plan_id: planId,
       confirmation: `install:${planId}`,
     })
-    await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'service_started', complete: false } })
+    await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'service_start_queued', complete: false } })
   })
+  let verifyAttempts = 0
   await page.route('**/api/managed-host/verify', async (route) => {
     expect(route.request().postDataJSON()).toEqual({
       operation_id: operationId,
       plan_id: planId,
       confirmation: `verify:${operationId}:${planId}`,
     })
+    if (++verifyAttempts === 1) {
+      await route.fulfill({ status: 409, json: { error: { message: 'K3s is not active yet. Check k3s.service on the host and retry acceptance.' } } })
+      return
+    }
     await route.fulfill({ json: { operation_id: operationId, plan_id: planId, phase: 'acceptance_verified', complete: false, checks: ['service_active', 'server_version', 'node_ready', 'pod_scheduled', 'cluster_dns', 'persistent_volume_replacement', 'resource_metrics', 'acceptance_cleanup'] } })
   })
   await page.route('**/api/managed-host/register', async (route) => {
@@ -841,7 +926,10 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
   await expect(dialog.getByRole('button', { name: 'Install the reviewed service' })).toBeDisabled()
   await dialog.getByLabel('Type the exact install confirmation').fill(`install:${planId}`)
   await dialog.getByRole('button', { name: 'Install the reviewed service' }).click()
-  await expect(dialog.getByRole('heading', { name: 'K3s service started' })).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'K3s start requested' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Run acceptance probes' }).click()
+  await expect(dialog.getByText(/K3s is not active yet/)).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'K3s start requested' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Run acceptance probes' }).click()
   await expect(dialog.getByRole('heading', { name: 'Cluster contract verified' })).toBeVisible()
   await expect(dialog.getByText('Persistent Volume Replacement')).toBeVisible()
@@ -886,7 +974,7 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await expect(page.getByText('4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1')).toBeVisible()
   await expect(page.getByText('External clusters are never changed silently.')).toBeVisible()
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
-  await page.getByRole('button', { name: 'Plan application' }).first().click()
+  await page.goto('/clusters?plan=true')
   await page.getByRole('button', { name: 'Validate and render' }).click()
   await expect(page.getByText('Valid application plan')).toBeVisible()
   await expect(page.getByText('Automatic · 2 to 8')).toBeVisible()

@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { chromium, expect } from '@playwright/test'
+
+const baseURL = new URL(process.env.DEPLJ_ACCEPTANCE_BASE_URL || 'http://127.0.0.1:8084')
+assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(baseURL.hostname), 'Use a loopback DEPLj acceptance instance')
+const container = process.env.DEPLJ_GUIDED_K3S_CONTAINER || 'deplj-acceptance-k3s-1'
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20_000 })
+const labels = JSON.parse(docker('inspect', '--format', '{{json .Config.Labels}}', container))
+assert.ok(
+  labels['com.docker.compose.project'] === 'deplj-acceptance' && labels['com.docker.compose.service'] === 'k3s' ||
+  labels['dev.deplj.purpose'] === 'release-acceptance',
+  'This gate requires a dedicated acceptance k3s container',
+)
+const kubectl = (...args) => docker('exec', container, 'kubectl', ...args)
+const namespace = `deplj-guided-${randomBytes(4).toString('hex')}`
+const appName = 'home-status'
+const image = 'docker.io/nginxinc/nginx-unprivileged@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e'
+const username = process.env.DEPLJ_ACCEPTANCE_USERNAME || 'acceptance-owner'
+const password = process.env.DEPLJ_ACCEPTANCE_PASSWORD || 'acceptance-only correct horse battery staple'
+const browser = await chromium.launch()
+let connectionId
+let namespaceCreated = false
+
+try {
+  const page = await browser.newPage({ baseURL: baseURL.origin, viewport: { width: 390, height: 820 } })
+  const api = page.request
+  const tokenFile = process.env.DEPLJ_GUIDED_SETUP_TOKEN_FILE
+  const authentication = tokenFile
+    ? await api.post('/api/setup', { data: {
+      setup_token: (await readFile(tokenFile, 'utf8')).trim(), username, password, public_url: baseURL.origin, host_address: '127.0.0.1',
+    } })
+    : await api.post('/api/auth/login', { data: { username, password } })
+  assert.ok(authentication.ok(), 'Authenticate to the acceptance control plane')
+  const { csrf_token: csrf } = await (await api.get('/api/auth/me')).json()
+  assert.ok(csrf, 'The authentication response must supply a CSRF token')
+  const headers = { 'x-csrf-token': csrf }
+  const address = process.env.DEPLJ_GUIDED_K3S_ADDRESS || 'k3s:6443'
+  const kubeconfig = docker('exec', container, 'cat', '/etc/rancher/k3s/k3s.yaml')
+    .replace('https://127.0.0.1:6443', `https://${address}`)
+  const registration = await api.post('/api/clusters', { headers, data: {
+    name: `Guided acceptance ${namespace}`, provider: 'kubernetes', distribution: 'k3s', default_namespace: namespace, kubeconfig,
+  } })
+  assert.ok(registration.ok(), `Register the disposable k3s connection (HTTP ${registration.status()})`)
+  connectionId = (await registration.json()).id
+
+  try {
+    const test = await api.post(`/api/clusters/${connectionId}/test`, { headers })
+    assert.equal((await test.json()).reachable, true, 'DEPLj must reach the disposable cluster')
+
+    await page.goto('/applications?deploy=true')
+    await page.getByRole('link', { name: /Image on Kubernetes/ }).click()
+    const planner = page.getByRole('dialog', { name: 'Plan and apply an application' })
+    const target = planner.getByRole('button', { name: /^Target cluster/ })
+    await target.click()
+    await planner.getByRole('option', { name: `Guided acceptance ${namespace}` }).getByRole('button').click()
+    await planner.getByRole('textbox', { name: 'Application name', exact: true }).fill(appName)
+    await planner.getByRole('textbox', { name: /^Namespace/ }).fill(namespace)
+    await planner.getByRole('textbox', { name: /^Container image/ }).fill(image)
+    await planner.getByRole('spinbutton', { name: /^Container port/ }).fill('8080')
+
+    const validate = planner.getByRole('button', { name: 'Validate and render' })
+    const review = page.waitForResponse((response) => response.url().endsWith('/api/applications/plan'))
+    await validate.click()
+    const plan = await (await review).json()
+    assert.equal(plan.production_ready, true)
+    assert.equal(plan.components.length, 1)
+    assert.equal(plan.components[0].replicas, 1)
+    assert.match(plan.manifest_yaml, /type: ClusterIP/)
+    assert.doesNotMatch(plan.manifest_yaml, /kind: Namespace/)
+
+    const apply = planner.getByRole('button', { name: 'Apply to cluster' })
+    await apply.click()
+    await expect(planner.getByRole('status')).toContainText('Application queued')
+    const application = async () => {
+      const result = await api.get(`/api/clusters/${connectionId}/applications`)
+      return (await result.json()).items.find((item) => item.application === appName)
+    }
+    await expect.poll(async () => (await application())?.last_error, { timeout: 30_000 })
+      .toContain('Create the dedicated namespace')
+    assert.equal(kubectl('get', 'namespace', namespace, '--ignore-not-found', '-o', 'name').trim(), '')
+
+    kubectl('create', 'namespace', namespace)
+    namespaceCreated = true
+    await validate.click()
+    const retry = page.waitForResponse((response) => response.url().endsWith(`/${connectionId}/applications/apply`))
+    await apply.click()
+    const result = await retry
+    assert.ok(result.ok(), `Queue retry after provisioning the namespace (HTTP ${result.status()})`)
+    const { job_id: retryId } = await result.json()
+    await expect.poll(async () => {
+      const item = await application()
+      return item?.job_id === retryId && item.status
+    }, { timeout: 135_000, intervals: [500, 1000, 2500] }).toBe('ready')
+
+    const deployed = await application()
+    assert.equal(deployed.drift_state.status, 'clear')
+    assert.ok(deployed.drift_state.resources.every((resource) => resource.managed_by_deplj))
+    assert.equal(kubectl('get', '-n', namespace, 'service/home-status-app', '-o', 'jsonpath={.spec.type}'), 'ClusterIP')
+    await planner.getByRole('button', { name: 'Close', exact: true }).click()
+    const row = page.locator('article').filter({ has: page.getByRole('heading', { name: appName, exact: true }) })
+    await expect(row.getByText('Ready', { exact: true })).toBeVisible()
+
+    const disconnect = await api.delete(`/api/clusters/${connectionId}`, { headers })
+    assert.ok(disconnect.ok(), 'Disconnect the temporary connection after rollout')
+    connectionId = null
+    assert.equal(kubectl('get', '-n', namespace, 'deployment/home-status-app', '-o', 'jsonpath={.status.readyReplicas}'), '1')
+    console.log('Guided k3s deployment reached Ready with verified field ownership. Disconnect preserved the workload.')
+  } finally {
+    if (connectionId) await api.delete(`/api/clusters/${connectionId}`, { headers })
+  }
+} finally {
+  await browser.close()
+  if (namespaceCreated) kubectl('delete', 'namespace', namespace, '--ignore-not-found', '--wait=false')
+}

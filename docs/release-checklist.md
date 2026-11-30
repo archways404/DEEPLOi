@@ -1,6 +1,18 @@
 # 1.0.0 release checklist
 
-This checklist is the release gate. A tag is a production release only when every required item is complete on the exact commit being tagged.
+This checklist governs the initial DEPLj Connect release. The planned public candidate is `1.0.0-rc.1`. DEPLj Full remains a [separate preview](deplj-full.md).
+
+## Release candidate status
+
+Historical checks below record evidence from earlier candidates. The Linux AMD64 and ARM64 Kubernetes acceptance noted below ran on `36a0665`. The current changes include a new SQLite migration, project and branch variable scopes, and console updates. Before tagging stable, capture fresh evidence on one clean release commit.
+
+- [ ] Build the final Linux AMD64 and ARM64 images from that commit. Record the commit and each image digest.
+- [ ] Run the required live acceptance on the final images, including fresh owner setup, an upgrade from pre-variable-scope data, and a clean-volume restore with the matching master key.
+- [ ] Deploy a real Docker or Compose workload on the final build and verify project defaults, branch values, environment overrides, and preservation of prior release snapshots.
+- [ ] Repeat the dependency and repository checks on the exact build and align the changelog, install documentation, image references, and release notes.
+- [ ] Verify the registry platform list. The current GitHub release workflow builds on Ubuntu without a platform matrix. Configure and verify ARM64 publication before advertising ARM64 registry support.
+
+The [release workflow](../.github/workflows/release.yml) currently publishes stable version tags. A public candidate needs its own versioned artifacts or a prerelease workflow. Only mark the stable release ready when the required checks pass on the exact commit being tagged.
 
 ## Automated gates
 
@@ -24,13 +36,15 @@ This checklist is the release gate. A tag is a production release only when ever
 - [x] A separately confirmed `verify_install` resumes only the matching journal at its API stage, verifies the active service, exact server version, and Ready node, then uses a digest-pinned official Kubernetes test image to prove scheduling, DNS, local-path PVC evidence across pod replacement, Metrics API data, and disposable-namespace cleanup. Probe output is bounded, no user command/path enters the executor, and credentials/registration remain visibly pending.
 - [x] `provision_credentials` binds operation, plan, and cluster identities; applies only fixed RBAC; requires read-only discovery/system-namespace access and denied node-delete/cross-namespace-secret probes; and returns an embedded credential only over the authenticated socket. It is absent from the diagnostic CLI and never writes token material to its journal, log, or filesystem. Per-project authority is added only through the separately reviewed namespace grant.
 - [x] `POST /api/managed-host/register` consumes the credential only server-side, validates its target/auth profile, encrypts it through the vault, zeroizes plaintext, and stages external/installing ownership before idempotently closing the helper journal and atomically promoting managed/healthy state. Tests cover the staged and promoted records; partial lifecycle ownership cannot use external edit/disconnect paths.
-- [x] The Kubernetes UI exposes a five-stage managed-host setup rail across preflight, reviewed plan, exact install confirmation, disposable acceptance, and encrypted registration. The browser suite verifies every typed request and identity-bound confirmation, the registered success state, and the actionable helper-unavailable fallback; all 46 browser regression and rendered accessibility/reflow gates pass.
+- [x] The Kubernetes UI exposes a five-stage managed-host setup rail across preflight, reviewed plan, exact install confirmation, disposable acceptance, and encrypted registration. The browser suite verifies every typed request and identity-bound confirmation, the registered success state, and the actionable helper-unavailable fallback.
 - [x] The helper provides content-addressed managed-namespace plan/apply operations with a cluster/namespace/plan-bound confirmation. It rejects system or ambiguous names, cannot adopt an unlabeled existing namespace, applies only fixed namespaced RBAC, and verifies deployment/Secret/PVC writes plus denied namespace deletion. Protocol and contract tests keep the mutation out of the diagnostic CLI and reject arbitrary fields.
 - [x] Verified managed namespace grants are persisted and audited with cluster, namespace, plan, manifest, and permission evidence. Managed placement and application apply fail closed without the exact applied grant, namespace claims are unique per cluster, and the same review/confirmation workflow serves environment creation and placement changes. Backend and 320 px browser coverage prove the boundary without changing external-cluster behavior.
 
 - [x] `deploy/lab/Start-DepljLab.ps1` creates only the `deplj-acceptance` Compose project, reports generated setup material, seeds `lab-studio`, and writes working in-network and host kubeconfigs.
 - [x] `deploy/lab/Stop-DepljLab.ps1` removes only lab containers, network, and named volumes; existing DEPLj, k3s, and Nginx UI environments remain unchanged.
 - [x] Topology shows Ingress → Service → Deployment → Pod relationships plus pod-level ConfigMap and PVC dependencies for the seeded fixture. `npm run test:acceptance:kubernetes-ui` verifies the live k3s resource graph.
+- [x] `npm run test:acceptance:guided-kubernetes` passed on the Linux AMD64 and ARM64 Connect builds from `36a0665`. It verified cluster registration, missing-namespace recovery, live rollout, field ownership, and workload survival after disconnect.
+- [x] `npm run test:acceptance:kubernetes-branch-reviews` passed on both `36a0665` Connect builds. It verified signed push and manual preparation, exact-commit apply, environment-specific values and Secret references, and stale review rejection.
 - [x] Search, kind filtering, namespace filtering, relationship focus, grouping, zoom, and list view remain keyboard operable at 320 px through wide desktop layouts. The live gate also rejects page-level horizontal overflow.
 - [x] Applications combines Docker/Compose and Kubernetes inventory, retains route ownership, opens every deployment path, and remains keyboard operable at 320 px through wide desktop layouts. The model/unit and operator suites cover mixed runtimes; the live gate discovers existing k3s workloads without requiring a DEPLj manifest.
 - [x] Issues ranks release, runtime, route, cluster, and job failures consistently and every recovery link opens the exact operator workspace. `npm run test:acceptance:issue-recovery` proves critical-first ordering, all five filters and selected targets, runtime terminal opening, and 320 px containment against a fresh seeded demo database.

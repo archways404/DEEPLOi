@@ -40,6 +40,7 @@ export function SelectField({ label, value, onChange, options, placeholder = 'Ch
   const rootRef = useRef(null)
   const id = useId()
   const selected = options.find((option) => option.value === value)
+  const unavailable = disabled || options.length === 0
   useEffect(() => {
     const close = (event) => { if (!rootRef.current?.contains(event.target)) setOpen(false) }
     document.addEventListener('pointerdown', close)
@@ -47,6 +48,7 @@ export function SelectField({ label, value, onChange, options, placeholder = 'Ch
   }, [])
   function choose(option) { onChange(option.value); setOpen(false) }
   function onKeyDown(event) {
+    if (unavailable) return
     if (event.key === 'Escape') { setOpen(false); return }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
@@ -57,11 +59,11 @@ export function SelectField({ label, value, onChange, options, placeholder = 'Ch
   }
   return <div ref={rootRef} className="relative grid min-w-0 content-start gap-2 text-sm font-medium">
     <span id={`${id}-label`}>{label}</span>
-    <button type="button" disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-listbox`} onClick={() => setOpen((current) => !current)} onKeyDown={onKeyDown} className="flex h-[var(--control-lg)] w-full min-w-0 items-center justify-between gap-3 rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-left transition-colors duration-[var(--duration-fast)] hover:border-border-strong disabled:bg-surface-muted disabled:text-subtle">
+    <button type="button" disabled={unavailable} aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="listbox" aria-expanded={open && !unavailable} aria-controls={`${id}-listbox`} onClick={() => setOpen((current) => !current)} onKeyDown={onKeyDown} className="flex h-[var(--control-lg)] w-full min-w-0 items-center justify-between gap-3 rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-left transition-colors duration-[var(--duration-fast)] hover:border-border-strong disabled:bg-surface-muted disabled:text-subtle">
       <span id={`${id}-value`} className={cn('truncate', !selected && 'text-subtle')}>{selected?.label || placeholder}</span><ChevronDown className={cn('size-4 shrink-0 text-muted transition-transform duration-[var(--duration-fast)]', open && 'rotate-180')} aria-hidden="true" />
     </button>
     {hint && <span className="text-xs font-normal leading-5 text-muted">{hint}</span>}
-    {open && <ul id={`${id}-listbox`} role="listbox" aria-labelledby={`${id}-label`} className="absolute inset-x-0 top-[calc(100%+0.35rem)] z-50 max-h-64 overflow-y-auto rounded-[var(--radius-md)] border bg-surface-raised p-1.5 shadow-[var(--shadow-float)] scroll-cue">
+    {open && !unavailable && <ul id={`${id}-listbox`} role="listbox" aria-labelledby={`${id}-label`} className="absolute inset-x-0 top-[calc(100%+0.35rem)] z-50 max-h-64 overflow-y-auto rounded-[var(--radius-md)] border bg-surface-raised p-1.5 shadow-[var(--shadow-float)] scroll-cue">
       {options.map((option, index) => <li key={option.value} role="option" aria-selected={option.value === value}><button type="button" onMouseEnter={() => setActive(index)} onClick={() => choose(option)} className={cn('flex min-h-10 w-full items-center justify-between gap-3 rounded-[var(--radius-sm)] px-3 text-left text-sm font-medium hover:bg-surface-muted', active === index && 'bg-surface-muted', option.value === value && 'text-accent-strong')}><span className="min-w-0"><span className="block truncate">{option.label}</span>{option.detail && <span className="mt-0.5 block truncate text-xs font-normal text-muted">{option.detail}</span>}</span>{option.value === value && <Check className="size-4 shrink-0" aria-hidden="true" />}</button></li>)}
     </ul>}
   </div>

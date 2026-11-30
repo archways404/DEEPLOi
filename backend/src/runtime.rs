@@ -116,18 +116,7 @@ pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) 
         .await?;
         return Ok(());
     }
-    let mut env = BTreeMap::new();
-    let mut redactions = Vec::new();
-    if let Some(integration_id) = &ctx.integration_id
-        && let Some(row) = sqlx::query("SELECT s.nonce,s.ciphertext FROM secrets s JOIN integration_secrets x ON x.secret_id=s.id WHERE x.integration_id=? AND x.purpose='credential'")
-            .bind(integration_id).fetch_optional(&state.db).await?
-    {
-        let token = state.vault.decrypt(row.get("nonce"), row.get("ciphertext"))?;
-        let token = String::from_utf8(token.to_vec()).context("GitHub credential is not UTF-8")?;
-        let (auth_env, auth_redactions) = github_git_auth(&token);
-        env.extend(auth_env);
-        redactions.extend(auth_redactions);
-    }
+    let (env, redactions) = git_auth_for_integration(state, ctx.integration_id.as_deref()).await?;
     if ctx.source_dir.join(".git").exists() {
         run_checked(
             state,
@@ -190,6 +179,20 @@ pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) 
         bail!("checked-out commit does not match the immutable release SHA");
     }
     Ok(())
+}
+
+pub(crate) async fn git_auth_for_integration(
+    state: &AppState,
+    integration_id: Option<&str>,
+) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    if let Some(integration_id) = integration_id
+        && let Some(row) = sqlx::query("SELECT s.nonce,s.ciphertext FROM secrets s JOIN integration_secrets x ON x.secret_id=s.id JOIN integrations i ON i.id=x.integration_id AND i.kind='github' WHERE x.integration_id=? AND x.purpose='credential'")
+            .bind(integration_id).fetch_optional(&state.db).await?
+    {
+        let token = state.vault.decrypt(row.get("nonce"), row.get("ciphertext"))?;
+        return Ok(github_git_auth(std::str::from_utf8(&token).context("GitHub credential is not UTF-8")?));
+    }
+    Ok((BTreeMap::new(), Vec::new()))
 }
 
 fn github_git_auth(token: &str) -> (BTreeMap<String, String>, Vec<String>) {

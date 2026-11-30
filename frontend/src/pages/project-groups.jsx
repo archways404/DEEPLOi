@@ -1,0 +1,151 @@
+import { useCallback, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, ArrowRight, FolderGit2, Plus } from 'lucide-react'
+import { Link, useParams } from 'react-router'
+import { useAuth } from '../app/providers'
+import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
+import { api, queries } from '../lib/api'
+import { formatTime, shortSha } from '../lib/utils'
+
+const linkClass = 'inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted'
+
+export function ProjectGroupCard({ project }) {
+  return <Link to={`/projects/groups/${project.id}`} className="group flex min-w-0 items-start justify-between gap-4 rounded-[var(--radius-md)] border bg-surface p-4 hover:border-border-strong hover:bg-surface-raised">
+    <div className="min-w-0">
+      <p className="break-words font-semibold group-hover:text-accent-strong">{project.name}</p>
+      <p className="mt-1 text-xs text-muted">{project.source_count} {project.source_count === 1 ? 'source' : 'sources'} · {project.environment_count} {project.environment_count === 1 ? 'environment' : 'environments'}</p>
+    </div>
+    <ArrowRight className="mt-1 size-4 shrink-0 text-muted" aria-hidden="true" />
+  </Link>
+}
+
+export function ProjectGroupForm({ project, onClose, onSaved }) {
+  const [name, setName] = useState(project?.name || '')
+  const [description, setDescription] = useState(project?.description || '')
+  const client = useQueryClient()
+  const save = useMutation({
+    mutationFn: () => api(project ? `/project-groups/${project.id}` : '/project-groups', {
+      method: project ? 'PUT' : 'POST',
+      body: { name: name.trim(), description: description.trim() },
+    }),
+    onSuccess: ({ id }) => {
+      void client.invalidateQueries({ queryKey: ['project-groups'] })
+      void client.invalidateQueries({ queryKey: ['projects'] })
+      void client.invalidateQueries({ queryKey: ['project'] })
+      void client.invalidateQueries({ queryKey: ['dashboard'] })
+      onSaved(id)
+    },
+  })
+  return <Dialog open onClose={onClose} title={project ? 'Project settings' : 'Create project'} actions={<>
+    <Button variant="secondary" onClick={onClose}>Cancel</Button>
+    <Button type="submit" form="project-group-form" loading={save.isPending} disabled={!name.trim()}>{project ? 'Save project' : 'Create project'}</Button>
+  </>}>
+    <form id="project-group-form" className="grid gap-4" onSubmit={(event) => {
+      event.preventDefault()
+      if (name.trim() && !save.isPending) save.mutate()
+    }}>
+      <Input label="Project name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} placeholder="ORBYTE" required />
+      <Textarea label="Description (optional)" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={512} />
+      {save.error && <ErrorState error={save.error} />}
+    </form>
+  </Dialog>
+}
+
+export function ProjectGroupPage() {
+  const { groupId } = useParams()
+  const auth = useAuth()
+  const demo = Boolean(auth.bootstrap?.demo_mode)
+  const client = useQueryClient()
+  const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
+  const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: !demo })
+  const [editing, setEditing] = useState(false)
+  const closeSettings = useCallback(() => setEditing(false), [])
+  const [selectedSource, setSelectedSource] = useState('')
+  const move = useMutation({
+    mutationFn: ({ id, destination }) => api(`/projects/${id}/group`, { method: 'PUT', body: { group_id: destination } }),
+    onSuccess: (_result, { id }) => {
+      setSelectedSource('')
+      void client.invalidateQueries({ queryKey: ['projects'] })
+      void client.invalidateQueries({ queryKey: ['project', id] })
+      void client.invalidateQueries({ queryKey: ['project-groups'] })
+      void client.invalidateQueries({ queryKey: ['dashboard'] })
+    },
+  })
+
+  if (query.isLoading) return <LoadingState label="Loading project" />
+  if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
+  const { project, sources: projectSources, environments, recent_releases: releases } = query.data
+  const ungrouped = (sources.data?.items || []).filter((source) => !source.group_id && source.status !== 'pending_deletion')
+  const importUrl = `/projects/import?group=${encodeURIComponent(groupId)}`
+
+  return <div className="space-y-6">
+    <header>
+      <Link to="/projects" className="mb-3 inline-flex min-h-9 items-center gap-2 text-sm text-muted hover:text-foreground"><ArrowLeft className="size-4" aria-hidden="true" />Projects</Link>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="break-words text-4xl font-semibold tracking-tight">{project.name}</h1>
+          {project.description && <p className="mt-2 max-w-[70ch] break-words text-sm text-muted">{project.description}</p>}
+        </div>
+        {!demo && <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
+          <Link to={importUrl} className={`${linkClass} border-accent bg-accent text-accent-ink hover:bg-accent-strong`}><Plus className="size-4" aria-hidden="true" />Add repository</Link>
+        </div>}
+      </div>
+    </header>
+
+    <section className="space-y-3" aria-labelledby="project-sources">
+      <h2 id="project-sources" className="text-lg font-semibold">Repositories and images</h2>
+      {projectSources.length > 0 ? <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
+        {projectSources.map((source) => <article key={source.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <Link to={`/projects/${source.id}`} className="inline-flex min-h-8 items-center break-all font-semibold hover:text-accent-strong">{source.name}</Link>
+            <p className="break-all font-mono text-xs text-muted">{source.repository.provider === 'oci' ? source.source_strategy?.image : `${source.repository.owner}/${source.repository.name}`}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Status value={source.last_release_status || source.status} />
+            <Link className={linkClass} to={`/projects/${source.id}/environments`}>Environments</Link>
+            <Link className={linkClass} to={`/projects/${source.id}/settings`}>Settings</Link>
+            {!demo && source.status !== 'pending_deletion' && <Button size="sm" variant="ghost" disabled={move.isPending} onClick={() => move.mutate({ id: source.id, destination: null })}>Ungroup<span className="sr-only"> {source.name}</span></Button>}
+          </div>
+        </article>)}
+      </div> : <EmptyState icon={FolderGit2} title="No sources yet" description="Add a repository or container image to deploy it from this project." />}
+      {move.error && <ErrorState error={move.error} />}
+      {!demo && ungrouped.length > 0 && <Card className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <SelectField label="Ungrouped source" value={selectedSource} onChange={setSelectedSource} options={ungrouped.map((source) => ({ value: source.id, label: source.name }))} />
+        <Button variant="secondary" loading={move.isPending} disabled={!selectedSource} onClick={() => move.mutate({ id: selectedSource, destination: groupId })}>Add existing source</Button>
+      </Card>}
+    </section>
+
+    {environments.length > 0 && <section className="space-y-3" aria-labelledby="project-environments">
+      <h2 id="project-environments" className="text-lg font-semibold">Environments</h2>
+      <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
+        {environments.map((environment) => <article key={environment.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <h3 className="break-words text-sm font-semibold">{environment.name} <span className="font-normal text-muted">· {environment.project_name}</span></h3>
+            <p className="mt-1 break-all font-mono text-xs text-muted">{environment.branch_pattern}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link className={linkClass} to={`/projects/${environment.project_id}/environments?edit=${encodeURIComponent(environment.id)}`}>Branch settings</Link>
+            <Link className={linkClass} to={`/projects/${environment.project_id}/secrets?environment=${encodeURIComponent(environment.id)}`}>Variables</Link>
+            {environment.runtime_engine === 'kubernetes' && <Link className={linkClass} to={`/clusters?plan=true&environment=${encodeURIComponent(environment.id)}`}>Review deployment</Link>}
+          </div>
+        </article>)}
+      </div>
+    </section>}
+
+    {releases.length > 0 && <section className="space-y-3" aria-labelledby="project-releases">
+      <h2 id="project-releases" className="text-lg font-semibold">Recent releases</h2>
+      <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
+        {releases.map((release) => <Link className="flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-surface-raised" key={release.id} to={`/projects/${release.project_id}/releases/${release.id}`}>
+          <span className="min-w-0">
+            <span className="block break-words text-sm font-semibold">{release.project_name} · {release.environment_name}</span>
+            <span className="mt-1 block font-mono text-xs text-muted">{shortSha(release.commit_sha)} · {formatTime(release.created_at)}</span>
+          </span>
+          <Status value={release.status} />
+        </Link>)}
+      </div>
+    </section>}
+
+    {editing && <ProjectGroupForm project={project} onClose={closeSettings} onSaved={closeSettings} />}
+  </div>
+}

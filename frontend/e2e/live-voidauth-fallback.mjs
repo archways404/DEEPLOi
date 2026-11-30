@@ -59,7 +59,7 @@ try {
   await page.getByLabel('Username').fill(username)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('heading', { name: 'Know what is running before you change it.' }).waitFor()
+  await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor()
   csrf = (await api('/auth/me')).csrf_token
 
   const stale = (await api('/projects')).items.filter((item) => item.slug === slug)

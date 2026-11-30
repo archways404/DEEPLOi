@@ -11,16 +11,14 @@ use zeroize::Zeroize;
 
 #[cfg(unix)]
 use crate::{
-    host_acceptance::run_kubectl,
+    host_acceptance::{kubectl_authorization_decision, run_kubectl},
     host_journal::{
         FailureCode, JournalStore, OPERATION_JOURNAL_DIRECTORY, OperationStatus, StageStatus,
     },
 };
 
-#[cfg(any(unix, test))]
-const CONTROL_NAMESPACE: &str = "deplj-system";
-#[cfg(any(unix, test))]
-const SERVICE_ACCOUNT: &str = "deplj-control-plane";
+pub(crate) const CONTROL_NAMESPACE: &str = "deplj-system";
+pub(crate) const SERVICE_ACCOUNT: &str = "deplj-control-plane";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -208,10 +206,10 @@ async fn provision_linux(input: ProvisionCredentialsInput) -> Result<CredentialE
     let result = async {
         if first_delivery {
             run_kubectl(&["apply", "-f", "-"], Some(rbac_manifest().as_bytes()), 90).await?;
-            verify_permission(&["get", "nodes"], true).await?;
-            verify_permission(&["delete", "nodes"], false).await?;
-            verify_permission(&["get", "secrets", "--all-namespaces"], false).await?;
-            verify_permission(&["get", "pods", "-n", CONTROL_NAMESPACE], true).await?;
+            verify_permission(None, &["get", "nodes"], true).await?;
+            verify_permission(None, &["delete", "nodes"], false).await?;
+            verify_permission(None, &["get", "secrets", "--all-namespaces"], false).await?;
+            verify_permission(Some(CONTROL_NAMESPACE), &["get", "pods"], true).await?;
         }
         let (ca_data, mut token) = read_service_account_secret().await?;
         let kubeconfig = render_kubeconfig(input.advertise_address, &ca_data, &token);
@@ -249,12 +247,18 @@ async fn provision_linux(input: ProvisionCredentialsInput) -> Result<CredentialE
 }
 
 #[cfg(unix)]
-async fn verify_permission(action: &[&str], expected: bool) -> Result<()> {
-    let mut arguments = vec!["auth", "can-i"];
-    arguments.extend_from_slice(action);
-    arguments.push("--as=system:serviceaccount:deplj-system:deplj-control-plane");
-    let output = run_kubectl(&arguments, None, 30).await?;
-    let allowed = String::from_utf8_lossy(&output).trim() == "yes";
+pub(crate) async fn verify_permission(
+    namespace: Option<&str>,
+    action: &[&str],
+    expected: bool,
+) -> Result<()> {
+    let principal = format!("--as=system:serviceaccount:{CONTROL_NAMESPACE}:{SERVICE_ACCOUNT}");
+    let mut arguments = action.to_vec();
+    arguments.push(&principal);
+    if let Some(namespace) = namespace {
+        arguments.extend(["--namespace", namespace]);
+    }
+    let allowed = kubectl_authorization_decision(&arguments).await?;
     if allowed != expected {
         bail!(
             "service-account permission probe for '{}' returned {allowed}, expected {expected}",
