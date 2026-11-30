@@ -2,6 +2,8 @@
 
 DEPLj currently ships the **Connect** distribution: the containerized control plane can manage Docker and attach external Kubernetes clusters without owning their host lifecycle. **DEPLj Full** is being built as a separate clean-Linux installation mode. Full must keep the control plane outside the k3s cluster so diagnostics, backup, and recovery remain available while Kubernetes is unhealthy.
 
+The preview includes an [unprivileged control-plane service](../deploy/full/deplj.service) with separate host state and systemd credentials. The [host setup instructions](../deploy/full/README.md) install it independently of k3s and the typed helper.
+
 ## Implemented foundation
 
 `deplj-host-helper preflight` is a separate binary and the first host-side contract. It performs no mutation and emits human-readable or stable JSON output. Required checks cover:
