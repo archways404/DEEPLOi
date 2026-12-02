@@ -66,6 +66,7 @@ export const queries = {
   deployment: (id) => api(`/deployments/${encodeURIComponent(id)}`),
   deploymentLogs: (id, tail = 300) => api(`/deployments/${encodeURIComponent(id)}/logs?tail=${tail}`),
   environmentSecrets: (id) => api(`/environments/${id}/secrets`),
+  effectiveVariables: (id) => api(`/environments/${encodeURIComponent(id)}/effective-variables`),
   secrets: () => api('/secrets'),
   jobs: () => api('/jobs'),
   audit: (before = null) => api(before ? `/audit?before=${encodeURIComponent(before)}` : '/audit'),
