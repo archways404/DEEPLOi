@@ -763,6 +763,28 @@ test('activity narrows recent audit events by target and outcome', async ({ page
   await expect(audit.getByText('3 of 3 recent events')).toBeVisible()
 })
 
+test('activity can page through older audit events and keep the selected filter', async ({ page }) => {
+  await mockDashboard(page)
+  const event = { actor_type: 'owner', target_type: 'release', outcome: 'success', created_at: '2026-01-01T10:00:00Z' }
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/audit', (route) => route.fulfill({ json: {
+    items: [{ ...event, id: 201, action: 'release.promote' }], next_before: '201',
+  } }))
+  await page.route('**/api/audit?before=201', (route) => route.fulfill({ json: {
+    items: [{ ...event, id: 200, action: 'release.stage' }], next_before: null,
+  } }))
+  await page.goto('/activity')
+  const audit = page.getByRole('region', { name: 'Audit log' })
+  await expect(audit.getByText('release.promote')).toBeVisible()
+  await audit.getByRole('searchbox').fill('release')
+  await audit.getByRole('button', { name: 'Older' }).click()
+  await expect(audit.getByText('release.stage')).toBeVisible()
+  await expect(audit.getByRole('searchbox')).toHaveValue('release')
+  await expect(audit.getByRole('button', { name: 'Older' })).toBeDisabled()
+  await audit.getByRole('button', { name: 'Newer' }).click()
+  await expect(audit.getByText('release.promote')).toBeVisible()
+})
+
 test('an operator can follow traffic, routing, and combined runtime output', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/observability', (route) => route.fulfill({ json: {

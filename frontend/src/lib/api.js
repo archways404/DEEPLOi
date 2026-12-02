@@ -68,7 +68,7 @@ export const queries = {
   environmentSecrets: (id) => api(`/environments/${id}/secrets`),
   secrets: () => api('/secrets'),
   jobs: () => api('/jobs'),
-  audit: () => api('/audit'),
+  audit: (before = null) => api(before ? `/audit?before=${encodeURIComponent(before)}` : '/audit'),
   diagnostics: () => api('/diagnostics'),
   dockerDestinations: () => api('/docker-destinations'),
   dockerCapacity: () => api('/docker-capacity'),
