@@ -110,6 +110,23 @@ try {
   const first = await startDedicatedCluster(await createProject('First project'))
   const second = await startDedicatedCluster(await createProject('Second project'))
   const [firstContainer, secondContainer] = await Promise.all([connectDedicatedCluster(first), connectDedicatedCluster(second)])
+  const prepareNamespace = async (target, name) => {
+    await target.controls.getByRole('button', { name: 'Prepare namespace' }).click()
+    const dialog = target.page.getByRole('dialog', { name: 'Prepare a namespace' })
+    await dialog.getByLabel('Namespace').fill(name)
+    await dialog.getByRole('button', { name: 'Prepare namespace' }).click()
+    return dialog
+  }
+  const rejectedNamespace = await prepareNamespace(first, 'kube-system')
+  await expect(rejectedNamespace.getByText('Use a non-system namespace', { exact: false })).toBeVisible()
+  await rejectedNamespace.getByRole('button', { name: 'Cancel' }).click()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const prepared = await prepareNamespace(first, 'guided-staging')
+    await expect(prepared.getByRole('status')).toContainText('guided-staging is ready')
+    await prepared.getByRole('button', { name: 'Done' }).click()
+  }
+  assert.equal(docker('exec', firstContainer, 'kubectl', 'get', 'namespace/guided-staging', '-o', 'name'), 'namespace/guided-staging')
+  assert.equal(docker('exec', secondContainer, 'kubectl', 'get', 'namespace/guided-staging', '--ignore-not-found'), '')
   assert.notEqual(firstContainer, secondContainer)
   const kubectl = (container, ...args) => docker('exec', container, 'kubectl', ...args)
   const source = {
@@ -223,6 +240,7 @@ try {
   await first.controls.getByRole('button', { name: 'Create k3s cluster' }).click()
   const freshContainer = await connectDedicatedCluster(first)
   assert.equal(kubectl(freshContainer, 'get', deployment, '--namespace=deplj-project', '--ignore-not-found'), '')
+  console.log('Guided namespace setup was repeatable, scoped to the project, and blocked system namespaces.')
   console.log('UI deletion blocked assigned clusters, removed running and stopped clusters, retried a busy volume, and permitted clean recreation.')
 } finally {
   await browser.close()

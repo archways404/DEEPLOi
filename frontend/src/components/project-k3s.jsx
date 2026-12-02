@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import { ProjectK3sNamespace } from './project-k3s-namespace'
 import { Button, Card, Dialog, ErrorState, LoadingState, Status } from './ui'
 
 export function ProjectK3s({ groupId }) {
@@ -71,6 +72,7 @@ export function ProjectK3s({ groupId }) {
         {running && ready && requested === 'running' &&
           <Button loading={connect.isPending} disabled={change.isPending}
             onClick={() => { change.reset(); connect.mutate() }}>{connection === 'connected' ? 'Reconnect cluster' : 'Connect cluster'}</Button>}
+        {running && ready && requested === 'running' && connection === 'connected' && <ProjectK3sNamespace path={path} />}
         {created && <Button variant="danger" disabled={change.isPending || connect.isPending}
           onClick={() => setConfirmDelete(true)}>Delete cluster</Button>}
       </div>}

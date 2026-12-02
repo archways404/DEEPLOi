@@ -25,7 +25,7 @@ Stopping a runtime interrupts its workloads. The Docker and k3s data volumes sur
 
 1. Open a project from **Projects** and select **Create k3s cluster** in **Dedicated k3s cluster**.
 2. Select **Connect cluster** once its API and credentials are ready.
-3. Edit or create an environment for a repository or image in the project. Choose **Kubernetes**, select the project's cluster, and use the pre-created `deplj-project` namespace or another namespace you have prepared. Each additional environment on that cluster needs its own namespace.
+3. Edit or create an environment for a repository or image in the project. Choose **Kubernetes**, select the project's cluster, and use the pre-created `deplj-project` namespace or another namespace you have prepared. Each additional environment on that cluster needs its own namespace. Use **Prepare namespace** on the project page to create one before assigning the environment.
 
 Each project can provision its own single-node k3s server. Projects can run their clusters at the same time. Each server has its own Kubernetes API, credentials, and data volumes. Shared clusters remain available as an environment choice. Placement stays explicit, and DEPLj rejects attempts to assign a dedicated cluster to another project or to a standalone application.
 
