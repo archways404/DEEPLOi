@@ -64,7 +64,7 @@ export const queries = {
   routes: () => api('/routes'),
   deployments: () => api('/deployments'),
   deployment: (id) => api(`/deployments/${id}`),
-  deploymentLogs: (id, tail = 300) => api(`/deployments/${id}/logs?tail=${tail}`),
+  deploymentLogs: (id, tail = 300) => api(`/deployments/${encodeURIComponent(id)}/logs?tail=${tail}`),
   environmentSecrets: (id) => api(`/environments/${id}/secrets`),
   secrets: () => api('/secrets'),
   jobs: () => api('/jobs'),
