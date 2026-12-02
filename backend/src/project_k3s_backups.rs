@@ -36,6 +36,23 @@ fn request_path(service: &str) -> PathBuf {
     Path::new(CONTROL).join(format!("{service}.backup.request"))
 }
 
+pub(crate) fn any_pending() -> anyhow::Result<bool> {
+    let entries = match std::fs::read_dir(CONTROL) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        if name.to_str().is_some_and(|name| {
+            name.starts_with("project-k3s-") && name.ends_with(".backup.request")
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn busy(service: &str) -> bool {
     request_path(service).is_file()
 }

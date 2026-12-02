@@ -4,6 +4,7 @@ pub mod application_manifest;
 mod bundled_runtimes;
 pub mod config;
 pub mod db;
+mod deplj_updates;
 pub mod domain;
 pub mod host_acceptance;
 pub mod host_artifact;

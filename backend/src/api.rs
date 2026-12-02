@@ -104,6 +104,9 @@ pub fn router(state: AppState) -> Router {
             "/project-groups/{id}/bundled-k3s/namespaces",
             post(prepare_project_k3s_namespace),
         )
+        .route("/updates", get(deplj_update_status))
+        .route("/updates/check", post(check_deplj_update))
+        .route("/updates/apply", post(apply_deplj_update))
         .route("/backups/database", post(database_backup))
         .route(
             "/docker-destinations",
@@ -1093,6 +1096,19 @@ async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<
         }));
     }
 
+    if crate::deplj_updates::enabled(&state)
+        && let Some(release) = crate::deplj_updates::installed_update(&state).await?
+        && crate::deplj_updates::is_newer(crate::VERSION, &release.version)
+    {
+        items.push(json!({
+            "id":"deplj:stable-update","kind":"update","severity":"warning",
+            "title":format!("DEPLj {} is available",release.version),
+            "summary":format!("This installation runs DEPLj {}.", crate::VERSION),
+            "context":"Installation","suggestion":"Review the release notes and backup before requesting the update.",
+            "status":"warning","occurred_at":release.checked_at,"href":"/settings#deplj-updates"
+        }));
+    }
+
     items.sort_by(|left, right| {
         let rank = |value: &Value| match value.get("severity").and_then(Value::as_str) {
             Some("critical") => 0,
@@ -1518,6 +1534,98 @@ async fn update_security_boundary(
         state.config.demo_mode,
         record,
     )))
+}
+
+async fn deplj_update_status(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    deplj_update_payload(&state).await
+}
+
+async fn deplj_update_payload(state: &AppState) -> ApiResult<axum::Json<Value>> {
+    let enabled = crate::deplj_updates::enabled(state);
+    let release = if enabled {
+        crate::deplj_updates::installed_update(state).await?
+    } else {
+        None
+    };
+    let available = release
+        .as_ref()
+        .is_some_and(|release| crate::deplj_updates::is_newer(crate::VERSION, &release.version));
+    Ok(axum::Json(json!({
+        "enabled":enabled,"current_version":crate::VERSION,"release":release,"available":available,
+        "portainer_ready":enabled && crate::deplj_updates::configured_webhook().is_some()
+    })))
+}
+
+async fn check_deplj_update(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    if !crate::deplj_updates::enabled(&state) {
+        return Err(ApiError::conflict("Update checks are disabled"));
+    }
+    crate::deplj_updates::check(&state).await.map_err(|_| {
+        ApiError::conflict("GitHub release information is unavailable. Try again later.")
+    })?;
+    deplj_update_payload(&state).await
+}
+
+#[derive(Deserialize)]
+struct ApplyDepljUpdate {
+    version: String,
+    confirm: String,
+}
+
+async fn apply_deplj_update(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ApplyDepljUpdate>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    if !crate::deplj_updates::enabled(&state)
+        || input.confirm != format!("update:{}", input.version)
+    {
+        return Err(ApiError::bad_request(
+            "Confirm the reviewed update before applying",
+        ));
+    }
+    let webhook = crate::deplj_updates::configured_webhook()
+        .ok_or_else(|| ApiError::conflict("Configure the Portainer stack webhook first"))?;
+    let release = crate::deplj_updates::check(&state)
+        .await
+        .map_err(|_| ApiError::conflict("The latest release could not be verified"))?
+        .ok_or_else(|| ApiError::conflict("There is no stable release available"))?;
+    if release.version != input.version
+        || !crate::deplj_updates::is_newer(crate::VERSION, &release.version)
+    {
+        return Err(ApiError::conflict(
+            "Refresh and review the current stable release",
+        ));
+    }
+    if !crate::deplj_updates::reserve_request(&state, &release.version).await? {
+        return Err(ApiError::conflict(
+            "Wait for active jobs, backup operations, or a previous update request to finish",
+        ));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "installation.update.request",
+        "installation",
+        None,
+        "success",
+        json!({"version":release.version,"provider":"portainer"}),
+    )
+    .await?;
+    crate::deplj_updates::request_portainer(webhook, &release.version)
+        .await
+        .map_err(|error| ApiError::conflict(error.to_string()))?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn database_backup(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<Response> {

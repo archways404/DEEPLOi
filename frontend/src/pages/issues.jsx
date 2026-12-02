@@ -16,6 +16,7 @@ const categories = [
   ['release', 'Releases'],
   ['runtime', 'Runtime'],
   ['route', 'Routes'],
+  ['update', 'Updates'],
   ['cluster', 'Clusters'],
   ['job', 'Jobs'],
   ['backup', 'Backups'],

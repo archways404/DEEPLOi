@@ -1,3 +1,4 @@
+import { DepljUpdates } from '../components/deplj-updates';
 import { useEffect, useState } from "react";
 import { RoutePreflight } from '../components/route-preflight';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -976,6 +977,7 @@ function AuditLog() {
 
 export function SettingsPage() {
   const client = useQueryClient();
+  const { bootstrap } = useAuth();
   const [boundaryDraft, setBoundaryDraft] = useState(null);
   const diagnostics = useQuery({
     queryKey: ["diagnostics"],
@@ -1041,6 +1043,7 @@ export function SettingsPage() {
         title="Readiness and recovery"
         description="DEPLj keeps release blockers explicit and gives operators a consistent control-plane snapshot without exposing the master key."
       />
+      {!bootstrap?.demo_mode && <div className="mt-7"><DepljUpdates /></div>}
       <Card className="mt-7" tone={data.release_ready ? "default" : "accent"}>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
