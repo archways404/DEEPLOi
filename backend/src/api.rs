@@ -247,6 +247,7 @@ pub fn router(state: AppState) -> Router {
         .route("/integrations/{id}", delete(delete_integration))
         .route("/integrations/{id}/test", post(test_integration))
         .route("/routes", get(list_routes).post(upsert_route))
+        .route("/routes/preflight", post(preflight_route))
         .route("/routes/{id}", delete(delete_route))
         .route("/routes/{id}/preview", post(preview_route))
         .route("/routes/{id}/reconcile", post(reconcile_route))
@@ -8472,6 +8473,74 @@ fn voidauth_manual_action(domain: &str, path: &str, groups: &[String]) -> Value 
         ],
         "verification":"DEPLj keeps this route blocked until a supported machine-authentication contract can verify the result."
     })
+}
+
+#[derive(Deserialize)]
+struct RoutePreflight {
+    environment_id: String,
+    domain: String,
+}
+
+async fn preflight_route(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<RoutePreflight>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    let domain = normalize_domain(&input.domain)
+        .filter(|domain| domain.len() <= 253)
+        .ok_or_else(|| ApiError::bad_request("Enter a valid domain such as app.example.com"))?;
+    let engine =
+        sqlx::query_scalar::<_, String>("SELECT runtime_engine FROM environments WHERE id=?")
+            .bind(&input.environment_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Environment not found"))?;
+    if engine != "docker" {
+        return Err(ApiError::bad_request(
+            "This route needs a Docker environment",
+        ));
+    }
+    let proxy_connected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM integrations WHERE kind='nginx_ui' AND status='connected')",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let active_release: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM deployments WHERE environment_id=? AND active=1)",
+    )
+    .bind(&input.environment_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    let fqdn = format!("{domain}.");
+    let resolution = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host((fqdn.as_str(), 443)),
+    )
+    .await;
+    let (dns_status, addresses) = match resolution {
+        Ok(Ok(answer)) => {
+            let addresses: HashSet<_> = answer.map(|entry| entry.ip()).take(64).collect();
+            let status = if addresses.is_empty() {
+                "unresolved"
+            } else {
+                "resolved"
+            };
+            let mut addresses: Vec<_> = addresses.into_iter().collect();
+            addresses.sort();
+            (status, addresses)
+        }
+        Ok(Err(_)) => ("unresolved", Vec::new()),
+        Err(_) => ("timeout", Vec::new()),
+    };
+    Ok(axum::Json(json!({
+        "domain":domain,
+        "addresses":addresses,
+        "dns_status":dns_status,
+        "proxy_connected":proxy_connected,
+        "active_release":active_release
+    })))
 }
 
 async fn upsert_route(

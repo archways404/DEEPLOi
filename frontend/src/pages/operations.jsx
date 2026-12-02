@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { RoutePreflight } from '../components/route-preflight';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import {
@@ -449,7 +450,8 @@ export function IntegrationsPage() {
 }
 
 export function RoutesPage({ embedded = false }) {
-  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
+  const { bootstrap } = useAuth();
+  const publicDemo = Boolean(bootstrap?.public_demo);
   const [searchParams] = useSearchParams();
   const focusedRouteId = searchParams.get("focus");
   const routes = useQuery({ queryKey: ["routes"], queryFn: queries.routes });
@@ -634,6 +636,9 @@ export function RoutesPage({ embedded = false }) {
               hint="Use the numeric ID shown on the certificate detail page."
             />
           )}
+          {!bootstrap?.demo_mode && open && <RoutePreflight
+            key={`${form.environment_id}:${form.domain}:${form.tls_mode}`}
+            environmentId={form.environment_id} domain={form.domain} tlsMode={form.tls_mode} />}
           <div>
             <p className="mb-2 text-sm font-medium">Access policy</p>
             <div className="grid grid-cols-2 gap-2">
