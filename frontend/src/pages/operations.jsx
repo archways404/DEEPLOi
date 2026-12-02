@@ -835,7 +835,44 @@ export function ActivityPage() {
           </Card>;
         })}</div> : <EmptyState icon={Check} title="No durable work needs attention" description="Failed, retrying, and running jobs appear here with their latest failure context." />}
       </section>
-      <div className="mt-6 overflow-hidden rounded-[var(--radius-lg)] border">
+      <AuditLog events={audit.data.items} />
+    </div>
+  );
+}
+
+function AuditLog({ events }) {
+  const [search, setSearch] = useState("");
+  const [outcome, setOutcome] = useState("");
+  const needle = search.trim().toLowerCase();
+  const outcomes = [...new Set(events.map((event) => event.outcome).concat(outcome))].filter(Boolean).sort();
+  const visibleEvents = events.filter((event) => {
+    if (outcome && event.outcome !== outcome) return false;
+    return !needle || [event.action, event.target_type, event.target_id, event.actor_type, event.actor_id]
+      .some((value) => value?.toLowerCase().includes(needle));
+  });
+
+  function clearFilters() {
+    setSearch("");
+    setOutcome("");
+  }
+
+  return (
+    <section className="mt-8" aria-labelledby="audit-log-heading">
+      <h2 id="audit-log-heading" className="text-xl font-semibold">Audit log</h2>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <div className="min-w-0 flex-1 basis-56">
+          <Input label="Search audit events" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Action, target, or actor" />
+        </div>
+        <div className="w-full sm:w-48">
+          <SelectField label="Outcome" value={outcome} onChange={setOutcome} options={[
+            { value: "", label: "All outcomes" },
+            ...outcomes.map((value) => ({ value, label: titleCase(value) })),
+          ]} />
+        </div>
+        <Button variant="ghost" onClick={clearFilters} disabled={!search && !outcome}>Clear filters</Button>
+      </div>
+      <p className="my-3 text-xs text-muted" role="status">{visibleEvents.length} of {events.length} recent events</p>
+      {visibleEvents.length ? <div className="overflow-hidden rounded-[var(--radius-lg)] border">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[48rem] text-left text-sm">
             <thead className="bg-surface-muted text-xs text-muted">
@@ -848,7 +885,7 @@ export function ActivityPage() {
               </tr>
             </thead>
             <tbody className="divide-y bg-surface">
-              {audit.data.items.map((event) => (
+              {visibleEvents.map((event) => (
                 <tr key={event.id}>
                   <td className="whitespace-nowrap px-4 py-4 text-xs text-muted">
                     {formatTime(event.created_at)}
@@ -869,8 +906,8 @@ export function ActivityPage() {
             </tbody>
           </table>
         </div>
-      </div>
-    </div>
+      </div> : <EmptyState icon={FileSearch} title={events.length ? "No matching audit events" : "No audit events yet"} description={events.length ? "Change or clear the filters to see more recent events." : "Account and deployment changes appear here as they happen."} />}
+    </section>
   );
 }
 
