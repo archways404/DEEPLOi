@@ -22,6 +22,10 @@ Open [localhost:8080](http://localhost:8080) to claim the local installation. Wi
 
 For frontend work, keep the backend running and run `npm --prefix frontend run dev` in another terminal. Vite proxies API and health requests to the backend.
 
+## Public demo
+
+Run the demo stack locally to test the guest experience with sample data, or deploy it behind a reverse proxy for public visitors. The demo guide covers both setups and the simulated actions you can exercise. [Public demo guide](public-demo.md)
+
 ## Run checks
 
 ```sh

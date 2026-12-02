@@ -4,12 +4,12 @@ Connect runs on a Docker host and can use the local engine, a configured remote 
 
 ## Choose an image
 
-The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. After the first successful run on `main`, pick an image for `DEPLJ_IMAGE`.
+The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. Set `DEPLJ_IMAGE` to the release channel, version, or digest you want to run.
 
 | Reference | Use |
 | --- | --- |
-| `ghcr.io/archways404/deplj:main` | Follow verified builds from `main`. Pull the image again to update. |
-| `ghcr.io/archways404/deplj:1.0.0` | Install a specific release once its Git tag has been published. |
+| `ghcr.io/archways404/deplj:main` | Follow releases promoted from `dev` to `main`. Pull the image again to update. |
+| `ghcr.io/archways404/deplj:<version>` | Install a specific published release. Replace `<version>` with the image tag. |
 | `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
 
 For private packages, authenticate to `ghcr.io` with a GitHub account that has package access and a classic personal access token with `read:packages`. Configure it as a registry credential in Portainer or use `docker login ghcr.io` on the CLI. Public GHCR packages support anonymous pulls. [GitHub Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
