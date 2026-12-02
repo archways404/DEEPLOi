@@ -24,7 +24,7 @@ services:
       - deplj_master_key
       - deplj_setup_token
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
 
 volumes:
   deplj_data:

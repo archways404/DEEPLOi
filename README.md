@@ -48,7 +48,7 @@ services:
       - deplj_docker_config:/root/.docker
       - /var/run/docker.sock:/var/run/docker.sock
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
 
 volumes:
   deplj_data:
