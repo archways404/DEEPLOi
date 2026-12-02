@@ -16,7 +16,7 @@ Compose uses managed ports and secret bindings. Images for services DEPLj does n
 
 ### Configure Docker and Compose variables
 
-Open **Project variables** for values shared across a project’s repositories. Open a source’s **Variables** tab for source defaults, branch values, or environment overrides. The `.env` text area accepts batches of `KEY=value` lines.
+From a project’s **Environments** page, open **Variables** on the Docker environment. Add a single variable, or select **Import .env** and paste up to 64 single-line `KEY=value` assignments. Review which keys will replace saved values before importing.
 
 ```dotenv
 APP_ENV=development
@@ -24,15 +24,9 @@ LOG_LEVEL=debug
 API_BASE_URL=https://api.dev.example.test
 ```
 
-From highest to lowest priority, DEPLj resolves each key in this order:
+An import saves all supplied keys together. New keys are runtime variables, and replacements keep the saved runtime or BuildKit mode. Comments and quoted values are supported. Variable references such as `$APP_ENV` are stored literally. To store a multiline BuildKit secret, add it individually with **Use as a BuildKit secret** selected.
 
-1. Environment override
-2. Source branch value
-3. Project branch value
-4. Source default
-5. Project default
-
-Saving updates the supplied keys together. Remove a key explicitly to fall back to its inherited value. Saved plaintext stays hidden. DEPLj stores it encrypted and records the resolved version for each new release. Runtime values must fit on one line. Select **Save as BuildKit secrets** to save values for build steps, including multiline values.
+DEPLj encrypts saved values and versions the bindings used by new releases. Use **Shared vault values** to store a project secret and link it to specific environments.
 
 ### Connect GitHub push events
 

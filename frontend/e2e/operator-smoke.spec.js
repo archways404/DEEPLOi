@@ -426,6 +426,29 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
+test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [{ id: 'production', name: 'Production', runtime_engine: 'docker' }] } }))
+  await page.route('**/api/environments/production/secrets', (route) => route.fulfill({ json: { items: [{ runtime_name: 'API_URL', use_at_build: false }] } }))
+  await page.route('**/api/environments/production/variables', (route) => {
+    expect(route.request().method()).toBe('PUT')
+    expect(route.request().postDataJSON()).toEqual({ items: [{ name: 'API_URL', value: 'https://example.test' }, { name: 'MODE', value: 'strict' }] })
+    return route.fulfill({ json: { count: 2 } })
+  })
+
+  await page.goto('/projects/project-1/secrets?environment=production')
+  await page.getByRole('button', { name: 'Import .env' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import .env into Production' })
+  await dialog.getByLabel('.env contents').fill('API_URL=first\nAPI_URL=second')
+  await expect(dialog.getByRole('button', { name: 'Import variables' })).toBeDisabled()
+  await dialog.getByLabel('.env contents').fill('API_URL=https://example.test\nMODE="strict"')
+  await expect(dialog.getByText('1 new, 1 to replace')).toBeVisible()
+  await expect(dialog.getByRole('list', { name: 'Variable names to import' })).toHaveText('API_URLMODE')
+  await dialog.getByRole('button', { name: 'Import variables' }).click()
+  await expect(page.getByText('2 variables imported for Production.')).toBeVisible()
+})
+
 test('a Docker release reviews the selected environment before queueing', async ({ page }) => {
   await mockDashboard(page)
   const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', repository: { provider: 'github', owner: 'northstar', name: 'studio' }, source_strategy: { kind: 'dockerfile' } }

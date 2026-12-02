@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useOutletContext, useParams, useSearchParams, Link } from "react-router";
+import { parseEnvironmentImport } from "../lib/environment-import";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1728,6 +1729,7 @@ function EnvironmentVariables({ environment, project }) {
   const client = useQueryClient();
   const [variable, setVariable] = useState(emptyVariable);
   const [saved, setSaved] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
   const links = useQuery({
     queryKey: ["environment-secrets", environment.id],
     queryFn: () => queries.environmentSecrets(environment.id),
@@ -1777,7 +1779,10 @@ function EnvironmentVariables({ environment, project }) {
         {remove.error && <div className="p-4"><ErrorState error={remove.error} /></div>}
       </Card>
       <Card>
-        <h3 className="font-semibold">Add or replace a variable</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">Add or replace a variable</h3>
+          <Button variant="secondary" size="sm" disabled={!links.data || links.isError} onClick={() => setImportOpen(true)}>Import .env</Button>
+        </div>
         <form className="mt-4 grid gap-4" onSubmit={(event) => {
           event.preventDefault();
           if (nameValid && !save.isPending) { setSaved(""); save.mutate(variable); }
@@ -1798,8 +1803,61 @@ function EnvironmentVariables({ environment, project }) {
         </form>
       </Card>
     </div>
+    {importOpen && <EnvironmentImportDialog environment={environment} existing={links.data.items}
+      onClose={() => setImportOpen(false)} onSaved={async (count) => {
+        await refresh();
+        setImportOpen(false);
+        setSaved(`${count} variable${count === 1 ? "" : "s"} imported for ${environment.name}.`);
+      }} />}
     <VaultBindings projectId={project.id} environmentId={environment.id} onChange={refresh} />
   </>;
+}
+
+function EnvironmentImportDialog({ environment, existing, onClose, onSaved }) {
+  const [source, setSource] = useState("");
+  const save = useMutation({
+    gcTime: 0,
+    mutationFn: (items) => api(`/environments/${encodeURIComponent(environment.id)}/variables`, { method: "PUT", body: { items } }),
+    onSuccess: ({ count }) => {
+      setSource("");
+      return onSaved(count);
+    },
+  });
+  let items = [];
+  let parseError = null;
+  try {
+    items = parseEnvironmentImport(source);
+  } catch (error) {
+    parseError = error.message;
+  }
+  const existingNames = new Set(existing.map((item) => item.runtime_name));
+  const replacements = items.filter(({ name }) => existingNames.has(name)).length;
+
+  function submit(event) {
+    event.preventDefault();
+    if (!items.length || save.isPending) return;
+    save.mutate(items);
+  }
+
+  function dismiss() {
+    if (!save.isPending) onClose();
+  }
+
+  return <Dialog open onClose={dismiss} title={`Import .env into ${environment.name}`}
+    description="Paste one NAME=value assignment per line. New keys are runtime variables. Replacements keep their existing runtime or build setting."
+    actions={<><Button variant="secondary" onClick={onClose} disabled={save.isPending}>Cancel</Button>
+      <Button type="submit" form="environment-import-form" disabled={!items.length} loading={save.isPending}>Import variables</Button></>}>
+    <form id="environment-import-form" onSubmit={submit} className="space-y-3">
+      <Textarea label=".env contents" value={source} onChange={(event) => setSource(event.target.value)} maxLength={131072}
+        autoComplete="off" spellCheck={false} disabled={save.isPending} error={parseError}
+        hint="Comments and quoted values are supported. Variable references stay literal." />
+      {items.length > 0 && <div className="space-y-2">
+        <p role="status" className="text-xs text-muted">{items.length - replacements} new, {replacements} to replace</p>
+        <ul aria-label="Variable names to import" className="flex max-h-32 flex-wrap gap-2 overflow-auto text-xs">{items.map(({ name }) => <li key={name} className="break-all rounded border px-2 py-1 font-mono">{name}</li>)}</ul>
+      </div>}
+      {save.error && <ErrorState error={save.error} />}
+    </form>
+  </Dialog>;
 }
 
 function VaultBindings({ projectId, environmentId, onChange }) {
