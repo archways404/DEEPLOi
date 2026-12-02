@@ -12,7 +12,7 @@ import { formatTime, shortSha } from '../lib/utils'
 export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedCluster, environmentId, environment, demo, onClose, onConnect, onQueued }) {
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
   const client = useQueryClient()
-  const availableClusters = clusters.filter((cluster) => cluster.status === 'connected' && (environmentId || cluster.ownership_class !== 'managed'))
+  const availableClusters = clusters.filter((cluster) => cluster.status === 'connected' && (environmentId || (cluster.ownership_class !== 'managed' && !cluster.project_group_id)))
   const [clusterId, setClusterId] = useState(() =>
     availableClusters.find((cluster) => cluster.id === selectedCluster?.id)?.id || (availableClusters.length === 1 ? availableClusters[0].id : ''),
   )

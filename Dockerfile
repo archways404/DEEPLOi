@@ -37,6 +37,7 @@ RUN apk add --no-cache ca-certificates curl docker-cli-compose git kubectl tzdat
 WORKDIR /opt/deplj
 COPY --from=backend /build/deplj /usr/local/bin/deplj
 COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist
+COPY deploy/runtime-controller.sh /opt/deplj/bin/runtime-controller.sh
 RUN mkdir -p /var/lib/deplj
 ENV DEPLJ_BIND=0.0.0.0:8080 \
     DEPLJ_DATABASE_URL="sqlite:///var/lib/deplj/deplj.db?mode=rwc" \

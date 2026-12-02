@@ -62,6 +62,14 @@ pub fn router(state: AppState) -> Router {
             "/bundled-runtimes/k3s/connect",
             post(connect_bundled_cluster),
         )
+        .route(
+            "/project-groups/{id}/bundled-k3s",
+            get(get_project_k3s).put(request_project_k3s),
+        )
+        .route(
+            "/project-groups/{id}/bundled-k3s/connect",
+            post(connect_project_k3s),
+        )
         .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
         .route("/backups/database", post(database_backup))
@@ -2024,6 +2032,7 @@ async fn list_clusters(
                 "name":row.get::<String,_>("name"),
                 "provider":row.get::<String,_>("provider"),
                 "ownership_class":row.get::<String,_>("ownership_class"),
+                "project_group_id": crate::bundled_runtimes::cluster_project(row.get::<&str,_>("id")),
                 "distribution":row.get::<String,_>("distribution"),
                 "auth_mode":row.get::<Option<String>,_>("auth_mode"),
                 "connection_capabilities":serde_json::from_str::<Value>(&row.get::<String,_>("connection_capabilities_json")).unwrap_or(json!({})),
@@ -2368,6 +2377,7 @@ async fn validate_application_environment_placement(
     namespace: &str,
 ) -> ApiResult<Option<String>> {
     let Some(environment_id) = environment_id else {
+        validate_project_cluster_group(cluster_id, None)?;
         let ownership: Option<String> =
             sqlx::query_scalar("SELECT ownership_class FROM clusters WHERE id=?")
                 .bind(cluster_id)
@@ -2380,7 +2390,7 @@ async fn validate_application_environment_placement(
         }
         return Ok(None);
     };
-    let placement = sqlx::query("SELECT e.runtime_engine,e.cluster_id,e.kubernetes_namespace,p.slug project_slug,c.ownership_class cluster_ownership_class FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.id=?")
+    let placement = sqlx::query("SELECT e.runtime_engine,e.cluster_id,e.kubernetes_namespace,p.slug project_slug,p.group_id,c.ownership_class cluster_ownership_class FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.id=?")
         .bind(&environment_id)
         .fetch_optional(&mut *connection)
         .await?
@@ -2395,6 +2405,7 @@ async fn validate_application_environment_placement(
             "Apply through the cluster assigned to this environment",
         ));
     }
+    validate_project_cluster_group(cluster_id, placement.get::<Option<&str>, _>("group_id"))?;
     if placement
         .get::<Option<String>, _>("kubernetes_namespace")
         .as_deref()
@@ -2656,6 +2667,24 @@ async fn upsert_cluster(
     axum::Json(input): axum::Json<ClusterInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
+    if input
+        .id
+        .as_deref()
+        .and_then(crate::bundled_runtimes::cluster_project)
+        .is_some()
+    {
+        return Err(ApiError::conflict(
+            "Manage this dedicated cluster from its project page",
+        ));
+    }
+    store_cluster(&state, &user, input).await
+}
+
+async fn store_cluster(
+    state: &AppState,
+    user: &UserSession,
+    input: ClusterInput,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     if input.name.trim().is_empty() {
         return Err(ApiError::bad_request("Cluster name is required"));
     }
@@ -2685,7 +2714,7 @@ async fn upsert_cluster(
     }
     let id = input.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let now = Utc::now().to_rfc3339();
-    let mut transaction = state.db.begin().await?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let lifecycle_owned: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM managed_cluster_installations WHERE cluster_id=?")
             .bind(&id)
@@ -2837,6 +2866,99 @@ async fn connect_bundled_cluster(
     test_cluster(headers, State(state), Path(id.into())).await
 }
 
+async fn project_k3s_identity(state: &AppState, id: &str) -> ApiResult<(String, String)> {
+    if !state.config.bundled_runtimes {
+        return Err(ApiError::not_found(
+            "Bundled runtimes are unavailable on this installation",
+        ));
+    }
+    if Uuid::parse_str(id)
+        .ok()
+        .is_none_or(|uuid| uuid.to_string() != id)
+    {
+        return Err(ApiError::not_found("Project not found"));
+    }
+    let name = sqlx::query_scalar::<_, String>("SELECT name FROM project_groups WHERE id=?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Project not found"))?;
+    Ok((
+        format!("{}{id}", crate::bundled_runtimes::PROJECT_CLUSTER_PREFIX),
+        name,
+    ))
+}
+
+async fn get_project_k3s(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let (cluster_id, _) = project_k3s_identity(&state, &id).await?;
+    let runtime = crate::bundled_runtimes::service_status(&cluster_id);
+    let connection = sqlx::query_scalar::<_, String>("SELECT status FROM clusters WHERE id=?")
+        .bind(&cluster_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let credentials_ready = crate::bundled_runtimes::project_kubeconfig_path(&cluster_id).is_file();
+    Ok(axum::Json(
+        json!({"cluster_id":cluster_id,"runtime":runtime,"connection_status":connection,"credentials_ready":credentials_ready}),
+    ))
+}
+
+async fn request_project_k3s(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<BundledRuntimeInput>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (cluster_id, _) = project_k3s_identity(&state, &id).await?;
+    crate::bundled_runtimes::request_state(&cluster_id, input.state)?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.request",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({"cluster_id":cluster_id,"requested":input.state.as_str()}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn connect_project_k3s(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (cluster_id, name) = project_k3s_identity(&state, &id).await?;
+    let kubeconfig = crate::bundled_runtimes::project_kubeconfig(&cluster_id)
+        .await
+        .map_err(|_| {
+            ApiError::conflict("Project k3s is still starting. Try connecting again in a moment.")
+        })?;
+    let _ = store_cluster(
+        &state,
+        &user,
+        ClusterInput {
+            id: Some(cluster_id.clone()),
+            name: format!("{name} k3s"),
+            provider: "k3s".into(),
+            distribution: None,
+            context_name: None,
+            default_namespace: Some("deplj-project".into()),
+            kubeconfig: Some(kubeconfig),
+        },
+    )
+    .await?;
+    test_cluster(headers, State(state), Path(cluster_id)).await
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct ClusterDisconnectSummary {
     ownership_class: String,
@@ -2917,6 +3039,11 @@ async fn disconnect_cluster(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
+    if crate::bundled_runtimes::cluster_project(&id).is_some() {
+        return Err(ApiError::conflict(
+            "Manage this dedicated k3s cluster on its project page",
+        ));
+    }
     let summary = disconnect_cluster_records(&state.db, &id).await?;
     let detail = json!({
         "ownership_class":summary.ownership_class,
@@ -4884,6 +5011,13 @@ async fn set_project_group(
     let user = require_auth(&headers, &state, true).await?;
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     ensure_project_group_exists(&mut transaction, input.group_id.as_deref()).await?;
+    let dedicated: Vec<String> = sqlx::query_scalar("SELECT DISTINCT cluster_id FROM environments WHERE project_id=? AND cluster_id LIKE 'project-k3s-%'")
+        .bind(&id).fetch_all(&mut *transaction).await?;
+    for cluster in dedicated {
+        validate_project_cluster_group(&cluster, input.group_id.as_deref()).map_err(|_| {
+            ApiError::conflict("Reassign dedicated k3s environments before moving this source")
+        })?;
+    }
     let updated =
         sqlx::query("UPDATE projects SET group_id=? WHERE id=? AND status!='pending_deletion'")
             .bind(&input.group_id)
@@ -5915,8 +6049,20 @@ fn is_system_namespace(namespace: &str) -> bool {
     ) || namespace.starts_with("kube-")
 }
 
+fn validate_project_cluster_group(cluster: &str, group: Option<&str>) -> ApiResult<()> {
+    if let Some(owner) = crate::bundled_runtimes::cluster_project(cluster)
+        && group != Some(owner)
+    {
+        return Err(ApiError::conflict(
+            "This k3s cluster is dedicated to a different project",
+        ));
+    }
+    Ok(())
+}
+
 async fn validate_environment_placement_reference(
     connection: &mut sqlx::SqliteConnection,
+    project_id: &str,
     input: &EnvironmentInput,
 ) -> ApiResult<()> {
     match environment_runtime_engine(input) {
@@ -5933,6 +6079,15 @@ async fn validate_environment_placement_reference(
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| ApiError::bad_request("Select a Kubernetes cluster"))?;
+            if crate::bundled_runtimes::cluster_project(cluster_id).is_some() {
+                let group = sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT group_id FROM projects WHERE id=?",
+                )
+                .bind(project_id)
+                .fetch_one(&mut *connection)
+                .await?;
+                validate_project_cluster_group(cluster_id, group.as_deref())?;
+            }
             let cluster = sqlx::query("SELECT status,ownership_class FROM clusters WHERE id=?")
                 .bind(cluster_id)
                 .fetch_optional(&mut *connection)
@@ -6185,7 +6340,7 @@ async fn insert_environment(
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
     }
     validate_environment(&i)?;
-    validate_environment_placement_reference(connection, &i).await?;
+    validate_environment_placement_reference(connection, project_id, &i).await?;
     let id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
     let runtime_engine = environment_runtime_engine(&i).to_owned();
@@ -6210,7 +6365,12 @@ async fn update_environment(
     }
     validate_environment(&i)?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    validate_environment_placement_reference(&mut tx, &i).await?;
+    let project_id: String = sqlx::query_scalar("SELECT project_id FROM environments WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Environment not found"))?;
+    validate_environment_placement_reference(&mut tx, &project_id, &i).await?;
     let now = Utc::now().to_rfc3339();
     let runtime_engine = environment_runtime_engine(&i).to_owned();
     let docker_destination_id = optional_nonempty(i.docker_destination_id);

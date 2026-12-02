@@ -169,7 +169,7 @@ export function ImportProjectPage() {
   const imageSource = form.strategy === "image";
   const clusterQuery = useQuery({ queryKey: ["clusters"], queryFn: queries.clusters, enabled: kubernetes });
   const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: !imageSource && form.private });
-  const connected = (clusterQuery.data?.items || []).filter((cluster) => cluster.status === "connected");
+  const connected = (clusterQuery.data?.items || []).filter((cluster) => cluster.status === "connected" && (!cluster.project_group_id || cluster.project_group_id === groupId));
   const clusterId = form.cluster_id || (connected.length === 1 ? connected[0].id : "");
   const cluster = connected.find((item) => item.id === clusterId);
   const namespace = (form.kubernetes_namespace ?? `${form.slug.slice(0, 62 - form.environment_slug.length).replace(/-+$/, "")}-${form.environment_slug}`).trim();
@@ -947,7 +947,7 @@ export function EnvironmentsPage() {
   if (query.error || destinations.error || clusters.error)
     return <ErrorState error={query.error || destinations.error || clusters.error} />;
   const editing = query.data.items.find((item) => item.id === editedId);
-  const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected");
+  const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected" && (!cluster.project_group_id || cluster.project_group_id === project.group_id));
   const formCluster = connectedClusters.find((cluster) => cluster.id === form.cluster_id);
   const createNeedsGrant = form.runtime_engine === "kubernetes" && formCluster?.ownership_class === "managed";
   function openNewEnvironment() {
