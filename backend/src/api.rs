@@ -20,7 +20,7 @@ use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{Row, SqlitePool};
 use tokio::sync::Semaphore;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use uuid::Uuid;
@@ -7687,14 +7687,40 @@ async fn cancel_job(
     Ok(StatusCode::ACCEPTED)
 }
 
+#[derive(Deserialize)]
+struct AuditPageQuery {
+    before: Option<i64>,
+}
+
 async fn list_audit(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(page): Query<AuditPageQuery>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT id,actor_type,actor_id,action,target_type,target_id,outcome,detail_json,created_at FROM audit_events ORDER BY id DESC LIMIT 200").fetch_all(&state.db).await?;
+    Ok(axum::Json(audit_page(&state.db, page.before).await?))
+}
+
+async fn audit_page(db: &SqlitePool, before: Option<i64>) -> ApiResult<Value> {
+    const PAGE_SIZE: usize = 200;
+    let max_id = match before {
+        Some(id) if id > 0 => id - 1,
+        Some(_) => return Err(ApiError::bad_request("Audit cursor must be positive")),
+        None => i64::MAX,
+    };
+    let mut rows = sqlx::query("SELECT id,actor_type,actor_id,action,target_type,target_id,outcome,detail_json,created_at FROM audit_events WHERE id <= ? ORDER BY id DESC LIMIT ?")
+        .bind(max_id)
+        .bind((PAGE_SIZE + 1) as i64)
+        .fetch_all(db)
+        .await?;
+    let next_before = if rows.len() > PAGE_SIZE {
+        rows.pop();
+        rows.last().map(|row| row.get::<i64, _>("id").to_string())
+    } else {
+        None
+    };
     let items=rows.into_iter().map(|r|json!({"id":r.get::<i64,_>("id"),"actor_type":r.get::<String,_>("actor_type"),"actor_id":r.get::<Option<String>,_>("actor_id"),"action":r.get::<String,_>("action"),"target_type":r.get::<String,_>("target_type"),"target_id":r.get::<Option<String>,_>("target_id"),"outcome":r.get::<String,_>("outcome"),"detail":serde_json::from_str::<Value>(r.get::<String,_>("detail_json").as_str()).unwrap_or(json!({})),"created_at":r.get::<String,_>("created_at")})).collect::<Vec<_>>();
-    Ok(axum::Json(json!({"items":items})))
+    Ok(json!({"items":items,"next_before":next_before}))
 }
 
 async fn github_webhook(
@@ -7912,6 +7938,40 @@ fn rows_json(rows: Vec<sqlx::sqlite::SqliteRow>, columns: &[&str]) -> Vec<Value>
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn audit_cursor_pages_without_overlap_after_new_events_arrive() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query("WITH RECURSIVE events(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM events WHERE n < 205) INSERT INTO audit_events(actor_type,action,target_type,outcome,created_at) SELECT 'system','test.event','project','success','now' FROM events")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let first = super::audit_page(&pool, None).await.unwrap();
+        assert_eq!(first["items"].as_array().unwrap().len(), 200);
+        let before = first["next_before"].as_str().unwrap().parse().unwrap();
+        assert_eq!(before, 6);
+        sqlx::query("INSERT INTO audit_events(actor_type,action,target_type,outcome,created_at) VALUES ('system','test.new','project','success','now')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let second = super::audit_page(&pool, Some(before)).await.unwrap();
+        let ids = second["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["id"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [5, 4, 3, 2, 1]);
+        assert!(second["next_before"].is_null());
+        assert!(super::audit_page(&pool, Some(0)).await.is_err());
+    }
+
     use super::*;
 
     #[test]

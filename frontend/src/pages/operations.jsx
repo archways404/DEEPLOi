@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import {
   AlertTriangle,
@@ -797,11 +797,6 @@ function ManagedRouteCard({ route, focused = false, publicDemo }) {
 export function ActivityPage() {
   const [searchParams] = useSearchParams();
   const focusedJobId = searchParams.get("focus");
-  const audit = useQuery({
-    queryKey: ["audit"],
-    queryFn: queries.audit,
-    refetchInterval: 10000,
-  });
   const jobs = useQuery({
     queryKey: ["jobs"],
     queryFn: queries.jobs,
@@ -813,8 +808,8 @@ export function ActivityPage() {
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
     target?.focus({ preventScroll: true });
   }, [focusedJobId, jobs.data]);
-  if (audit.isLoading || jobs.isLoading) return <LoadingState />;
-  if (audit.error || jobs.error) return <ErrorState error={audit.error || jobs.error} />;
+  if (jobs.isLoading) return <LoadingState />;
+  if (jobs.error) return <ErrorState error={jobs.error} />;
   const operationalJobs = jobs.data.items.filter((job) => job.status !== "succeeded");
   const focusedJob = jobs.data.items.find((job) => job.id === focusedJobId);
   const prioritizedJobs = focusedJob
@@ -841,14 +836,24 @@ export function ActivityPage() {
           </Card>;
         })}</div> : <EmptyState icon={Check} title="No durable work needs attention" description="Failed, retrying, and running jobs appear here with their latest failure context." />}
       </section>
-      <AuditLog events={audit.data.items} />
+      <AuditLog />
     </div>
   );
 }
 
-function AuditLog({ events }) {
+function AuditLog() {
+  const [cursors, setCursors] = useState([null]);
+  const before = cursors.at(-1);
+  const audit = useQuery({
+    queryKey: ["audit", before],
+    queryFn: () => queries.audit(before),
+    placeholderData: keepPreviousData,
+    refetchInterval: before === null ? 10000 : false,
+  });
   const [search, setSearch] = useState("");
   const [outcome, setOutcome] = useState("");
+  const events = audit.data?.items || [];
+  const nextBefore = audit.data?.next_before;
   const needle = search.trim().toLowerCase();
   const outcomes = [...new Set(events.map((event) => event.outcome).concat(outcome))].filter(Boolean).sort();
   const visibleEvents = events.filter((event) => {
@@ -864,7 +869,14 @@ function AuditLog({ events }) {
 
   return (
     <section className="mt-8" aria-labelledby="audit-log-heading">
-      <h2 id="audit-log-heading" className="text-xl font-semibold">Audit log</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="audit-log-heading" className="text-xl font-semibold">Audit log</h2>
+        {(before || nextBefore) && <div role="group" aria-label="Audit history pages" className="flex items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={!before || audit.isPlaceholderData} onClick={() => setCursors((pages) => pages.slice(0, -1))}>Newer</Button>
+          <span className="text-xs text-muted" aria-live="polite">Page {cursors.length}</span>
+          <Button size="sm" variant="secondary" disabled={!nextBefore || audit.isPlaceholderData} onClick={() => setCursors((pages) => [...pages, nextBefore])}>Older</Button>
+        </div>}
+      </div>
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1 basis-56">
           <Input label="Search audit events" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Action, target, or actor" />
@@ -877,8 +889,8 @@ function AuditLog({ events }) {
         </div>
         <Button variant="ghost" onClick={clearFilters} disabled={!search && !outcome}>Clear filters</Button>
       </div>
-      <p className="my-3 text-xs text-muted" role="status">{visibleEvents.length} of {events.length} recent events</p>
-      {visibleEvents.length ? <div className="overflow-hidden rounded-[var(--radius-lg)] border">
+      <p className="my-3 text-xs text-muted" role="status">{audit.isLoading || audit.isPlaceholderData ? "Loading audit events" : audit.data ? `${visibleEvents.length} of ${events.length} ${before ? "events on this page" : "recent events"}` : ""}</p>
+      {audit.error ? <ErrorState error={audit.error} retry={audit.refetch} /> : audit.isLoading || audit.isPlaceholderData ? <LoadingState label="Reading audit history" /> : visibleEvents.length ? <div className="overflow-hidden rounded-[var(--radius-lg)] border">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[48rem] text-left text-sm">
             <thead className="bg-surface-muted text-xs text-muted">
@@ -912,7 +924,7 @@ function AuditLog({ events }) {
             </tbody>
           </table>
         </div>
-      </div> : <EmptyState icon={FileSearch} title={events.length ? "No matching audit events" : "No audit events yet"} description={events.length ? "Change or clear the filters to see more recent events." : "Account and deployment changes appear here as they happen."} />}
+      </div> : <EmptyState icon={FileSearch} title={events.length ? "No matching audit events" : "No audit events on this page"} description={events.length ? "Change or clear the filters, or check another page." : "Account and deployment changes appear in the audit log as they happen."} />}
     </section>
   );
 }
