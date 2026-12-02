@@ -811,9 +811,10 @@ export function ActivityPage() {
   if (audit.error || jobs.error) return <ErrorState error={audit.error || jobs.error} />;
   const operationalJobs = jobs.data.items.filter((job) => job.status !== "succeeded");
   const focusedJob = jobs.data.items.find((job) => job.id === focusedJobId);
-  const visibleJobs = [focusedJob, ...operationalJobs]
-    .filter((job, index, items) => job && items.findIndex((candidate) => candidate.id === job.id) === index)
-    .slice(0, 8);
+  const prioritizedJobs = focusedJob
+    ? [focusedJob, ...operationalJobs.filter((job) => job.id !== focusedJob.id)]
+    : operationalJobs;
+  const visibleJobs = prioritizedJobs.slice(0, 8);
   return (
     <div>
       <Header

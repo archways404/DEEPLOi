@@ -303,7 +303,7 @@ fn handle_request_with(
         HostOperation::Status => HostResponse::success(
             request.request_id,
             json!({
-                "helper_version":env!("CARGO_PKG_VERSION"),
+                "helper_version":crate::VERSION,
                 "protocol":HOST_PROTOCOL,
                 "socket":HOST_SOCKET,
                 "mutating":true,

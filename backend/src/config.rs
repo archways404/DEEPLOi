@@ -22,6 +22,7 @@ pub struct Config {
     pub setup_token: SecretString,
     pub demo_mode: bool,
     pub public_demo: bool,
+    pub full_setup: bool,
 }
 
 impl Config {
@@ -68,6 +69,7 @@ impl Config {
             setup_token: SecretString::from(setup_token),
             demo_mode,
             public_demo,
+            full_setup: !demo_mode && bool_var("DEPLJ_FULL_SETUP", false)?,
         })
     }
 }

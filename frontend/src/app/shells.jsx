@@ -15,7 +15,10 @@ export function AppGate() {
   if (auth.error) return <div className="mx-auto max-w-xl p-6"><ErrorState error={auth.error} /></div>
   if (auth.configured === false && location.pathname !== '/setup') return <Navigate to="/setup" replace />
   if (auth.configured === true && !auth.user && location.pathname !== '/login') return <Navigate to="/login" replace />
-  if (auth.user && ['/login', '/setup'].includes(location.pathname)) return <Navigate to="/dashboard" replace />
+  if (auth.user && ['/login', '/setup'].includes(location.pathname)) {
+    const destination = location.pathname === '/setup' && auth.setupDestination ? auth.setupDestination : '/dashboard'
+    return <Navigate to={destination} replace />
+  }
   if (auth.bootstrap?.public_demo && /^\/(?:settings|integrations|projects\/import|projects\/[^/]+\/(?:secrets|settings))\/?$/i.test(location.pathname)) {
     return <Navigate to="/dashboard" replace />
   }
@@ -98,7 +101,8 @@ export function AppLayout() {
 }
 
 function Brand({ inverse = false }) {
-  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v1.0.0</span></NavLink>
+  const version = useAuth().bootstrap?.version
+  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>{version && `v${version}`}</span></NavLink>
 }
 
 const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Variables'], ['settings', 'Settings']]

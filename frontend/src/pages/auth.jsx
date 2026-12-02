@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Box, CheckCircle2, Container, Database, GitBranch, Network, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Box, Check, ShieldCheck } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../app/providers'
 import { Button, ErrorState, Input } from '../components/ui'
@@ -16,12 +16,105 @@ export function AuthPage() {
   return <AuthShell eyebrow="Operator access" title="Deploy with evidence, not assumptions." description="Sign in to inspect builds, verify candidates, switch traffic, and recover failed work from one durable timeline."><div><p className="text-sm font-semibold text-accent">Welcome back</p><h2 className="mt-2 text-3xl font-semibold tracking-tight">Sign in</h2><p className="mt-2 text-sm leading-6 text-muted">Use the owner account created during initial setup.</p>{mutation.error && <div className="mt-5"><ErrorState error={mutation.error} /></div>}<form className="mt-7 grid gap-5" onSubmit={(event) => { event.preventDefault(); mutation.mutate() }}><Input label="Username" autoComplete="username" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} required /><Input label="Password" type="password" autoComplete="current-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required /><Button type="submit" size="lg" loading={mutation.isPending}>Sign in</Button></form></div></AuthShell>
 }
 
-const readiness = [[Database, 'SQLite control-plane state'], [Container, 'Local Docker and Compose'], [GitBranch, 'GitHub source connection'], [Network, 'Nginx UI routing authority'], [ShieldCheck, 'Encrypted credentials and owner auth']]
+const setupSteps = ['Owner account', 'Connection']
 
 export function SetupPage() {
   const auth = useAuth()
-  const defaults = auth.bootstrap?.defaults || {}
-  const [form, setForm] = useState({ setup_token: '', username: '', password: '', public_url: auth.bootstrap?.public_url || window.location.origin, host_address: defaults.host_address || '' })
-  const mutation = useMutation({ mutationFn: () => api('/setup', { method: 'POST', body: form }), onSuccess: auth.completeAuth })
-  return <AuthShell eyebrow="First-run setup" title="Establish a trusted deployment boundary." description="Claim this installation with its out-of-band token, create the owner, then complete readiness checks inside the console."><div><p className="text-sm font-semibold text-accent">Installation setup</p><h2 className="mt-2 text-3xl font-semibold tracking-tight">Create the owner</h2><p className="mt-2 text-sm leading-6 text-muted">DEPLj starts with one owner. Additional roles are modeled but not exposed in this release.</p><ul className="my-6 grid gap-2 text-sm text-muted">{readiness.map(([Icon, text]) => <li key={text} className="flex items-center gap-2"><CheckCircle2 className="size-4 text-accent" /><Icon className="size-4" />{text}</li>)}</ul>{mutation.error && <ErrorState error={mutation.error} />}<form className="mt-6 grid gap-4" onSubmit={(event) => { event.preventDefault(); mutation.mutate() }}><Input label="First-run setup token" type="password" autoComplete="one-time-code" hint="Use the token supplied in the stack configuration. It is never stored in the browser." value={form.setup_token} onChange={(event) => setForm({ ...form, setup_token: event.target.value })} required minLength={24} /><Input label="Owner username" autoComplete="username" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} required minLength={3} /><Input label="Owner password" type="password" autoComplete="new-password" hint="Use at least 12 characters." value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required minLength={12} /><Input label="Public URL" type="url" hint="Used for GitHub callbacks and webhooks." value={form.public_url} onChange={(event) => setForm({ ...form, public_url: event.target.value })} required /><Input label="Deployment host address" hint="Use the LAN or VPN address reachable from Nginx UI, not 127.0.0.1." value={form.host_address} onChange={(event) => setForm({ ...form, host_address: event.target.value })} required /><Button type="submit" size="lg" loading={mutation.isPending}>Create owner and continue</Button></form></div></AuthShell>
+  const fullSetup = Boolean(auth.bootstrap?.full_setup)
+  const [step, setStep] = useState(0)
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordError, setPasswordError] = useState(false)
+  const heading = useRef(null)
+  const [form, setForm] = useState({
+    setup_token: '',
+    username: '',
+    password: '',
+    public_url: auth.bootstrap?.public_url || window.location.origin,
+    host_address: auth.bootstrap?.defaults?.host_address || '',
+  })
+  const mutation = useMutation({
+    mutationFn: () => api('/setup', { method: 'POST', body: form }),
+    onSuccess: (session) => {
+      auth.completeAuth({
+        ...session,
+        bootstrap: {
+          ...auth.bootstrap,
+          configured: true,
+          public_url: form.public_url.trim(),
+          defaults: { ...auth.bootstrap?.defaults, host_address: form.host_address.trim() },
+        },
+      })
+    },
+  })
+
+  useEffect(() => { heading.current?.focus() }, [step])
+
+  function update(field, value) {
+    setForm((current) => ({ ...current, [field]: value }))
+    if (field === 'password') setPasswordError(false)
+  }
+
+  function submit(event) {
+    event.preventDefault()
+    if (step === 0) {
+      if (form.password !== confirmPassword) {
+        setPasswordError(true)
+        event.currentTarget.elements.namedItem('confirmPassword').focus()
+        return
+      }
+      setStep(1)
+      return
+    }
+    mutation.mutate()
+  }
+
+  return <AuthShell eyebrow={fullSetup ? 'DEPLj Full preview' : 'DEPLj Connect'}
+    title="Set up your deployment console."
+    description={fullSetup ? 'Create your owner account, then review and install a local Kubernetes cluster.' : 'Create the owner account and confirm how DEPLj reaches your deployment host.'}>
+    <ol className="mb-7 grid grid-cols-2 gap-3" aria-label="Setup progress">
+      {setupSteps.map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined}
+        className={`flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-xs font-semibold ${index === step ? 'border-accent bg-accent-soft text-accent-strong' : 'text-muted'}`}>
+        <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-inset font-mono" aria-hidden="true">
+          {index < step ? <Check className="size-3.5" /> : index + 1}
+        </span>
+        {label}
+      </li>)}
+    </ol>
+
+    <h2 ref={heading} tabIndex={-1} className="text-3xl font-semibold tracking-tight">
+      {step === 0 ? 'Create your owner account' : 'Confirm your connection'}
+    </h2>
+    <p className="mt-2 text-sm leading-6 text-muted">
+      {step === 0 ? 'Use the first-run token from your installation to claim this console.' : 'Confirm the console URL and the address of the machine that runs DEPLj.'}
+    </p>
+
+    {mutation.error && <div className="mt-5"><ErrorState error={mutation.error} /></div>}
+    <form className="mt-6 grid gap-4" onSubmit={submit}>
+      {step === 0 ? <>
+        <Input label="First-run setup token" type="password" autoComplete="one-time-code" value={form.setup_token}
+          onChange={(event) => update('setup_token', event.target.value)} required minLength={24} maxLength={256} />
+        <Input label="Owner username" autoComplete="username" value={form.username}
+          onChange={(event) => update('username', event.target.value)} required minLength={3} maxLength={64} />
+        <Input label="Owner password" type="password" autoComplete="new-password" hint="Use at least 12 characters."
+          value={form.password} onChange={(event) => update('password', event.target.value)} required minLength={12} maxLength={256} />
+        <Input label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password"
+          value={confirmPassword} onChange={(event) => { setConfirmPassword(event.target.value); setPasswordError(false) }}
+          error={passwordError ? 'Enter the same password again.' : undefined} required />
+        <Button type="submit" size="lg">Continue<ArrowRight className="size-4" aria-hidden="true" /></Button>
+      </> : <>
+        <Input label="Public URL" type="url" hint="Use the HTTPS origin for your console, or a loopback HTTP URL for local access."
+          value={form.public_url} onChange={(event) => update('public_url', event.target.value)} required />
+        <Input label="Deployment host address" hint={fullSetup ? 'Use the host’s LAN IPv4 address for the local Kubernetes node.' : 'Use the LAN or VPN IPv4 address reachable by your ingress proxy.'}
+          value={form.host_address} onChange={(event) => update('host_address', event.target.value)} required />
+        {fullSetup && <p className="flex items-start gap-2 rounded-[var(--radius-sm)] border bg-surface p-3 text-xs leading-5 text-muted">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden="true" />
+          Next you’ll review the k3s install plan before DEPLj starts the host service.
+        </p>}
+        <div className="grid gap-3 sm:grid-cols-[auto_1fr]">
+          <Button type="button" variant="secondary" size="lg" disabled={mutation.isPending} onClick={() => setStep(0)}><ArrowLeft className="size-4" aria-hidden="true" />Back</Button>
+          <Button type="submit" size="lg" loading={mutation.isPending}>Create owner and continue</Button>
+        </div>
+      </>}
+    </form>
+  </AuthShell>
 }

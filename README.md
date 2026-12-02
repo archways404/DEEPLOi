@@ -60,4 +60,5 @@ Use [compose.demo.yaml](compose.demo.yaml) with a published or locally built DEP
 | [Architecture](docs/architecture.md) | Control plane, release lifecycle, and runtime boundaries |
 | [Development](docs/development.md) | Local development, CI checks, and acceptance testing |
 | [DEPLj Full preview](docs/deplj-full.md) | Guided installation of k3s on a Linux host |
+| [Install the Full bundle](deploy/full/README.md#install-from-the-bundle) | Host installer, owner setup, and bundled k3s |
 | [Release checklist](docs/release-checklist.md) | Release status and acceptance evidence |

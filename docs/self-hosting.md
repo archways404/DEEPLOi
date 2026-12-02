@@ -50,7 +50,7 @@ For private packages, authenticate to `ghcr.io` with a GitHub account that has p
    ```
 
 4. Route your HTTPS URL to the published port and restrict direct access. If your proxy runs directly on the same host, set `DEPLJ_PUBLISH_ADDRESS=127.0.0.1`.
-5. Open the configured URL, enter the setup token, and create the owner account. In **Settings**, review **Readiness and recovery** before promoting a release.
+5. Open the configured URL, enter the setup token, and create the owner account. Confirm the console URL and deployment host address on the next step. In **Settings**, review **Readiness and recovery** before promoting a release.
 
 The Docker socket grants root-equivalent authority over its host. Run the control plane inside your administrative trust boundary and restrict the managed workload ports to the ingress hosts that need them. When an advertised address differs from the Docker bind address, set `DEPLJ_DOCKER_BIND_ADDRESS` explicitly and firewall the managed range.
 
