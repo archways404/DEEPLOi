@@ -2,6 +2,13 @@
 
 Connect runs on a Docker host and can use the local engine, a configured remote Docker context, or an existing Kubernetes cluster. This guide assumes Docker Engine, the Compose plugin, OpenSSL for generating setup credentials, and a TLS reverse proxy for the control plane.
 
+## Runtime requirements
+
+| Runtime | What Connect uses |
+| --- | --- |
+| Local Docker | The image ships the Docker CLI and Compose plugin. The supplied stacks mount `/var/run/docker.sock` so DEPLj can reach the host’s running Docker daemon. An isolated container started without that mount can run the console, but its local Docker destination will show as unavailable. |
+| Kubernetes | The image ships `kubectl`. Bring a running cluster and connect it with a kubeconfig whose HTTPS endpoint is reachable from the DEPLj container. For a guided k3s installation on a dedicated Linux host, see the [DEPLj Full preview](deplj-full.md). |
+
 ## Choose an image
 
 The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. Set `DEPLJ_IMAGE` to the release channel, version, or digest you want to run.
