@@ -93,6 +93,7 @@ try {
     await controls.getByRole('button', { name: 'Create k3s cluster' }).click()
     return { controls, group, id: `project-k3s-${group}` }
   }
+  const dedicatedContainer = (group) => docker('ps', '-aq', '--filter', `label=io.deplj.bundle=${project}`, '--filter', `label=io.deplj.project-k3s=${group}`)
   async function connectDedicatedCluster({ controls, group, id }) {
     const connect = controls.getByRole('button', { name: 'Connect cluster', exact: true })
     await expect(connect).toBeVisible({ timeout: 150_000 })
@@ -100,7 +101,7 @@ try {
     await expect(controls.getByText('Connected. Choose this cluster', { exact: false })).toBeVisible({ timeout: 30_000 })
     const { items } = await (await client.get('/api/clusters')).json()
     assert.equal(items.find((item) => item.id === id)?.project_group_id, group)
-    const container = docker('ps', '-q', '--filter', `label=io.deplj.bundle=${project}`, '--filter', `label=io.deplj.project-k3s=${group}`)
+    const container = dedicatedContainer(group)
     assert.match(container, /^[a-f0-9]+$/)
     assert.equal(docker('port', container), '')
     return container
@@ -153,12 +154,12 @@ try {
 
 
   await first.controls.getByRole('button', { name: 'Stop cluster' }).click()
-  await expect.poll(() => running(firstContainer), { timeout: 50_000 }).toBe('false')
+  await expect.poll(() => dedicatedContainer(first.group), { timeout: 50_000 }).toBe('')
   assert.equal(running(secondContainer), 'true')
   await first.controls.getByRole('button', { name: 'Start cluster' }).click()
   await expect.poll(() => {
     try {
-      return kubectl(firstContainer, 'get', deployment, '--namespace=deplj-project', '-o', 'name')
+      return kubectl(dedicatedContainer(first.group), 'get', deployment, '--namespace=deplj-project', '-o', 'name')
     } catch { return '' }
   }, { timeout: 90_000 }).toBe(deployment)
   console.log('Two project k3s clusters ran independently. An application deployed to its assigned cluster and survived a stop and start.')

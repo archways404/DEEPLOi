@@ -63,32 +63,39 @@ while true; do
     case "$desired" in running|stopped) ;; *) continue ;; esac
     ids=$(docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.project-k3s=$suffix")
     case "$ids" in
-      '')
-        rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
-        if [ "$desired" = stopped ]; then
-          write_state "$service" stopped
-          continue
-        fi
-        network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=default")
-        case "$network" in
-          ''|*[!0-9a-f]*) write_state "$service" unavailable; continue ;;
-        esac
-        write_state "$service" provisioning
-        container_name="$project-$service"
-        ids=$(docker run -d --privileged --restart unless-stopped \
-          --name "$container_name" --hostname "$service" --network "$network" --network-alias "$service" \
-          --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \
-          --mount "type=volume,source=$container_name-data,target=/var/lib/rancher/k3s" \
-          --mount "type=volume,source=$container_name-node,target=/etc/rancher/node" \
-          "$BUNDLED_K3S_IMAGE" server --disable=traefik,servicelb --tls-san="$service") || {
-          write_state "$service" failed
-          continue
-        }
-        ;;
       *[!0-9a-f]*) write_state "$service" unavailable; continue ;;
     esac
+    if [ "$desired" = stopped ]; then
+      if [ -n "$ids" ]; then
+        # Releasing the container also releases its private network endpoint.
+        # The next start uses the same server and node volumes.
+        docker stop "$ids" >/dev/null || true
+        docker rm -f "$ids" >/dev/null || { write_state "$service" failed; continue; }
+      fi
+      rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
+      write_state "$service" stopped
+      continue
+    fi
+    if [ -z "$ids" ]; then
+      rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
+      network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=default")
+      case "$network" in
+        ''|*[!0-9a-f]*) write_state "$service" unavailable; continue ;;
+      esac
+      write_state "$service" provisioning
+      container_name="$project-$service"
+      ids=$(docker run -d --privileged --restart unless-stopped --stop-timeout 20 \
+        --name "$container_name" --hostname "$service" --network "$network" --network-alias "$service" \
+        --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \
+        --mount "type=volume,source=$container_name-data,target=/var/lib/rancher/k3s" \
+        --mount "type=volume,source=$container_name-node,target=/etc/rancher/node" \
+        "$BUNDLED_K3S_IMAGE" server --disable=traefik,servicelb --tls-san="$service") || {
+        write_state "$service" failed
+        continue
+      }
+    fi
     reconcile_container "$service" "$ids" "$desired"
-    if [ "$desired" = running ] && [ "$(cat "$service.state")" = running ]; then
+    if [ "$(cat "$service.state")" = running ]; then
       if [ ! -s "$service.kubeconfig" ] &&
         (docker exec "$ids" kubectl --request-timeout=3s get namespace deplj-project >/dev/null 2>&1 ||
           docker exec "$ids" kubectl --request-timeout=3s create namespace deplj-project >/dev/null 2>&1) &&
