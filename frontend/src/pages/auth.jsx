@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { ArrowLeft, ArrowRight, Box, Check, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ShieldCheck } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../app/providers'
 import { Button, ErrorState, Input } from '../components/ui'
 
 function AuthShell({ eyebrow, title, description, children }) {
-  return <main className="grid min-h-screen bg-canvas lg:grid-cols-[minmax(0,1.05fr)_minmax(28rem,0.95fr)]"><section className="hidden border-r bg-surface p-12 lg:flex lg:flex-col lg:justify-between"><div className="flex items-center gap-2 font-semibold"><span className="grid size-9 place-items-center rounded-[var(--radius-sm)] bg-accent text-canvas"><Box className="size-5" /></span>DEPLj</div><div className="max-w-2xl"><p className="text-sm font-semibold text-accent">{eyebrow}</p><h1 className="mt-4 max-w-[14ch] text-5xl font-semibold leading-[1.05] tracking-[-0.04em]">{title}</h1><p className="mt-5 max-w-xl text-lg leading-8 text-muted">{description}</p></div><p className="text-xs leading-5 text-muted">Administrative control plane. Docker socket access is root-equivalent host access. Keep this service authenticated and behind TLS.</p></section><section className="grid place-items-center p-5 sm:p-10"><div className="w-full max-w-md"><div className="mb-8 flex items-center gap-2 font-semibold lg:hidden"><span className="grid size-9 place-items-center rounded-[var(--radius-sm)] bg-accent text-canvas"><Box className="size-5" /></span>DEPLj</div>{children}</div></section></main>
+  return <main className="grid min-h-screen bg-canvas lg:grid-cols-[minmax(0,1.05fr)_minmax(28rem,0.95fr)]"><section className="hidden border-r bg-surface p-12 lg:flex lg:flex-col lg:justify-between"><div className="flex items-center gap-2 font-semibold"><img src="/deplj-logo.png" alt="" width="36" height="36" className="size-9 shrink-0" />DEPLj</div><div className="max-w-2xl"><p className="text-sm font-semibold text-accent">{eyebrow}</p><h1 className="mt-4 max-w-[14ch] text-5xl font-semibold leading-[1.05] tracking-[-0.04em]">{title}</h1><p className="mt-5 max-w-xl text-lg leading-8 text-muted">{description}</p></div><p className="text-xs leading-5 text-muted">Administrative control plane. Docker socket access is root-equivalent host access. Keep this service authenticated and behind TLS.</p></section><section className="grid place-items-center p-5 sm:p-10"><div className="w-full max-w-md"><div className="mb-8 flex items-center gap-2 font-semibold lg:hidden"><img src="/deplj-logo.png" alt="" width="36" height="36" className="size-9 shrink-0" />DEPLj</div>{children}</div></section></main>
 }
 
 export function AuthPage() {
