@@ -46,6 +46,8 @@ The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integra
 
 ## Skip CI for a documentation-only commit
 
+For a pull request that changes only `docs/` or the root README, changelog, contributor guide, security policy, or TODO, CI skips the Docker image build and both image smoke tests. Backend and frontend checks still run. A pull request that also changes code, configuration, or workflow files still builds the image.
+
 For a one-off edit limited to documentation, add `[skip ci]` to the commit message.
 
 ```sh
