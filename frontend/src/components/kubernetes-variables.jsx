@@ -2,7 +2,9 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Braces, Plus, Trash2 } from 'lucide-react'
 import { Button, ErrorState, Input, Textarea } from './ui'
 
-export function KubernetesVariables({ components, variables, editing, readOnly, disabled, mutation, onEdit, onCancel, onReview }) {
+const originLabels = { group_default: 'Project default', group_branch: 'Project branch', project_default: 'Source default', project_branch: 'Source branch' }
+
+export function KubernetesVariables({ components, variables, inherited, editing, readOnly, disabled, mutation, onEdit, onCancel, onReview }) {
   const heading = useId()
   const editButtons = useRef(new Map())
   const previous = useRef(null)
@@ -22,10 +24,14 @@ export function KubernetesVariables({ components, variables, editing, readOnly, 
       {components.map((component) => {
         const bindings = variables?.[component.name]
         const names = [...Object.keys(bindings?.environment || {}), ...(bindings?.secrets || []).map((secret) => secret.env)]
+        const defaults = Object.entries(inherited?.[component.name] || {})
         return <li key={component.name} className="grid min-w-0 gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
           <div className="min-w-0">
             <p className="break-all font-mono text-sm font-semibold">{component.name}</p>
-            <p className="mt-1 break-words text-xs text-muted">{names.length ? names.join(', ') : 'No variables configured'}</p>
+            <p className="mt-1 break-words text-xs text-muted">{names.length ? names.join(', ') : defaults.length ? 'No component overrides' : 'No variables configured'}</p>
+            {defaults.length > 0 && <ul className="mt-2 flex flex-wrap gap-2" aria-label="Inherited variables">
+              {defaults.map(([name, origin]) => <li key={name} className="max-w-full break-words rounded border bg-surface px-2 py-1 text-xs"><code>{name}</code> <span className="text-muted">{originLabels[origin]}</span></li>)}
+            </ul>}
           </div>
           {!readOnly && editing !== component.name && <Button ref={(node) => {
             if (node) editButtons.current.set(component.name, node)

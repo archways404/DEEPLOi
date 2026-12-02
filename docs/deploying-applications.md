@@ -50,7 +50,11 @@ Connect an existing cluster in **Kubernetes** or open the local k3s preview from
 
 After **Validate and render**, open **Environment variables → Edit variables** for a component. Add plain settings or reference an existing Kubernetes Secret by name and key in the application’s namespace. **Update plan** refreshes the generated YAML and secret prerequisites. **Apply to cluster** deploys the reviewed changes. Plain values appear in the generated YAML.
 
-For deployments driven by a Git branch, define each component’s `environment` and `secrets` in that branch’s `deplj.yaml`. The branch review shows the variable names as committed. Use **Edit as draft** for a manual override. Migration jobs take their settings from the manifest.
+To share settings, open **Project variables** on the project page or **Variables → Source and branch variables** on a source, and select **Kubernetes**. Leave the branch blank for defaults or enter an exact branch name. These variables apply to service components in Kubernetes environments linked to that project or source. A Secret reference must exist in each destination namespace that uses it.
+
+The planner shows inherited names and their origin. Each component’s `environment` and `secrets` take precedence, followed by source branch, project branch, source defaults, and project defaults. Migration jobs take their settings from the manifest.
+
+Manual plans use the environment’s configured branch. If a scope edit changes the generated resources, validate the plan again before applying. Git reviews snapshot the inherited values when they’re prepared. Prepare a new review to pick up later edits, or use **Edit as draft** to make a manual plan. Standalone applications use variables defined in their manifest.
 
 DEPLj asks the cluster for a server-side dry run before applying with a dedicated field manager. Ownership conflicts prevent application. Review the app’s ServiceAccount, quotas, resource defaults, network policy, and Secret prerequisites in the plan. See [namespace isolation](kubernetes-isolation.md) and [component scaling](kubernetes-scaling.md).
 

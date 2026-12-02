@@ -26,14 +26,14 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
   const [editingVariables, setEditingVariables] = useState(null)
   const [variablesReview, setVariablesReview] = useState(null)
   const plan = useMutation({
-    mutationFn: async (manifest) => ({ manifest, plan: await queries.applicationPlan(manifest) }),
+    mutationFn: async (manifest) => ({ manifest, plan: await queries.applicationPlan(manifest, environmentId) }),
   })
   const apply = useMutation({
     mutationFn: async ({ id, document }) => {
       if (publicDemo) return { simulated: true }
       return gitReview
-        ? queries.applyBranchReview(id, environmentId, gitReview.id)
-        : queries.applyApplication(id, document, environmentId)
+        ? queries.applyBranchReview(id, environmentId, gitReview.id, currentPlan.manifest_hash)
+        : queries.applyApplication(id, document, environmentId, currentPlan.manifest_hash)
     },
     onSuccess: (_data, { id }) => {
       if (publicDemo) return
@@ -42,7 +42,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     },
   })
   const scaling = useMutation({
-    mutationFn: (update) => queries.updateApplicationScaling(document, update),
+    mutationFn: (update) => queries.updateApplicationScaling(document, update, environmentId),
     onSuccess: (data) => {
       setManifest(data.manifest)
       setMode('manifest')
@@ -53,7 +53,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     },
   })
   const variables = useMutation({
-    mutationFn: (update) => queries.updateApplicationVariables(document, update),
+    mutationFn: (update) => queries.updateApplicationVariables(document, update, environmentId),
     onSuccess: (data) => {
       setManifest(data.manifest)
       setMode('manifest')
@@ -167,7 +167,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
 
       {(plan.error || scaling.error || apply.error) && <ErrorState error={plan.error || scaling.error || apply.error} />}
       {currentPlan && <>
-        <KubernetesVariables components={currentPlan.components} variables={currentPlan.component_variables} editing={editingVariables} readOnly={Boolean(gitReview)} disabled={busy} mutation={variables}
+        <KubernetesVariables components={currentPlan.components} variables={currentPlan.component_variables} inherited={currentPlan.inherited_variables} editing={editingVariables} readOnly={Boolean(gitReview)} disabled={busy} mutation={variables}
           onEdit={setEditingVariables} onCancel={() => { setEditingVariables(null); variables.reset() }} onReview={variables.mutate} />
         {variablesReview && !apply.isSuccess && <p role="status" className="rounded-[var(--radius-sm)] bg-success-soft p-3 text-sm text-success">Variables updated in the plan. Apply to deploy the changes.</p>}
         <PlanResult plan={currentPlan} />

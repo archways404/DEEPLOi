@@ -68,7 +68,7 @@ try {
   async function api(path, method = 'GET', data) {
     const result = await client.fetch(`/api${path}`, { method, headers, data })
     assert.ok(result.ok(), `${method} ${path} returned ${result.status()}: ${await result.text()}`)
-    return result.json()
+    return result.status() === 204 ? undefined : result.json()
   }
   const address = process.env.DEPLJ_BRANCH_K3S_ADDRESS || docker('port', lab, '6443/tcp')
   const kubeconfig = docker('exec', lab, 'cat', '/etc/rancher/k3s/k3s.yaml').replace('https://127.0.0.1:6443', `https://${address}`)
@@ -143,6 +143,20 @@ try {
   assert.equal(created.kubernetes_namespace, dev.namespace)
   assert.equal(created.runtime_engine, 'kubernetes')
   dev.id = created.id
+  await page.goto(`/projects/groups/${group.id}`)
+  await page.getByRole('button', { name: 'Project variables', exact: true }).click()
+  await page.getByRole('button', { name: 'Runtime Docker / Compose' }).click()
+  await page.getByRole('option', { name: 'Kubernetes', exact: true }).getByRole('button').click()
+  await page.getByLabel('Scoped variable name').fill('PROJECT_MODE')
+  await page.getByLabel('Scoped variable value').fill('production-default')
+  await page.getByRole('button', { name: 'Save scoped variable' }).click()
+  await expect(page.getByText('Variable saved.', { exact: true })).toBeVisible()
+  const projectScope = `/kubernetes-variable-scopes/project-group/${group.id}`
+  const sourceScope = `/kubernetes-variable-scopes/project/${source.id}`
+  await api(`${projectScope}/PROJECT_MODE?branch=refs%2Fheads%2Fdev`, 'PUT', { kind: 'plain', value: 'development-project' })
+  await api(`${sourceScope}/PROJECT_MODE?branch=dev`, 'PUT', { kind: 'plain', value: 'development-source' })
+  await api(`${projectScope}/API_URL`, 'PUT', { kind: 'plain', value: 'overridden-by-deplj-yaml' })
+  await api(`${projectScope}/SHARED_TOKEN`, 'PUT', { kind: 'secret', secret: 'runtime', key: 'token' })
   await page.goto(`/projects/${source.id}/settings`)
   const settings = page.getByRole('heading', { name: 'GitHub push webhook' })
   await expect(settings).toBeVisible()
@@ -183,6 +197,20 @@ try {
   const devReview = (await list(dev))[0]
   assert.equal(devReview.commit_sha, dev.sha)
   assert.equal((await client.get(`/api/environments/${prod.id}/branch-reviews/${devReview.id}`)).status(), 409)
+  await expect(planner.getByText('Source branch', { exact: true })).toBeVisible()
+  const applyPath = `/clusters/${cluster.id}/applications/apply`
+  const manual = { environment_id: dev.id, manifest: await readFile(`${fixture}/deplj.yaml`, 'utf8') }
+  const manualPlan = await api('/applications/plan', 'POST', manual)
+  assert.equal(manualPlan.inherited_variables.app.PROJECT_MODE, 'project_branch')
+  assert.equal(manualPlan.inherited_variables.app.API_URL, undefined)
+  assert.ok(manualPlan.manifest_yaml.includes('development-source'))
+  await api(`${sourceScope}/PROJECT_MODE?branch=dev`, 'DELETE')
+  const refreshedPlan = await api('/applications/plan', 'POST', manual)
+  assert.equal(refreshedPlan.inherited_variables.app.PROJECT_MODE, 'group_branch')
+  assert.ok(refreshedPlan.manifest_yaml.includes('development-project'))
+  assert.equal((await client.post(`/api${applyPath}`, { headers, data: {
+    ...manual, plan_hash: manualPlan.manifest_hash,
+  } })).status(), 409)
   await planner.getByRole('button', { name: 'Apply to cluster' }).click()
   await expect(planner.getByText('Application queued', { exact: true })).toBeVisible()
 
@@ -193,7 +221,7 @@ try {
   assert.ok(prodPlan.manifest.includes(prod.value))
   assert.ok(!prodPlan.manifest.includes(dev.value))
   assert.ok(!prodPlan.manifest.includes('disposable-value'))
-  const applyPath = `/clusters/${cluster.id}/applications/apply`
+  assert.ok(!prodPlan.plan.manifest_yaml.includes('disposable-value'))
   assert.equal((await client.post(`/api${applyPath}`, { headers, data: {
     environment_id: prod.id, branch_review_id: devReview.id,
   } })).status(), 409)
@@ -208,18 +236,32 @@ try {
         const vars = deployment.spec.template.spec.containers[0].env
         assert.equal(vars.find((entry) => entry.name === 'API_URL').value, environment.value)
         assert.deepEqual(vars.find((entry) => entry.name === 'API_TOKEN').valueFrom.secretKeyRef, { name: 'runtime', key: 'token' })
+        assert.deepEqual(vars.find((entry) => entry.name === 'SHARED_TOKEN').valueFrom.secretKeyRef, { name: 'runtime', key: 'token' })
+        const pod = kubectl('get', 'pods', '-n', environment.namespace, '-l', 'app.kubernetes.io/component=app', '-o', 'jsonpath={.items[0].metadata.name}')
+        const expectedMode = environment === dev ? 'development-source' : 'production-default'
+        assert.equal(kubectl('exec', '-n', environment.namespace, pod, '--', 'printenv', 'PROJECT_MODE'), expectedMode)
+        assert.equal(kubectl('exec', '-n', environment.namespace, pod, '--', 'sh', '-c', 'test "$SHARED_TOKEN" = disposable-value'), '')
       }
       break
     }
     assert.ok(attempt < 89, 'Both applications should reach Ready')
     await setTimeout(1000)
   }
+  assert.equal((await client.post(`/api${applyPath}`, { headers, data: { manifest: manual.manifest } })).status(), 409)
+  const manualApply = await api(applyPath, 'POST', { ...manual, plan_hash: refreshedPlan.manifest_hash })
+  await expect.poll(async () => {
+    const application = (await api(`/clusters/${cluster.id}/applications`)).items.find((item) => item.environment_id === dev.id)
+    return application?.job_id === manualApply.job_id ? application.status : null
+  }, { timeout: 90_000 }).toBe('ready')
+  const devPods = JSON.parse(kubectl('get', 'pods', '-n', dev.namespace, '-l', 'app.kubernetes.io/component=app', '-o', 'json'))
+  const currentPod = devPods.items.find((pod) => !pod.metadata.deletionTimestamp)
+  assert.equal(kubectl('exec', '-n', dev.namespace, currentPod.metadata.name, '--', 'printenv', 'PROJECT_MODE'), 'development-project')
   await api(`/environments/${dev.id}/branch`, 'PUT', { branch_pattern: 'develop' })
   assert.equal((await list(dev)).length, 0)
   assert.equal((await client.post(`/api${applyPath}`, { headers, data: {
     environment_id: dev.id, branch_review_id: devReview.id,
   } })).status(), 409)
-  console.log('Atomic Kubernetes import, branch review, immutable apply, separate values, and stale-review rejection passed')
+  console.log('Kubernetes pods received the reviewed project and branch variables. Component overrides won, a stale manual plan was rejected, and the prepared Git review held its original values.')
 } finally {
   await browser.close()
   for (const namespace of namespaces) kubectl('delete', 'namespace', namespace, '--ignore-not-found', '--wait=false')
