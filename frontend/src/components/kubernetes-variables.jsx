@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Braces, Plus, Trash2 } from 'lucide-react'
 import { Button, ErrorState, Input, Textarea } from './ui'
+import { KubernetesVariableImport } from './kubernetes-variable-import'
 
 const originLabels = { group_default: 'Project default', group_branch: 'Project branch', project_default: 'Source default', project_branch: 'Source branch' }
 
@@ -37,14 +38,14 @@ export function KubernetesVariables({ components, variables, inherited, editing,
             if (node) editButtons.current.set(component.name, node)
             else editButtons.current.delete(component.name)
           }} type="button" size="sm" variant="secondary" disabled={disabled || Boolean(editing)} onClick={() => onEdit(component.name)}>Edit variables<span className="sr-only"> for {component.name}</span></Button>}
-          {editing === component.name && <VariableForm className="sm:col-span-2" bindings={bindings} component={component.name} mutation={mutation} onCancel={onCancel} onReview={onReview} />}
+          {editing === component.name && <VariableForm className="sm:col-span-2" bindings={bindings} inherited={inherited?.[component.name]} component={component.name} mutation={mutation} onCancel={onCancel} onReview={onReview} />}
         </li>
       })}
     </ul>
   </section>
 }
 
-function VariableForm({ className, bindings, component, mutation, onCancel, onReview }) {
+function VariableForm({ className, bindings, inherited, component, mutation, onCancel, onReview }) {
   const [rows, setRows] = useState(() => [
     ...Object.entries(bindings?.environment || {}).map(([name, value]) => ({ name, value, kind: 'value' })),
     ...(bindings?.secrets || []).map(({ env, secret, key }) => ({ name: env, secret, key, kind: 'secret' })),
@@ -69,6 +70,21 @@ function VariableForm({ className, bindings, component, mutation, onCancel, onRe
 
   function update(id, field, value) {
     setRows((current) => current.map((row) => row.id === id ? { ...row, [field]: value } : row))
+  }
+
+  function importValues(items, close) {
+    const values = new Map(items.map(({ name, value }) => [name, value]))
+    const updated = rows.map((row) => {
+      if (row.kind !== 'value' || !values.has(row.name)) return row
+      const value = values.get(row.name)
+      values.delete(row.name)
+      return { ...row, value }
+    })
+    for (const [name, value] of values) {
+      updated.push({ id: nextId.current++, kind: 'value', name, value })
+    }
+    setRows(updated)
+    close()
   }
 
   function submit(event) {
@@ -100,6 +116,8 @@ function VariableForm({ className, bindings, component, mutation, onCancel, onRe
         <Button type="button" size="sm" variant="secondary" onClick={() => add('value')}><Plus className="size-4" aria-hidden="true" />Add plain value</Button>
         <Button type="button" size="sm" variant="secondary" onClick={() => add('secret')}><Plus className="size-4" aria-hidden="true" />Add Secret reference</Button>
       </div>
+      <KubernetesVariableImport existing={seen} secretNames={new Set(rows.filter(({ kind }) => kind === 'secret').map(({ name }) => name))}
+        inherited={inherited} disabled={submitting || duplicated.size > 0} onImport={importValues} />
       {mutation.error && <ErrorState error={mutation.error} />}
       <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
         <Button type="button" variant="secondary" onClick={onCancel}>Cancel edits</Button>

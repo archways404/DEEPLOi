@@ -148,15 +148,28 @@ try {
   await page.getByRole('button', { name: 'Runtime Docker / Compose' }).click()
   await page.getByRole('option', { name: 'Kubernetes', exact: true }).getByRole('button').click()
   await page.getByLabel('Scoped variable name').fill('PROJECT_MODE')
-  await page.getByLabel('Scoped variable value').fill('production-default')
+  await page.getByLabel('Scoped variable value').fill('before-import')
   await page.getByRole('button', { name: 'Save scoped variable' }).click()
   await expect(page.getByText('Variable saved.', { exact: true })).toBeVisible()
   const projectScope = `/kubernetes-variable-scopes/project-group/${group.id}`
   const sourceScope = `/kubernetes-variable-scopes/project/${source.id}`
-  await api(`${projectScope}/PROJECT_MODE?branch=refs%2Fheads%2Fdev`, 'PUT', { kind: 'plain', value: 'development-project' })
+  await page.getByRole('button', { name: 'Import .env' }).click()
+  await page.getByLabel('.env contents').fill('PROJECT_MODE=production-default\nFEATURE_FLAG="enabled"')
+  await expect(page.getByText('1 new, 1 to replace')).toBeVisible()
+  await page.getByRole('button', { name: 'Import variables' }).click()
+  await expect(page.getByText('Imported 2 variables.', { exact: true })).toBeVisible()
+  await api(`${projectScope}?branch=refs%2Fheads%2Fdev`, 'PUT', { items: [{ name: 'PROJECT_MODE', value: 'development-project' }] })
   await api(`${sourceScope}/PROJECT_MODE?branch=dev`, 'PUT', { kind: 'plain', value: 'development-source' })
   await api(`${projectScope}/API_URL`, 'PUT', { kind: 'plain', value: 'overridden-by-deplj-yaml' })
   await api(`${projectScope}/SHARED_TOKEN`, 'PUT', { kind: 'secret', secret: 'runtime', key: 'token' })
+  const rejectedImport = await client.put(`/api${projectScope}`, { headers, data: { items: [
+    { name: 'FEATURE_FLAG', value: 'should-rollback' },
+    { name: 'SHARED_TOKEN', value: 'should-not-replace-reference' },
+  ] } })
+  assert.equal(rejectedImport.status(), 409)
+  const savedVariables = (await api(projectScope)).items
+  assert.equal(savedVariables.find((item) => item.runtime_name === 'FEATURE_FLAG').binding.value, 'enabled')
+  assert.equal(savedVariables.find((item) => item.runtime_name === 'SHARED_TOKEN').binding.kind, 'secret')
   await page.goto(`/projects/${source.id}/settings`)
   const settings = page.getByRole('heading', { name: 'GitHub push webhook' })
   await expect(settings).toBeVisible()
@@ -240,6 +253,7 @@ try {
         const pod = kubectl('get', 'pods', '-n', environment.namespace, '-l', 'app.kubernetes.io/component=app', '-o', 'jsonpath={.items[0].metadata.name}')
         const expectedMode = environment === dev ? 'development-source' : 'production-default'
         assert.equal(kubectl('exec', '-n', environment.namespace, pod, '--', 'printenv', 'PROJECT_MODE'), expectedMode)
+        assert.equal(kubectl('exec', '-n', environment.namespace, pod, '--', 'printenv', 'FEATURE_FLAG'), 'enabled')
         assert.equal(kubectl('exec', '-n', environment.namespace, pod, '--', 'sh', '-c', 'test "$SHARED_TOKEN" = disposable-value'), '')
       }
       break

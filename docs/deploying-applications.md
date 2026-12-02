@@ -52,6 +52,8 @@ After **Validate and render**, open **Environment variables → Edit variables**
 
 To share settings, open **Project variables** on the project page or **Variables → Source and branch variables** on a source, and select **Kubernetes**. Leave the branch blank for defaults or enter an exact branch name. These variables apply to service components in Kubernetes environments linked to that project or source. A Secret reference must exist in each destination namespace that uses it.
 
+Use **Import .env** in either editor to preview up to 64 uppercase `NAME=value` assignments. Imports merge plain values and preserve existing Secret references in the edited scope. The component editor stages the changes for **Update plan**, while the scoped editor saves the batch together. Plain imports also let you override inherited values in a component.
+
 The planner shows inherited names and their origin. Each component’s `environment` and `secrets` take precedence, followed by source branch, project branch, source defaults, and project defaults. Migration jobs take their settings from the manifest.
 
 Manual plans use the environment’s configured branch. If a scope edit changes the generated resources, validate the plan again before applying. Git reviews snapshot the inherited values when they’re prepared. Prepare a new review to pick up later edits, or use **Edit as draft** to make a manual plan. Standalone applications use variables defined in their manifest.

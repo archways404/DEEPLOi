@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { Button, Card, Dialog, ErrorState, Input, LoadingState, SelectField, Textarea } from './ui'
+import { KubernetesVariableImport } from './kubernetes-variable-import'
 
 export function ScopedVariables({ scope, ownerId, title, initialRuntime = 'docker' }) {
   const [runtime, setRuntime] = useState(initialRuntime)
@@ -61,6 +62,11 @@ function ScopeEditor({ path, branch, kubernetes }) {
     mutationFn: (name) => api(`${path}/${encodeURIComponent(name)}${suffix}`, { method: 'DELETE' }),
     onSuccess: async () => { setRemoving(null); await refresh() },
   })
+  const importValues = useMutation({
+    gcTime: 0,
+    mutationFn: (items) => api(path + suffix, { method: 'PUT', body: { items } }),
+    onSuccess: refresh,
+  })
   return <section className="space-y-4 border-t pt-4" aria-label="Selected variable scope">
     <h3 className="break-all font-semibold">{branch ? `Branch ${branch}` : 'Defaults'}</h3>
     {variables.isLoading ? <LoadingState label="Loading saved variables" /> : variables.error ? <ErrorState error={variables.error} retry={variables.refetch} /> : variables.data.items.length ? (
@@ -72,6 +78,12 @@ function ScopeEditor({ path, branch, kubernetes }) {
         </div>
       </li>)}</ul>
     ) : <p className="text-sm text-muted">No values saved in this scope.</p>}
+    {kubernetes && variables.data && <KubernetesVariableImport
+      existing={new Set(variables.data.items.map((item) => item.runtime_name))}
+      secretNames={new Set(variables.data.items.filter((item) => item.binding.kind === 'secret').map((item) => item.runtime_name))}
+      pending={importValues.isPending} error={importValues.error} disabled={save.isPending || remove.isPending}
+      onImport={(items, close) => importValues.mutate(items, { onSuccess: close })} />}
+    {importValues.isSuccess && <p role="status" className="text-sm text-success">Imported {importValues.data.count} variables.</p>}
     <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); if (!save.isPending) save.mutate() }}>
       <Input label="Scoped variable name" value={name} onChange={(event) => setName(event.target.value)} pattern={kubernetes ? '[A-Z_][A-Z0-9_]{0,127}' : '[A-Za-z_][A-Za-z0-9_]{0,127}'} maxLength={128} required autoComplete="off" disabled={save.isPending} />
       {kubernetes ? <>
