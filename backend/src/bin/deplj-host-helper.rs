@@ -18,7 +18,7 @@ async fn main() {
         [command, format] if command == "preflight" && format == "--json" => print_report(true),
         [command] if command == "version" => println!(
             "deplj-host-helper {} (k3s {K3S_VERSION}, protocol {HOST_PROTOCOL})",
-            env!("CARGO_PKG_VERSION")
+            deplj::VERSION
         ),
         [command] if command == "serve" => serve().await,
         [command, operation] if command == "request" && operation == "status" => {

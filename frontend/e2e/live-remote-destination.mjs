@@ -74,6 +74,8 @@ try {
   await page.getByLabel('First-run setup token').fill(setupToken)
   await page.getByLabel('Owner username').fill(username)
   await page.getByLabel('Owner password').fill(password)
+  await page.getByLabel('Confirm password').fill(password)
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
   await page.getByLabel('Deployment host address').fill(advertisedAddress)
   await page.getByRole('button', { name: 'Create owner and continue' }).click()
   await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor()

@@ -15,6 +15,8 @@ Environment=DEPLJ_BIND=127.0.0.1:8080
 Environment=DEPLJ_PUBLIC_URL=http://127.0.0.1:8080
 Environment=DEPLJ_DATA_DIR=/var/lib/deplj
 Environment=DEPLJ_FRONTEND_DIST=/opt/deplj/frontend/dist
+Environment=DEPLJ_FULL_SETUP=true
+Environment=PATH=/opt/deplj/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=DEPLJ_SETUP_TOKEN_FILE=%d/setup-token
 Environment=DEPLJ_MASTER_KEY_FILE=%d/master-key
 EnvironmentFile=-/etc/deplj/deplj.env

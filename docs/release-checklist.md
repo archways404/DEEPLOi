@@ -12,7 +12,7 @@ Historical checks below record evidence from earlier candidates. The Linux AMD64
 - [ ] Repeat the dependency and repository checks on the exact build and align the changelog, install documentation, image references, and release notes.
 - [ ] Record the registry platform list from a successful run. The workflow builds and smoke-tests Linux AMD64 and ARM64 separately before publishing the combined manifest.
 
-The [release workflow](../.github/workflows/release.yml) publishes main-branch builds and supports versioned release candidates such as `v1.0.0-rc.1`. Mark the stable release ready when the required checks pass on the exact commit being tagged.
+The [release workflow](../.github/workflows/release.yml) publishes the version specified in a `dev` to `main` pull request after merge. Version tags such as `v1.0.0-rc.1` also trigger publishing. Mark the stable release ready once the required checks pass on its exact commit.
 
 ## Automated gates
 

@@ -41,7 +41,14 @@ export function AuthProvider({ children }) {
     ...state,
     completeAuth(result) {
       setCsrfToken(result.csrf_token)
-      setState((current) => ({ ...current, configured: true, user: result.user, error: null }))
+      setState((current) => ({
+        ...current,
+        configured: true,
+        user: result.user,
+        error: null,
+        bootstrap: result.bootstrap ?? current.bootstrap,
+        setupDestination: result.bootstrap?.full_setup ? '/clusters?install=true' : null,
+      }))
     },
     async signOut() {
       if (state.bootstrap?.demo_mode) return

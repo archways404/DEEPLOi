@@ -32,8 +32,9 @@ trap cleanup EXIT
 url="http://$("${compose[@]}" port deplj 8080)"
 "${request[@]}" "$url/" | grep -F '<title>DEPLj</title>' >/dev/null
 "${request[@]}" "$url/health/ready" | jq -e '.database and .worker'
-"${request[@]}" "$url/api/bootstrap" | jq -e '
+"${request[@]}" "$url/api/bootstrap" | jq -e --arg version "${2:-}" '
     .product == "DEPLj" and .configured == false and .demo_mode == false
+    and ($version == "" or .version == $version)
     and .public_url == "http://127.0.0.1:8080"
     and .defaults == {"host_address":"127.0.0.1","port_start":23000,"port_end":23009}
 '

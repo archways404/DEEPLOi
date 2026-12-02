@@ -649,8 +649,49 @@ test('first-run setup accepts a valid origin and deployment address', async ({ p
   await page.getByLabel('First-run setup token').fill('a-test-only-first-run-token-value')
   await page.getByLabel('Owner username').fill('owner')
   await page.getByLabel('Owner password').fill('correct horse battery staple')
+  await page.getByLabel('Confirm password').fill('a different password')
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(page.getByText('Enter the same password again.')).toBeVisible()
+  await page.getByLabel('Confirm password').fill('correct horse battery staple')
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Confirm your connection' })).toBeVisible()
   await page.getByRole('button', { name: 'Create owner and continue' }).click()
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
+})
+
+test('first-run Full setup opens the reviewed k3s install with the claimed host address', async ({ page }) => {
+  await mockDashboard(page, false)
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, configured: false, full_setup: true } }))
+  await page.route('**/api/setup', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/managed-host/status', (route) => route.fulfill({ json: { available: true } }))
+  await page.goto('/setup')
+  await page.getByLabel('First-run setup token').fill('a-test-only-first-run-token-value')
+  await page.getByLabel('Owner username').fill('owner')
+  await page.getByLabel('Owner password').fill('correct horse battery staple')
+  await page.getByLabel('Confirm password').fill('correct horse battery staple')
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByLabel('Deployment host address').fill('192.0.2.42')
+  await page.getByRole('button', { name: 'Create owner and continue' }).click()
+  const installer = page.getByRole('dialog', { name: 'Install a DEPLj-managed local cluster' })
+  await expect(installer).toBeVisible()
+  await expect(installer.getByLabel('Advertise IPv4 address')).toHaveValue('192.0.2.42')
+})
+
+test('activity shows failed jobs with or without a focused job', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/audit', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [{
+    id: 'demo-job-failed', job_type: 'release.run', status: 'failed',
+    attempts: 2, max_attempts: 5, updated_at: '2026-01-01T10:00:00Z',
+    error_message: 'The sample image build failed.',
+  }] } }))
+
+  for (const suffix of ['', '?focus=missing-job', '?focus=demo-job-failed']) {
+    await page.goto(`/activity${suffix}`)
+    await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible()
+    await expect(page.getByText('The sample image build failed.')).toHaveCount(1)
+  }
 })
 
 test('an operator can follow traffic, routing, and combined runtime output', async ({ page }) => {

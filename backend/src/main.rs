@@ -49,7 +49,7 @@ async fn main() -> Result<()> {
     });
     let (events, _) = tokio::sync::broadcast::channel(512);
     let http = reqwest::Client::builder()
-        .user_agent(format!("DEPLj/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("DEPLj/{}", deplj::VERSION))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()?;

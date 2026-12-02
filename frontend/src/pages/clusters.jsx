@@ -11,7 +11,8 @@ import { scalingLabel } from '../lib/kubernetes-application'
 import { cn, formatTime, shortSha, titleCase } from '../lib/utils'
 
 export function ClustersPage() {
-  const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
+  const { bootstrap } = useAuth()
+  const publicDemo = Boolean(bootstrap?.public_demo)
   const [searchParams, setSearchParams] = useSearchParams()
   const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
   const environmentsQuery = useQuery({ queryKey: ['environments'], queryFn: queries.allEnvironments })
@@ -79,7 +80,7 @@ export function ClustersPage() {
     </>}
 
     <ConnectClusterDialog open={!publicDemo && connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
-    {fullOpen && <ManagedHostDialog open onClose={() => setFullOpen(false)} onRegistered={async (clusterId) => { await client.invalidateQueries({ queryKey: ['clusters'] }); setSelectedClusterId(clusterId) }} />}
+    {fullOpen && <ManagedHostDialog open initialAddress={bootstrap?.full_setup ? bootstrap.defaults?.host_address : undefined} onClose={() => setFullOpen(false)} onRegistered={async (clusterId) => { await client.invalidateQueries({ queryKey: ['clusters'] }); setSelectedClusterId(clusterId) }} />}
     <MetricsServerPlanDialog open={metricsPlanOpen} onClose={() => setMetricsPlanOpen(false)} query={metricsPlan} />
     <Dialog open={disconnectOpen} onClose={() => setDisconnectOpen(false)} title="Disconnect external cluster" description={`Remove ${selectedCluster?.name || 'this cluster'} from DEPLj without changing the Kubernetes control plane.`} destructive actions={<><Button variant="secondary" onClick={() => setDisconnectOpen(false)}>Keep connection</Button><Button variant="danger" loading={disconnect.isPending} onClick={() => disconnect.mutate(selectedId)}><Unplug className="size-4" aria-hidden="true" />Disconnect cluster</Button></>}>
       <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><p className="text-sm font-semibold">Workloads remain running</p><p className="mt-2 text-xs leading-5 text-muted">DEPLj removes the encrypted kubeconfig and its local application inventory. It does not delete namespaces, workloads, services, volumes, nodes, or the cluster itself.</p></div>{disconnect.error && <ErrorState error={disconnect.error} />}</div>
@@ -282,9 +283,9 @@ function GuideTerm({ term, detail }) {
   return <div><dt className="font-mono font-semibold text-foreground">{term}</dt><dd className="mt-1 leading-5 text-muted">{detail}</dd></div>
 }
 
-function ManagedHostDialog({ open, onClose, onRegistered }) {
+function ManagedHostDialog({ open, initialAddress, onClose, onRegistered }) {
   const status = useQuery({ queryKey: ['managed-host-status'], queryFn: queries.managedHostStatus, enabled: open, retry: false })
-  const [form, setForm] = useState({ name: 'Home k3s', node_name: 'deplj-home', advertise_address: '192.168.1.30' })
+  const [form, setForm] = useState({ name: 'Home k3s', node_name: 'deplj-home', advertise_address: initialAddress || '192.168.1.30' })
   const [clusterId] = useState(() => crypto.randomUUID())
   const [installConfirmation, setInstallConfirmation] = useState('')
   const prepare = useMutation({

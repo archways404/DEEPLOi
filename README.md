@@ -1,63 +1,92 @@
 <div align="center">
-  <img src="frontend/public/deplj-logo.png" width="72" alt="DEPLj logo">
+  <img src="frontend/public/deplj-logo.png" width="160" alt="DEPLj logo">
   <h1>DEPLj</h1>
-  <p>A self-hosted dashboard for deploying and operating applications on Docker and Kubernetes.</p>
-  <p><a href="#quick-start">Quick start</a> · <a href="#host-a-public-demo">Host a public demo</a> · <a href="#screenshots">Screenshots</a> · <a href="#documentation">Documentation</a></p>
+  <p><strong>A deployment engine for simpler self-hosting.</strong></p>
+  <p>Deploy from Git or container images to your own Docker hosts and Kubernetes clusters. Manage environments, check release health, and roll back from one place.</p>
+  <p><a href="https://github.com/archways404/DEPLj/releases/latest"><img src="https://img.shields.io/github/v/release/archways404/DEPLj?label=latest%20stable&amp;color=2563EB" alt="Latest stable release"></a></p>
+  <p>
+    <a href="#quick-start"><img src="https://img.shields.io/badge/Quick%20start-2563EB?style=for-the-badge" alt="Quick start"></a>
+    <a href="https://deplj-demo.k14net.org"><img src="https://img.shields.io/badge/Live%20demo-334155?style=for-the-badge" alt="Live demo"></a>
+    <a href="#screenshots"><img src="https://img.shields.io/badge/Screenshots-334155?style=for-the-badge" alt="Screenshots"></a>
+    <a href="#documentation"><img src="https://img.shields.io/badge/Documentation-334155?style=for-the-badge" alt="Documentation"></a>
+  </p>
 </div>
 
-![DEPLj overview showing project groups, recent releases, and deployment health](docs/screenshots/overview.png)
-
-Group Git repositories and container images into projects, give each environment its own branch and destination, and follow releases from build logs through rollout and health checks.
-
-- **Docker and Compose** — Build from Git or deploy a pinned image. Stage candidates, check readiness, and promote or roll back a release.
-- **Kubernetes** — Connect an existing cluster, review the resources in an application plan, and inspect workloads, scaling, and pod logs by namespace.
-- **Operations** — Follow failures in Issues, inspect runtime logs, and see how a route connects to its deployment.
-
-## Quick start
-
-### Explore the demo locally
-
-With Docker and the Compose plugin, run from the repository root. Once the GHCR image is available, start it with:
-
-```sh
-docker compose -f compose.demo.yaml up -d
-```
-
-To try the current checkout, build the image first:
-
-```sh
-docker build -t deplj:demo .
-DEPLJ_DEMO_IMAGE=deplj:demo docker compose -f compose.demo.yaml up -d --pull never
-```
-
-Open [localhost:8081](http://localhost:8081). On **Overview**, simulate a successful promotion or a failed build. In **Kubernetes → Plan application**, render a plan for the sample cluster and simulate a rollout. The demo opens as a guest with preloaded projects, logs, metrics, and routes.
-
-### Run DEPLj Connect
-
-Copy the [Portainer stack](deploy/portainer/compose.yaml) into a Docker Standalone stack and fill in the [environment template](deploy/portainer/.env.example). Set the image, public URL, Docker host IPv4, master key, and setup token. Open the configured URL to claim the owner account. The same application supports file-backed credentials through the root [Compose stack](compose.yaml).
-
-GitHub Actions publishes Linux AMD64 and ARM64 images to GHCR after a successful release run on `main`. Use a published tag or digest, or build from source. Connect handles real deployments to your Docker hosts and existing Kubernetes clusters. [Installation, registry access, and backups](docs/self-hosting.md)
-
-## Host a public demo
-
-Use [compose.demo.yaml](compose.demo.yaml) with a published or locally built DEPLj image. Set `DEPLJ_DEMO_PUBLIC_URL` to your HTTPS URL and point your reverse proxy at `127.0.0.1:8081`. The workspace uses seeded data and runs without a deployment worker, Docker socket, cluster credentials, or persistent database. Simulated actions change the current tab only. [Public demo configuration](docs/public-demo.md)
-
-## Screenshots
-
-| Project workspace | Kubernetes |
-| --- | --- |
-| [![A project grouping repositories, branches, and environments](docs/screenshots/project.png)](docs/screenshots/project.png) | [![Kubernetes cluster view with workload health, namespace selection, and a managed application](docs/screenshots/kubernetes.png)](docs/screenshots/kubernetes.png) |
-| Track sources and releases across environments. | Inspect workloads and scaling on a connected cluster. |
+[![DEPLj overview showing deployment health, project groups, and recent releases](docs/screenshots/overview.png)](docs/screenshots/overview.png)
 
 ## Documentation
 
-| Guide | Covers |
-| --- | --- |
-| [Self-host DEPLj Connect](docs/self-hosting.md) | Docker Compose, Portainer, credential setup, backups, and upgrades |
-| [Host a public demo](docs/public-demo.md) | Docker deployment, reverse proxy, and simulator behavior |
-| [Deploy an application](docs/deploying-applications.md) | Sources, environments, rollout, and variables |
-| [Connect Kubernetes](docs/kubernetes-connections.md) | Kubeconfig, cluster capabilities, and access |
-| [Architecture](docs/architecture.md) | Control plane, release lifecycle, and runtime boundaries |
-| [Development](docs/development.md) | Local development, CI checks, and acceptance testing |
-| [DEPLj Full preview](docs/deplj-full.md) | Guided installation of k3s on a Linux host |
-| [Release checklist](docs/release-checklist.md) | Release status and acceptance evidence |
+- [Installation and operations](docs/self-hosting.md) covers Portainer, Docker Compose, registry access, backups, and upgrades.
+- [Deploy an application](docs/deploying-applications.md) covers Git and image sources, environment configuration, promotions, and rollbacks.
+- [Connect Kubernetes](docs/kubernetes-connections.md) covers cluster access and namespace permissions. [DEPLj Full preview](docs/deplj-full.md) covers setting up a new Linux host with bundled k3s.
+- [Architecture](docs/architecture.md) explains the control plane and release lifecycle. [Development](docs/development.md) covers local setup and testing.
+
+## Quick start
+
+In Portainer, open a **Docker Standalone** endpoint and go to **Stacks → Add stack → Web editor**. Name the stack `deplj` and paste this YAML. [Download the stack file](deploy/portainer/compose.yaml).
+
+```yaml
+services:
+  deplj:
+    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
+    restart: unless-stopped
+    ports:
+      - target: 8080
+        published: "${DEPLJ_PUBLISH_PORT:-8080}"
+        host_ip: "${DEPLJ_PUBLISH_ADDRESS:-0.0.0.0}"
+    environment:
+      DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:?Set the public DEPLj URL}"
+      DEPLJ_HOST_ADDRESS: "${DEPLJ_HOST_ADDRESS:?Set the Docker host IPv4 address}"
+      DEPLJ_DOCKER_BIND_ADDRESS: "${DEPLJ_DOCKER_BIND_ADDRESS:-${DEPLJ_HOST_ADDRESS}}"
+      DEPLJ_PORT_RANGE: "${DEPLJ_PORT_RANGE:-22000-22999}"
+      DEPLJ_MASTER_KEY: "${DEPLJ_MASTER_KEY:?Set a base64-encoded 32-byte master key}"
+      DEPLJ_SETUP_TOKEN: "${DEPLJ_SETUP_TOKEN:?Set a random first-run token of 24 to 256 characters}"
+      RUST_LOG: "${RUST_LOG:-deplj=info,tower_http=info}"
+    volumes:
+      - deplj_data:/var/lib/deplj
+      # Secret-bearing: Docker copies context TLS keys here and may store registry auth.
+      - deplj_docker_config:/root/.docker
+      - /var/run/docker.sock:/var/run/docker.sock
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  deplj_data:
+  deplj_docker_config:
+```
+
+Under **Environment variables**, enter these values or save them to a private `.env` file and choose **Load variables from .env file**. Replace the example URL and IPv4 with the console URL and Docker host address you actually use. [Download the environment template](deploy/portainer/.env.example).
+
+```dotenv
+DEPLJ_IMAGE=ghcr.io/archways404/deplj:latest
+DEPLJ_PUBLIC_URL=https://deploy.example.com
+DEPLJ_HOST_ADDRESS=192.168.1.10
+DEPLJ_MASTER_KEY=
+DEPLJ_SETUP_TOKEN=
+# Optional. Defaults to the Docker host address above.
+# DEPLJ_DOCKER_BIND_ADDRESS=0.0.0.0
+# DEPLJ_PORT_RANGE=22000-22999
+# DEPLJ_PUBLISH_ADDRESS=127.0.0.1
+# DEPLJ_PUBLISH_PORT=8080
+# RUST_LOG=deplj=info,tower_http=info
+```
+
+Fill in `DEPLJ_MASTER_KEY` with the output of `openssl rand -base64 32` and `DEPLJ_SETUP_TOKEN` with the output of `openssl rand -hex 32`. Back up the master key and reuse it across upgrades.
+
+Deploy the stack and route your HTTPS reverse proxy to the published host port, which defaults to `8080`. Set `DEPLJ_PUBLISH_PORT` to change it. Open your configured URL and enter the setup token to create the owner account.
+
+The image supports Linux AMD64 and ARM64. Use `:latest` for stable releases or `:dev` for development builds. Each build also has an exact tag, such as `:1.0.0` or `:1.0.0-dev.42`. To update a floating tag in Portainer, enable image re-pulling when redeploying. [Image tags and installation options](docs/self-hosting.md#choose-an-image).
+
+## Screenshots
+
+### Project workspace
+
+Group repositories and container images in a project and track releases across environments.
+
+[![Project workspace showing a repository, its environments, and recent releases](docs/screenshots/project.png)](docs/screenshots/project.png)
+
+### Kubernetes
+
+Inspect workload readiness, scaling, and node placement on a connected cluster.
+
+[![Kubernetes cluster view showing namespace selection, workload readiness, and scaling](docs/screenshots/kubernetes.png)](docs/screenshots/kubernetes.png)

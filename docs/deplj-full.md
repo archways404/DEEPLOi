@@ -2,7 +2,7 @@
 
 DEPLj currently ships the **Connect** distribution: the containerized control plane can manage Docker and attach external Kubernetes clusters without owning their host lifecycle. **DEPLj Full** is being built as a separate clean-Linux installation mode. Full must keep the control plane outside the k3s cluster so diagnostics, backup, and recovery remain available while Kubernetes is unhealthy.
 
-The preview includes an [unprivileged control-plane service](../deploy/full/deplj.service) with separate host state and systemd credentials. The [host setup instructions](../deploy/full/README.md) install it independently of k3s and the typed helper.
+The [Full preview bundle](../deploy/full/README.md#install-from-the-bundle) packages the unprivileged control-plane service, typed helper, and pinned k3s and kubectl binaries. Its installer starts the two DEPLj services. First-run owner setup then opens the reviewed k3s installation in the console.
 
 ## Implemented foundation
 
@@ -19,7 +19,7 @@ The helper reports remediation per failing check and fails closed. A 4–8 GiB h
 
 ## Pinned artifact policy
 
-The first target is k3s `v1.37.2+k3s1` for Linux amd64. DEPLj records the official release URL and SHA-256 in compiled source. A future installer must download to a unique staging path, verify the exact byte digest before installation, use an atomic root-owned move, and record both version and digest. Moving `stable`, `latest`, or installation-script channels are forbidden.
+The first target is k3s `v1.37.2+k3s1` for Linux amd64. DEPLj records the official release URL and SHA-256 in compiled source. The bundle preloads the verified binary into the helper's artifact store. The helper rehashes the bytes before installing k3s and records the version and digest.
 
 This version includes Metrics Server upstream, but DEPLj must still verify `metrics.k8s.io`, scheduling, DNS, storage, and workload readiness before marking a managed destination healthy. The presence of a bundled component is not acceptance evidence.
 
