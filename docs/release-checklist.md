@@ -14,6 +14,8 @@ Historical checks below record evidence from earlier candidates. The Linux AMD64
 
 The [release workflow](../.github/workflows/release.yml) publishes the version specified in a `dev` to `main` pull request after merge. Version tags such as `v1.0.0-rc.1` also trigger publishing. Mark the stable release ready once the required checks pass on its exact commit.
 
+To publish a development image, open **Actions → Release image → Run workflow**, select the `dev` branch, and run it. The manual trigger becomes available once the workflow change reaches `main`. The workflow runs verification before publishing the exact development version. It advances `:dev` only if the tested commit is still at the tip of `dev`.
+
 ## Automated gates
 
 - [x] `cargo fmt --all -- --check`

@@ -9,7 +9,7 @@ The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 a
 | Reference | Use |
 | --- | --- |
 | `ghcr.io/archways404/deplj:latest` | Follow stable releases promoted to `main`. The existing `:main` alias follows the same channel. |
-| `ghcr.io/archways404/deplj:dev` | Follow preview builds from `dev`. Use a separate stack and data volumes to try them. |
+| `ghcr.io/archways404/deplj:dev` | Follow manually published preview builds from `dev`. Use a separate stack and data volumes to try them. [Publish a preview](release-checklist.md). |
 | `ghcr.io/archways404/deplj:<version>` | Install a specific published build, such as `1.0.0`, `1.1.0-rc.1`, or `1.0.0-dev.42`. |
 | `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
 
