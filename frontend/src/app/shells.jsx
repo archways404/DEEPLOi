@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPath, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, AlertTriangle, Blocks, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
@@ -45,6 +45,8 @@ const routeTitles = { dashboard: 'Overview', applications: 'Application control'
 
 export function AppLayout() {
   const [open, setOpen] = useState(false)
+  const menuButton = useRef(null)
+  const closeMenuButton = useRef(null)
   const [commandOpen, setCommandOpen] = useState(false)
   const [theme, setTheme] = useState(() => localStorage.getItem('deplj-theme') || 'dark')
   const auth = useAuth()
@@ -81,26 +83,54 @@ export function AppLayout() {
     }
     return () => stream.close()
   }, [publicDemo, queryClient])
+  const closeNavigation = useCallback(() => {
+    setOpen(false)
+    menuButton.current?.focus()
+  }, [])
+  useEffect(() => {
+    if (!open) return
+    closeMenuButton.current?.focus()
+    const onEscape = (event) => {
+      if (event.key === 'Escape') closeNavigation()
+    }
+    const desktop = window.matchMedia('(min-width: 64rem)')
+    const onDesktop = (event) => { if (event.matches) setOpen(false) }
+    document.addEventListener('keydown', onEscape)
+    desktop.addEventListener('change', onDesktop)
+    return () => {
+      document.removeEventListener('keydown', onEscape)
+      desktop.removeEventListener('change', onDesktop)
+    }
+  }, [open, closeNavigation])
   function toggleTheme() {
     const next = theme === 'dark' ? 'light' : 'dark'
     setTheme(next)
     localStorage.setItem('deplj-theme', next)
   }
+  const themeLabel = `Use ${theme === 'dark' ? 'light' : 'dark'} theme`
+  const ThemeIcon = theme === 'dark' ? Sun : Moon
   return <div className="min-h-screen bg-canvas text-foreground">
     <a href="#main-content" className="fixed left-4 top-4 z-[60] -translate-y-24 rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-semibold text-accent-ink transition-transform focus:translate-y-0 motion-reduce:transition-none">Skip to main content</a>
-    <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-canvas/95 px-4 backdrop-blur lg:hidden"><Brand /><div className="flex items-center gap-1"><Button variant="ghost" size="sm" onClick={() => setCommandOpen(true)} aria-label="Open command center"><Search className="size-4" /></Button><Button variant="ghost" size="sm" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="primary-navigation" aria-label="Toggle navigation">{open ? <X className="size-5" /> : <Menu className="size-5" />}</Button></div></header>
-    <aside id="primary-navigation" className={cn('fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-sidebar-raised bg-sidebar text-sidebar-foreground transition-transform duration-[var(--duration-normal)] motion-reduce:transition-none lg:translate-x-0', open ? 'translate-x-0' : '-translate-x-full')} aria-label="Primary navigation">
-      <div className="flex h-16 items-center border-b border-sidebar-raised px-5"><Brand inverse /></div>
+    <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1 border-b bg-canvas/95 px-3 backdrop-blur lg:hidden">
+      <Brand />
+      <div className="flex items-center gap-1">
+        <Button variant="ghost" size="sm" className="size-9 p-0" onClick={() => setCommandOpen(true)} aria-label="Open command center"><Search className="size-4" aria-hidden="true" /></Button>
+        <Button variant="ghost" size="sm" className="size-9 p-0" onClick={toggleTheme} aria-label={themeLabel}><ThemeIcon className="size-4" aria-hidden="true" /></Button>
+        <Button ref={menuButton} variant="ghost" size="sm" className="size-9 p-0" onClick={() => setOpen(true)} aria-expanded={open} aria-controls="primary-navigation" aria-label="Open navigation"><Menu className="size-5" aria-hidden="true" /></Button>
+      </div>
+    </header>
+    <aside id="primary-navigation" className={cn('fixed inset-y-0 left-0 z-40 flex w-72 max-w-[calc(100vw-2rem)] flex-col border-r border-border bg-sidebar text-sidebar-foreground transition-transform duration-[var(--duration-normal)] motion-reduce:transition-none lg:visible lg:translate-x-0', open ? 'visible translate-x-0' : 'invisible -translate-x-full')} aria-label="Primary navigation">
+      <div className="flex h-16 shrink-0 items-center justify-between border-b border-border px-5"><Brand inverse /><Button ref={closeMenuButton} variant="ghost" size="sm" className="text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground lg:hidden" aria-label="Close navigation" onClick={closeNavigation}><X className="size-5" aria-hidden="true" /></Button></div>
       <nav className="scroll-cue flex-1 overflow-y-auto px-3 py-5">
         {navigationGroups.map((group) => <div key={group.label} className="mb-6"><p className="mb-2 px-3 font-mono text-[0.625rem] font-semibold uppercase tracking-[0.16em] text-sidebar-muted">{group.label}</p><div className="grid gap-1">{group.items.filter(([to]) => !publicDemo || !['/integrations', '/settings'].includes(to)).map(([to, label, Icon]) => <NavLink key={to} to={to} onClick={() => setOpen(false)} className={({ isActive }) => cn('group flex min-h-10 items-center gap-3 rounded-[var(--radius-sm)] px-3 text-sm font-medium text-sidebar-muted transition-colors duration-[var(--duration-fast)] hover:bg-sidebar-raised hover:text-sidebar-foreground', isActive && 'bg-sidebar-raised text-sidebar-foreground')}><Icon className="size-4.5" aria-hidden="true" /><span className="flex-1">{label}</span><span className="size-1.5 rounded-full bg-accent opacity-0 transition-opacity group-aria-[current=page]:opacity-100" /></NavLink>)}</div></div>)}
       </nav>
-      <div className="border-t border-sidebar-raised p-4">
+      <div className="shrink-0 border-t border-border p-4">
         {demo && <div className="mb-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-sidebar-raised px-3 py-2 text-xs font-medium text-sidebar-foreground"><FlaskConical className="size-4 text-accent" aria-hidden="true" />Simulated workspace</div>}
-        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">{publicDemo ? 'Public demo' : 'Owner account'}</p></div><Button variant="ghost" size="sm" className="text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" onClick={toggleTheme} aria-label={`Use ${theme === 'dark' ? 'light' : 'dark'} theme`}>{theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}</Button></div>
-        {!demo && <Button className="mt-3 w-full border-sidebar-raised bg-transparent text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" variant="secondary" size="sm" onClick={() => auth.signOut()}><LogOut className="size-4" />Sign out</Button>}
+        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">{publicDemo ? 'Public demo' : 'Owner account'}</p></div><Button variant="ghost" size="sm" className="hidden text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground lg:inline-flex" onClick={toggleTheme} aria-label={themeLabel}><ThemeIcon className="size-4" aria-hidden="true" /></Button></div>
+        {!demo && <Button className="mt-3 w-full border-border bg-transparent text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" variant="secondary" size="sm" onClick={() => auth.signOut()}><LogOut className="size-4" />Sign out</Button>}
       </div>
     </aside>
-    {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" aria-label="Close navigation" onClick={() => setOpen(false)} />}
+    {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" tabIndex={-1} aria-label="Dismiss navigation overlay" onClick={closeNavigation} />}
     <div className="lg:pl-72">
       <div className="sticky top-0 z-20 hidden h-16 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}</div></div>
       {demo && <div className="border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</div>}
