@@ -56,7 +56,30 @@ reconcile_container() {
   esac
 }
 
+capacity_checked=0
+
+observe_capacity() {
+  local now disk memory
+  now=$(date +%s)
+  [ "$((now - capacity_checked))" -ge 30 ] || return 0
+  capacity_checked=$now
+
+  disk=$(df -Pk /run/deplj-runtimes | awk 'NR == 2 && $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {printf "%.0f %.0f", $2 * 1024, $4 * 1024}')
+  memory=$(awk '
+    /^MemTotal:/ {total = $2}
+    /^MemAvailable:/ {available = $2}
+    END {if (total > 0 && available ~ /^[0-9]+$/) printf "%.0f %.0f", total * 1024, available * 1024}
+  ' /proc/meminfo)
+  if [ -z "$disk" ] || [ -z "$memory" ]; then
+    rm -f bundled-host.capacity
+    return 0
+  fi
+  printf '%s %s %s\n' "$now" "$disk" "$memory" > bundled-host.capacity.tmp
+  mv bundled-host.capacity.tmp bundled-host.capacity
+}
+
 while true; do
+  observe_capacity
   for service in runtime-docker runtime-k3s; do
     ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")
     case "$ids" in

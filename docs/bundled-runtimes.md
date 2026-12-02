@@ -17,6 +17,8 @@ Open `http://localhost:8080` and claim the owner account using the value in `dep
 
 ## Operate the runtimes
 
+**Destinations → Bundled host capacity** shows how much memory and filesystem space remain on the Docker host or VM. Check this before creating another cluster. The storage reading measures the filesystem backing the bundled runtime control volume, which shares Docker’s default volume storage on the supplied stack.
+
 Open **Destinations → Bundled runtimes** to start or stop either engine. Local Docker uses the bundled daemon automatically. For Kubernetes, use **Connect bundled k3s** once the container is running. DEPLj reads the internal kubeconfig, encrypts the credential, and tests the connection. Create a dedicated namespace for each application before applying a plan.
 
 Stopping a runtime interrupts its workloads. The Docker and k3s data volumes survive stops, restarts, and a regular `docker compose down`. Docker runs a separate workload inventory from the outer engine. k3s is a single-node cluster with an internal API endpoint.

@@ -57,6 +57,7 @@ pub fn router(state: AppState) -> Router {
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
         .route("/bundled-runtimes", get(list_bundled_runtimes))
+        .route("/bundled-runtimes/capacity", get(bundled_host_capacity))
         .route("/bundled-runtimes/{runtime}", put(request_bundled_runtime))
         .route(
             "/bundled-runtimes/k3s/connect",
@@ -2804,6 +2805,20 @@ async fn list_bundled_runtimes(
     }
     let items = crate::bundled_runtimes::Runtime::ALL.map(|runtime| runtime.status());
     Ok(axum::Json(json!({"items":items})))
+}
+
+async fn bundled_host_capacity(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    if !state.config.bundled_runtimes {
+        return Err(ApiError::not_found(
+            "Bundled runtimes are unavailable on this installation",
+        ));
+    }
+    let snapshot = crate::bundled_runtimes::host_capacity().await;
+    Ok(axum::Json(json!({"snapshot":snapshot})))
 }
 
 #[derive(Deserialize)]

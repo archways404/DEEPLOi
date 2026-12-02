@@ -99,7 +99,10 @@ export function ProjectGroupPage() {
     </header>
     {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
 
-    {!demo && auth.bootstrap?.bundled_runtimes && <ProjectK3s key={groupId} groupId={groupId} />}
+    {!demo && auth.bootstrap?.bundled_runtimes && <div className="space-y-2">
+      <ProjectK3s key={groupId} groupId={groupId} />
+      <Link to="/destinations#bundled-host-capacity" className="inline-flex min-h-9 items-center text-sm font-medium text-accent-strong underline">Check host capacity</Link>
+    </div>}
 
     <section className="space-y-3" aria-labelledby="project-sources">
       <h2 id="project-sources" className="text-lg font-semibold">Repositories and images</h2>

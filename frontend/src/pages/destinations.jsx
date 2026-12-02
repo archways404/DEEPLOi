@@ -4,6 +4,7 @@ import { Activity, ArrowRight, Boxes, CheckCircle2, CloudCog, Container, Cpu, Ha
 import { Link } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, ErrorState, Input, LoadingState, Status } from '../components/ui'
+import { BundledHostCapacity } from '../components/bundled-host-capacity'
 import { BundledRuntimes } from '../components/bundled-runtimes'
 import { api, queries } from '../lib/api'
 import { formatTime } from '../lib/utils'
@@ -61,7 +62,10 @@ export function DestinationsPage() {
       {!publicDemo && <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setServerOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect server</Button><LinkButton to="/clusters?connect=true" secondary><Plus className="size-4" aria-hidden="true" />Connect cluster</LinkButton><LinkButton to="/applications"><Package className="size-4" aria-hidden="true" />Deploy application</LinkButton></div>}
     </header>
 
-    {auth.bootstrap?.bundled_runtimes && <BundledRuntimes clusters={clusterItems} />}
+    {auth.bootstrap?.bundled_runtimes && <>
+      <BundledRuntimes clusters={clusterItems} />
+      <BundledHostCapacity />
+    </>}
 
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,0.65fr)]" aria-labelledby="placement-overview">
       <Card className="overflow-hidden p-0" tone="raised">
