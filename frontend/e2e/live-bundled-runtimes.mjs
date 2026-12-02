@@ -9,6 +9,7 @@ const project = process.env.DEPLJ_BUNDLED_ACCEPTANCE_PROJECT || ''
 assert.equal(baseURL.hostname, '127.0.0.1')
 assert.match(project, /^deplj-bundled-check-[a-z0-9]+$/)
 
+const image = 'docker.io/nginxinc/nginx-unprivileged@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e'
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20_000 }).trim()
 function container(service) {
   const id = docker('ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`, '--filter', `label=com.docker.compose.service=${service}`)
@@ -25,7 +26,8 @@ const running = (id) => docker('inspect', '--format', '{{.State.Running}}', id)
 const browser = await chromium.launch()
 
 try {
-  const page = await browser.newPage({ baseURL: baseURL.origin })
+  const context = await browser.newContext({ baseURL: baseURL.origin })
+  const page = await context.newPage()
   const client = page.request
   const setup = await client.post('/api/setup', { data: {
     setup_token: (await readFile(process.env.DEPLJ_BUNDLED_ACCEPTANCE_TOKEN_FILE, 'utf8')).trim(),
@@ -35,6 +37,7 @@ try {
     host_address: '127.0.0.1',
   } })
   assert.ok(setup.ok())
+  const headers = { 'x-csrf-token': (await setup.json()).csrf_token }
   await page.goto('/destinations')
   const panel = page.getByRole('region', { name: 'Bundled runtimes' })
   const diagnostics = async () => (await (await client.get('/api/diagnostics')).json()).dependencies
@@ -51,8 +54,7 @@ try {
   }, { timeout: 30_000 }).toBe('connected')
 
   engineCli('volume', 'create', 'deplj-bundled-check')
-  engineCli('run', '-d', '--name', 'bundled-web', '--restart', 'unless-stopped', '-p', '22000:8080',
-    'docker.io/nginxinc/nginx-unprivileged@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e')
+  engineCli('run', '-d', '--name', 'bundled-web', '--restart', 'unless-stopped', '-p', '22000:8080', image)
   const workload = async () => {
     try { return (await fetch('http://127.0.0.1:22000/', { signal: AbortSignal.timeout(1000) })).status } catch { return 0 }
   }
@@ -77,7 +79,90 @@ try {
   await expect.poll(() => {
     try { return clusterCli('get', 'namespace', 'deplj-bundled-check', '-o', 'name') } catch { return '' }
   }, { timeout: 90_000 }).toBe('namespace/deplj-bundled-check')
-  console.log('Both bundled runtimes started and stopped independently through the UI and kept their data.')
+  console.log('Both shared runtimes started and stopped independently through the UI and kept their data.')
+
+  async function createProject(name) {
+    const response = await client.post('/api/project-groups', { headers, data: { name } })
+    assert.equal(response.status(), 201, await response.text())
+    return (await response.json()).id
+  }
+  async function startDedicatedCluster(group) {
+    const projectPage = await context.newPage()
+    await projectPage.goto(`/projects/groups/${group}`)
+    const controls = projectPage.getByRole('region', { name: 'Dedicated k3s cluster' })
+    await controls.getByRole('button', { name: 'Create k3s cluster' }).click()
+    return { controls, group, id: `project-k3s-${group}` }
+  }
+  const dedicatedContainer = (group) => docker('ps', '-aq', '--filter', `label=io.deplj.bundle=${project}`, '--filter', `label=io.deplj.project-k3s=${group}`)
+  async function connectDedicatedCluster({ controls, group, id }) {
+    const connect = controls.getByRole('button', { name: 'Connect cluster', exact: true })
+    await expect(connect).toBeVisible({ timeout: 150_000 })
+    await connect.click()
+    await expect(controls.getByText('Connected. Choose this cluster', { exact: false })).toBeVisible({ timeout: 30_000 })
+    const { items } = await (await client.get('/api/clusters')).json()
+    assert.equal(items.find((item) => item.id === id)?.project_group_id, group)
+    const container = dedicatedContainer(group)
+    assert.match(container, /^[a-f0-9]+$/)
+    assert.equal(docker('port', container), '')
+    return container
+  }
+
+  const first = await startDedicatedCluster(await createProject('First project'))
+  const second = await startDedicatedCluster(await createProject('Second project'))
+  const [firstContainer, secondContainer] = await Promise.all([connectDedicatedCluster(first), connectDedicatedCluster(second)])
+  assert.notEqual(firstContainer, secondContainer)
+  const kubectl = (container, ...args) => docker('exec', container, 'kubectl', ...args)
+  const source = {
+    name: 'Dedicated web',
+    slug: 'dedicated-web',
+    repository: { provider: 'github', owner: 'deplj-fixture', name: 'dedicated-web', clone_url: 'https://github.com/deplj-fixture/dedicated-web.git', default_branch: 'main' },
+    initial_environment: { name: 'Production', slug: 'production', branch_pattern: 'main', runtime_engine: 'kubernetes', cluster_id: first.id, kubernetes_namespace: 'deplj-project' },
+  }
+  const rejected = await client.post('/api/projects', { headers, data: { ...source, group_id: second.group } })
+  assert.equal(rejected.status(), 409, await rejected.text())
+  assert.match(await rejected.text(), /dedicated to a different project/)
+  const accepted = await client.post('/api/projects', { headers, data: { ...source, group_id: first.group } })
+  assert.equal(accepted.status(), 201, await accepted.text())
+  const { id: sourceId, initial_environment_id: environmentId } = await accepted.json()
+  const move = await client.put(`/api/projects/${sourceId}/group`, { headers, data: { group_id: second.group } })
+  assert.equal(move.status(), 409, await move.text())
+
+  const application = {
+    environment_id: environmentId,
+    manifest: JSON.stringify({
+      apiVersion: 'deplj.io/v1alpha1',
+      kind: 'Application',
+      metadata: { name: source.slug, namespace: 'deplj-project' },
+      spec: { services: [{ name: 'app', image, ports: [{ name: 'http', containerPort: 8080 }] }] },
+    }),
+  }
+  const plan = await client.post('/api/applications/plan', { headers, data: application })
+  assert.ok(plan.ok(), await plan.text())
+  const { manifest_hash: plan_hash } = await plan.json()
+  const applyPath = `/api/clusters/${first.id}/applications/apply`
+  const standalone = await client.post(applyPath, { headers, data: { manifest: application.manifest, plan_hash } })
+  assert.equal(standalone.status(), 409, await standalone.text())
+  const apply = await client.post(applyPath, { headers, data: { ...application, plan_hash } })
+  assert.ok(apply.ok(), await apply.text())
+  await expect.poll(async () => {
+    const { items } = await (await client.get(`/api/clusters/${first.id}/applications`)).json()
+    return items.find((item) => item.environment_id === environmentId)?.status
+  }, { timeout: 120_000 }).toBe('ready')
+  const deployment = `deployment.apps/${source.slug}-app`
+  assert.equal(kubectl(firstContainer, 'get', deployment, '--namespace=deplj-project', '-o', 'name'), deployment)
+  assert.equal(kubectl(secondContainer, 'get', deployment, '--namespace=deplj-project', '--ignore-not-found'), '')
+
+
+  await first.controls.getByRole('button', { name: 'Stop cluster' }).click()
+  await expect.poll(() => dedicatedContainer(first.group), { timeout: 50_000 }).toBe('')
+  assert.equal(running(secondContainer), 'true')
+  await first.controls.getByRole('button', { name: 'Start cluster' }).click()
+  await expect.poll(() => {
+    try {
+      return kubectl(dedicatedContainer(first.group), 'get', deployment, '--namespace=deplj-project', '-o', 'name')
+    } catch { return '' }
+  }, { timeout: 90_000 }).toBe(deployment)
+  console.log('Two project k3s clusters ran independently. An application deployed to its assigned cluster and survived a stop and start.')
 } finally {
   await browser.close()
 }

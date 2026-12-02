@@ -1,0 +1,110 @@
+#!/bin/sh
+set -eu
+
+project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$HOSTNAME")
+test -n "$project"
+cd /run/deplj-runtimes
+umask 077
+
+project_children() {
+  docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.project-k3s"
+}
+
+remove_children() {
+  # Compose owns the network. Volume names stay stable when the containers are recreated.
+  project_children | xargs -r docker rm -f >/dev/null
+  rm -f project-k3s-*.kubeconfig project-k3s-*.kubeconfig.tmp
+}
+trap 'remove_children; exit 0' TERM INT
+
+write_state() {
+  printf '%s\n' "$2" > "$1.state.tmp"
+  mv "$1.state.tmp" "$1.state"
+}
+
+reconcile_container() {
+  service=$1
+  container=$2
+  desired=$3
+  if ! running=$(docker inspect --format '{{.State.Running}}' "$container"); then
+    write_state "$service" unavailable
+    return
+  fi
+  case "$desired:$running" in
+    running:false)
+      docker start "$container" >/dev/null || { write_state "$service" failed; return; }
+      ;;
+    stopped:true)
+      docker stop "$container" >/dev/null || { write_state "$service" failed; return; }
+      ;;
+  esac
+  case "$(docker inspect --format '{{.State.Running}}' "$container")" in
+    true) write_state "$service" running ;;
+    false) write_state "$service" stopped ;;
+    *) write_state "$service" unavailable ;;
+  esac
+}
+
+while true; do
+  for service in runtime-docker runtime-k3s; do
+    ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")
+    case "$ids" in
+      ''|*[!0-9a-f]*) write_state "$service" unavailable ;;
+      *) reconcile_container "$service" "$ids" "$(cat "$service.request" 2>/dev/null || true)" ;;
+    esac
+  done
+
+  for request in project-k3s-*.request; do
+    [ -f "$request" ] || continue
+    service=${request%.request}
+    suffix=${service#project-k3s-}
+    printf '%s' "$suffix" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || continue
+    desired=$(cat "$request")
+    case "$desired" in running|stopped) ;; *) continue ;; esac
+    ids=$(docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.project-k3s=$suffix")
+    case "$ids" in
+      *[!0-9a-f]*) write_state "$service" unavailable; continue ;;
+    esac
+    if [ "$desired" = stopped ]; then
+      if [ -n "$ids" ]; then
+        # Releasing the container also releases its private network endpoint.
+        # The next start uses the same server and node volumes.
+        docker stop "$ids" >/dev/null || true
+        docker rm -f "$ids" >/dev/null || { write_state "$service" failed; continue; }
+      fi
+      rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
+      write_state "$service" stopped
+      continue
+    fi
+    if [ -z "$ids" ]; then
+      rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
+      network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=default")
+      case "$network" in
+        ''|*[!0-9a-f]*) write_state "$service" unavailable; continue ;;
+      esac
+      write_state "$service" provisioning
+      container_name="$project-$service"
+      ids=$(docker run -d --privileged --restart unless-stopped --stop-timeout 20 \
+        --name "$container_name" --hostname "$service" --network "$network" --network-alias "$service" \
+        --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \
+        --mount "type=volume,source=$container_name-data,target=/var/lib/rancher/k3s" \
+        --mount "type=volume,source=$container_name-node,target=/etc/rancher/node" \
+        "$BUNDLED_K3S_IMAGE" server --disable=traefik,servicelb --tls-san="$service") || {
+        write_state "$service" failed
+        continue
+      }
+    fi
+    reconcile_container "$service" "$ids" "$desired"
+    if [ "$(cat "$service.state")" = running ]; then
+      if [ ! -s "$service.kubeconfig" ] &&
+        (docker exec "$ids" kubectl --request-timeout=3s get namespace deplj-project >/dev/null 2>&1 ||
+          docker exec "$ids" kubectl --request-timeout=3s create namespace deplj-project >/dev/null 2>&1) &&
+        docker cp "$ids:/etc/rancher/k3s/k3s.yaml" "$service.kubeconfig.tmp" 2>/dev/null; then
+        mv "$service.kubeconfig.tmp" "$service.kubeconfig"
+      fi
+    else
+      rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
+    fi
+  done
+  sleep 2
+done

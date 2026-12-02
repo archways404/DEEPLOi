@@ -34,7 +34,7 @@ services:
     stop_grace_period: 30s
 
   runtime-k3s:
-    image: rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+    image: &bundled-k3s-image rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
     privileged: true
     restart: unless-stopped
     hostname: deplj-bundled-k3s
@@ -50,45 +50,21 @@ services:
     stop_grace_period: 30s
 
   runtime-controller:
-    image: docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
+    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
     restart: unless-stopped
     network_mode: none
+    healthcheck:
+      disable: true
+    tmpfs:
+      - /var/lib/deplj
+    environment:
+      BUNDLED_K3S_IMAGE: *bundled-k3s-image
+    stop_grace_period: 60s
     depends_on: [runtime-docker, runtime-k3s]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - runtime_control:/run/deplj-runtimes
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        project=$$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$$HOSTNAME")
-        test -n "$$project"
-        cd /run/deplj-runtimes
-        while true; do
-          for service in runtime-docker runtime-k3s; do
-            containers=$$(docker ps -aq \
-              --filter "label=com.docker.compose.project=$$project" \
-              --filter "label=com.docker.compose.service=$$service")
-            state=unavailable
-            if [ -n "$$containers" ] && [ "$$(printf '%s\n' "$$containers" | wc -l)" -eq 1 ]; then
-              running=$$(docker inspect --format '{{.State.Running}}' "$$containers")
-              desired=$$(cat "$$service.request" 2>/dev/null || true)
-              case "$$desired:$$running" in
-                running:false) docker start "$$containers" >/dev/null || state=failed ;;
-                stopped:true) docker stop "$$containers" >/dev/null || state=failed ;;
-              esac
-              if [ "$$state" != failed ]; then
-                if [ "$$(docker inspect --format '{{.State.Running}}' "$$containers")" = true ]; then
-                  state=running
-                else
-                  state=stopped
-                fi
-              fi
-            fi
-            printf '%s\n' "$$state" > "$$service.state.tmp"
-            mv "$$service.state.tmp" "$$service.state"
-          done
-          sleep 2
-        done
+    entrypoint: ["/bin/sh", "/opt/deplj/bin/runtime-controller.sh"]
 
 volumes:
   control_plane_data:

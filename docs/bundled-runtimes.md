@@ -21,6 +21,16 @@ Open **Destinations → Bundled runtimes** to start or stop either engine. Local
 
 Stopping a runtime interrupts its workloads. The Docker and k3s data volumes survive stops, restarts, and a regular `docker compose down`. Docker runs a separate workload inventory from the outer engine. k3s is a single-node cluster with an internal API endpoint.
 
+## Give a project its own cluster
+
+1. Open a project from **Projects** and select **Create k3s cluster** in **Dedicated k3s cluster**.
+2. Select **Connect cluster** once its API and credentials are ready.
+3. Edit or create an environment for a repository or image in the project. Choose **Kubernetes**, select the project's cluster, and use the pre-created `deplj-project` namespace or another namespace you have prepared. Each additional environment on that cluster needs its own namespace.
+
+Each project can provision its own single-node k3s server. Projects can run their clusters at the same time. Each server has its own Kubernetes API, credentials, and data volumes. Shared clusters remain available as an environment choice. Placement stays explicit, and DEPLj rejects attempts to assign a dedicated cluster to another project or to a standalone application.
+
+Use **Stop cluster** and **Start cluster** from the project page. Stopping a project cluster leaves the other runtimes running. A regular `docker compose down` removes the dedicated runtime containers and keeps their volumes. Bringing the same stack back up recreates the clusters that were set to run. The dedicated volumes are allocated outside the Compose service definitions. Their names end in `-project-k3s-<project-id>-data` and `-project-k3s-<project-id>-node` and survive `docker compose down -v`.
+
 ## Host access
 
-Use the stack on a Docker host you administer. The engines run in privileged service containers. The runtime controller mounts the outer Docker socket and uses it to start or stop the two labeled Compose services. DEPLj itself connects to the bundled Docker socket and the private k3s endpoint. The standard [Connect stack](self-hosting.md) remains available for an existing engine or cluster.
+Use the stack on a Docker host you administer. The engines run in privileged service containers. The runtime controller mounts the outer Docker socket and uses it to control the two bundled Compose services and provision labeled k3s containers for projects. Dedicated Kubernetes APIs stay on the stack network. The clusters share the Docker host and its resources. DEPLj itself connects to the bundled Docker socket and the private k3s endpoint. The standard [Connect stack](self-hosting.md) remains available for an existing engine or cluster.

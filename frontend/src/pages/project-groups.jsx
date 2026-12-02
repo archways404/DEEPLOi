@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
+import { ProjectK3s } from '../components/project-k3s'
 import { ScopedVariables } from '../components/scoped-variables'
 import { formatTime, shortSha } from '../lib/utils'
 
@@ -97,6 +98,8 @@ export function ProjectGroupPage() {
       </div>
     </header>
     {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
+
+    {!demo && auth.bootstrap?.bundled_runtimes && <ProjectK3s key={groupId} groupId={groupId} />}
 
     <section className="space-y-3" aria-labelledby="project-sources">
       <h2 id="project-sources" className="text-lg font-semibold">Repositories and images</h2>
