@@ -16,6 +16,8 @@ The [release workflow](../.github/workflows/release.yml) publishes the version s
 
 To publish a development image, open **Actions → Release image → Run workflow**, select the `dev` branch, and run it. The manual trigger becomes available once the workflow change reaches `main`. The workflow runs verification before publishing the exact development version. It advances `:dev` only if the tested commit is still at the tip of `dev`.
 
+PR checks still run when a pull request opens or changes. When a new commit starts another run on the same PR, CI cancels the superseded run.
+
 ## Automated gates
 
 - [x] `cargo fmt --all -- --check`
