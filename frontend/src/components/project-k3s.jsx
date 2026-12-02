@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import { ProjectK3sBackups } from './project-k3s-backups'
 import { Button, Card, Dialog, ErrorState, LoadingState, Status } from './ui'
 
 export function ProjectK3s({ groupId }) {
@@ -15,6 +16,20 @@ export function ProjectK3s({ groupId }) {
     queryFn: () => api(path),
     refetchInterval: (query) => query.state.data?.runtime.requested ? 2500 : false,
   })
+  const backupsPath = `${path}/backups`
+  const backupKey = [...queryKey, 'backups']
+  const backups = useQuery({
+    queryKey: backupKey,
+    queryFn: () => api(backupsPath),
+    refetchInterval: (query) => query.state.data?.busy ? 2000 : 15000,
+  })
+  const backupBusy = Boolean(backups.data?.busy)
+  const backupOperationId = backups.data?.operation?.id
+  useEffect(() => {
+    if (backupOperationId && !backupBusy) {
+      void client.invalidateQueries({ queryKey: ['project-k3s', groupId], exact: true })
+    }
+  }, [backupOperationId, backupBusy, client, groupId])
   const change = useMutation({
     mutationFn: (state) => api(path, { method: 'PUT', body: { state } }),
     onSuccess: refresh,
@@ -64,14 +79,14 @@ export function ProjectK3s({ groupId }) {
     {query.error && <ErrorState error={query.error} retry={query.refetch} />}
     {runtime && !query.error && <>
       {!deleting && <div className="flex flex-wrap gap-2">
-        <Button variant="secondary" loading={change.isPending} disabled={connect.isPending || stopping}
+        <Button variant="secondary" loading={change.isPending} disabled={connect.isPending || stopping || backupBusy}
           onClick={() => { connect.reset(); change.mutate(running ? 'stopped' : 'running') }}>
           {stopping ? 'Stopping cluster' : action}
         </Button>
         {running && ready && requested === 'running' &&
-          <Button loading={connect.isPending} disabled={change.isPending}
+          <Button loading={connect.isPending} disabled={change.isPending || backupBusy}
             onClick={() => { change.reset(); connect.mutate() }}>{connection === 'connected' ? 'Reconnect cluster' : 'Connect cluster'}</Button>}
-        {created && <Button variant="danger" disabled={change.isPending || connect.isPending}
+        {created && <Button variant="danger" disabled={change.isPending || connect.isPending || backupBusy}
           onClick={() => setConfirmDelete(true)}>Delete cluster</Button>}
       </div>}
       {deleteFailed && <p role="status" className="text-sm text-danger">The controller could not finish deleting the cluster. It will retry automatically.</p>}
@@ -82,6 +97,9 @@ export function ProjectK3s({ groupId }) {
       {created && !deleting && <p className="text-xs text-muted">Stopping the cluster interrupts its workloads and keeps its data.</p>}
     </>}
     {error && !deleting && <ErrorState error={error} />}
+    {!deleting && <ProjectK3sBackups path={backupsPath} data={backups.data} error={backups.error}
+      created={created} lifecycleBusy={change.isPending || connect.isPending || remove.isPending || stopping}
+      onChange={() => Promise.all([refresh(), client.invalidateQueries({ queryKey: backupKey })])} />}
     <Dialog open={confirmDelete} onClose={closeDelete} title="Delete dedicated k3s cluster?"
       description="This permanently deletes the cluster’s workloads, credentials, and data. Reassign every environment using it before deleting."
       destructive actions={<>

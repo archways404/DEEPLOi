@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { chromium, expect } from '@playwright/test'
 
@@ -164,7 +164,7 @@ try {
   console.log('Two project k3s clusters ran independently. An application deployed to its assigned cluster and survived a stop and start.')
 
   const volumes = (target) => docker('volume', 'ls', '-q').split('\n')
-    .filter((name) => [`${project}-${target.id}-data`, `${project}-${target.id}-node`].includes(name))
+    .filter((name) => name.startsWith(`${project}-${target.id}-`) && /-(data|node)$/.test(name))
   async function confirmDeletion(target) {
     await target.controls.getByRole('button', { name: 'Delete cluster', exact: true }).click()
     const dialog = target.page.getByRole('dialog', { name: 'Delete dedicated k3s cluster?' })
@@ -224,6 +224,86 @@ try {
   const freshContainer = await connectDedicatedCluster(first)
   assert.equal(kubectl(freshContainer, 'get', deployment, '--namespace=deplj-project', '--ignore-not-found'), '')
   console.log('UI deletion blocked assigned clusters, removed running and stopped clusters, retried a busy volume, and permitted clean recreation.')
+
+  if (process.env.DEPLJ_VERIFY_PROJECT_BACKUPS === '1') {
+    const pvc = 'restore-check'
+    const volumePath = '/persistence/proof'
+    const resourceList = { apiVersion: 'v1', kind: 'List', items: [
+      { apiVersion: 'v1', kind: 'PersistentVolumeClaim', metadata: { name: pvc, namespace: 'deplj-project' },
+        spec: { storageClassName: 'local-path', accessModes: ['ReadWriteOnce'], resources: { requests: { storage: '16Mi' } } } },
+      { apiVersion: 'v1', kind: 'Pod', metadata: { name: pvc, namespace: 'deplj-project' }, spec: {
+        containers: [{ name: 'probe', image, command: ['sh', '-ec', 'sleep 3600'],
+          securityContext: { runAsUser: 0 }, volumeMounts: [{ name: 'data', mountPath: '/persistence' }] }],
+        volumes: [{ name: 'data', persistentVolumeClaim: { claimName: pvc } }],
+      } },
+    ] }
+    await expect.poll(() => {
+      try { return kubectl(freshContainer, '-n', 'deplj-project', 'get', 'serviceaccount/default', '--ignore-not-found', '-o', 'name') } catch { return '' }
+    }, { timeout: 60_000 }).toBe('serviceaccount/default')
+    docker('exec', freshContainer, 'sh', '-ec', 'printf "%s" "$1" | kubectl apply -f -', 'sh', JSON.stringify(resourceList))
+    const projectKubectl = (...args) => kubectl(dedicatedContainer(first.group), '-n', 'deplj-project', ...args)
+    const podReady = () => expect.poll(() => {
+      try { return projectKubectl('exec', pvc, '--', 'sh', '-ec', 'test -d /persistence && printf true') } catch { return '' }
+    }, { timeout: 120_000 }).toBe('true')
+    await podReady()
+    projectKubectl('exec', pvc, '--', 'sh', '-ec', 'printf before > "$1"', 'sh', volumePath)
+
+    const panel = first.controls.getByRole('region', { name: 'Backups' })
+    const backupsPath = `/api/project-groups/${first.group}/bundled-k3s/backups`
+    const backups = async () => {
+      const response = await client.get(backupsPath)
+      assert.ok(response.ok(), await response.text())
+      return response.json()
+    }
+    const finish = async (kind) => {
+      await expect.poll(async () => {
+        const { operation, busy } = await backups()
+        if (operation?.kind !== kind || busy) return null
+        assert.notEqual(operation.status, 'failed', operation.detail)
+        return operation.status
+      }, { timeout: 150_000 }).toBe('succeeded')
+    }
+
+    await panel.getByRole('button', { name: 'Create backup' }).click()
+    await finish('backup')
+    const backup = (await backups()).items.find((item) => item.kind === 'manual')
+    assert.ok(backup)
+    assert.equal(backup.external_volumes, 0)
+    const download = await client.get(`${backupsPath}/${backup.id}/download`)
+    assert.ok(download.ok())
+    const encrypted = await download.body()
+    assert.ok(encrypted.subarray(0, 22).toString().startsWith('age-encryption.org/v1'))
+    assert.equal(createHash('sha256').update(encrypted).digest('hex'), backup.sha256)
+
+    await podReady()
+    projectKubectl('exec', pvc, '--', 'sh', '-ec', 'printf after > "$1"', 'sh', volumePath)
+    await panel.getByRole('button', { name: 'Restore', exact: true }).click()
+    await first.page.getByRole('dialog', { name: 'Restore dedicated k3s cluster?' })
+      .getByRole('button', { name: 'Restore cluster' }).click()
+    await finish('restore')
+    await podReady()
+    assert.equal(projectKubectl('exec', pvc, '--', 'cat', volumePath), 'before')
+    const recovery = (await backups()).items.find((item) => item.kind === 'recovery')
+    assert.ok(recovery)
+    await first.controls.getByRole('button', { name: 'Reconnect cluster' }).click()
+    await expect(first.controls.getByText('Connected. Choose this cluster', { exact: false })).toBeVisible()
+
+    const deleteRestored = await confirmDeletion(first)
+    await deleteRestored.getByRole('button', { name: 'Delete cluster', exact: true }).click()
+    await assertDeleted(first)
+    assert.ok((await backups()).items.some((item) => item.id === backup.id))
+    await panel.getByRole('listitem').filter({ hasNotText: 'pre-restore copy' })
+      .getByRole('button', { name: 'Restore', exact: true }).click()
+    await first.page.getByRole('dialog', { name: 'Restore dedicated k3s cluster?' })
+      .getByRole('button', { name: 'Restore cluster' }).click()
+    await finish('restore')
+    await podReady()
+    assert.equal(projectKubectl('exec', pvc, '--', 'cat', volumePath), 'before')
+    const freshlyConnected = await connectDedicatedCluster(first)
+    assert.equal(running(freshlyConnected), 'true')
+    console.log('Encrypted backup and restore recovered a real persistent volume, including after cluster deletion.')
+  }
+
 } finally {
   await browser.close()
 }

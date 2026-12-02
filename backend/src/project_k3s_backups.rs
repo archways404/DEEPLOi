@@ -1,0 +1,112 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+const CONTROL: &str = "/run/deplj-runtimes";
+const LIBRARY: &str = "/var/lib/deplj-project-backups";
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Backup {
+    pub(crate) format: u8,
+    pub(crate) id: String,
+    pub(crate) project_id: String,
+    pub(crate) image: String,
+    pub(crate) created_at: String,
+    pub(crate) kind: String,
+    pub(crate) sha256: String,
+    pub(crate) size: u64,
+    pub(crate) external_volumes: Option<u64>,
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
+}
+
+pub(crate) async fn image() -> Option<String> {
+    let image = tokio::fs::read_to_string(Path::new(CONTROL).join("project-backup-image"))
+        .await
+        .ok()?;
+    Some(image.trim().to_owned())
+}
+
+fn request_path(service: &str) -> PathBuf {
+    Path::new(CONTROL).join(format!("{service}.backup.request"))
+}
+
+pub(crate) fn busy(service: &str) -> bool {
+    request_path(service).is_file()
+}
+
+pub(crate) fn queue(service: &str, operation: &str, backup: Option<&str>) -> anyhow::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(CONTROL)?;
+    if let Some(backup) = backup {
+        writeln!(file, "restore {operation} {backup}")?;
+    } else {
+        writeln!(file, "backup {operation}")?;
+    }
+    file.as_file().sync_all()?;
+    file.persist_noclobber(request_path(service))?;
+    Ok(())
+}
+
+pub(crate) async fn operation(service: &str) -> Option<Value> {
+    let state = tokio::fs::read(Path::new(CONTROL).join(format!("{service}.backup.state")))
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if let Ok(request) = tokio::fs::read_to_string(request_path(service)).await {
+        let mut words = request.split_whitespace();
+        let kind = words.next()?;
+        let id = words.next()?;
+        if state.as_ref().and_then(|item| item["id"].as_str()) != Some(id) {
+            return Some(serde_json::json!({"id":id,"kind":kind,"status":"queued"}));
+        }
+    }
+    state
+}
+
+pub(crate) fn path(project: &str, backup: &str, kind: &str) -> PathBuf {
+    Path::new(LIBRARY)
+        .join(project)
+        .join(format!("{backup}.{kind}"))
+}
+
+pub(crate) async fn get(project: &str, id: &str) -> Option<Backup> {
+    if !valid_id(id) {
+        return None;
+    }
+    let bytes = tokio::fs::read(path(project, id, "json")).await.ok()?;
+    let item: Backup = serde_json::from_slice(&bytes).ok()?;
+    let archive_size = tokio::fs::metadata(path(project, id, "tar.gz.age"))
+        .await
+        .ok()?
+        .len();
+    (item.format == 1 && item.project_id == project && item.id == id && item.size == archive_size)
+        .then_some(item)
+}
+
+pub(crate) async fn list(project: &str) -> std::io::Result<Vec<Backup>> {
+    let mut entries = match tokio::fs::read_dir(Path::new(LIBRARY).join(project)).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut items = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json"))
+            && let Some(item) = get(project, id).await
+        {
+            items.push(item);
+        }
+    }
+    items.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(items)
+}

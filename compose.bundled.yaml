@@ -19,6 +19,7 @@ services:
       - docker_socket:/run/deplj-docker
       - cluster_connection:/run/deplj-k3s:ro
       - runtime_control:/run/deplj-runtimes
+      - project_backups:/var/lib/deplj-project-backups:ro
     secrets: [deplj_master_key, deplj_setup_token]
     security_opt: [no-new-privileges:true]
 
@@ -57,13 +58,16 @@ services:
       disable: true
     tmpfs:
       - /var/lib/deplj
+      - /run/deplj-backup-key:mode=0700
     environment:
       BUNDLED_K3S_IMAGE: *bundled-k3s-image
+      DEPLJ_PROJECT_BACKUP_AGE_KEY: "${DEPLJ_PROJECT_BACKUP_AGE_KEY:-}"
     stop_grace_period: 60s
     depends_on: [runtime-docker, runtime-k3s]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - runtime_control:/run/deplj-runtimes
+      - project_backups:/var/lib/deplj-project-backups
     entrypoint: ["/bin/sh", "/opt/deplj/bin/runtime-controller.sh"]
 
 volumes:
@@ -74,6 +78,7 @@ volumes:
   cluster_node:
   cluster_connection:
   runtime_control:
+  project_backups:
 
 secrets:
   deplj_master_key:

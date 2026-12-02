@@ -35,6 +35,16 @@ Use **Stop cluster** and **Start cluster** from the project page. Stopping a pro
 
 Reassign every environment using the cluster, then select **Delete cluster** on the project page and confirm. This permanently deletes its workloads, connection credentials, and data volumes. You can delete a running or stopped cluster. The project, its repositories, and other clusters stay in DEPLj. After deletion finishes, **Create k3s cluster** starts a fresh cluster for that project.
 
+### Back up and restore a dedicated cluster
+
+Generate a native age identity with `age-keygen`. Set `DEPLJ_PROJECT_BACKUP_AGE_KEY` to the `AGE-SECRET-KEY-1…` line in a private environment file for the bundled Compose stack, then redeploy the stack. Keep a separate copy of the key and restrict access to the environment file. The runtime controller uses the key directly and the web application serves encrypted downloads.
+
+Under **Dedicated k3s cluster → Backups**, choose **Create backup**. A running cluster stops while its SQLite datastore, token, node identity, and default local-path volume data are copied, then starts again. A stopped cluster stays stopped. Volumes outside the default local storage path and external databases need separate backups. For a stopped cluster, DEPLj shows that it could not inventory external volumes.
+
+Keep both **Download** and **Manifest** off the host alongside your separate DEPLj control-plane backup and stack configuration. The project backup library uses the `project_backups` Compose volume and survives **Delete cluster**. A volume-removing Compose teardown deletes the local library. To recover the library from off-host copies, restore the DEPLj database with the original project IDs, then place each archive and its manifest in the matching project UUID directory at the root of the backup volume. Preserve their original filenames and use copies from a backup library you trust.
+
+**Restore** validates the archive checksum and requires the original bundled k3s image and project. DEPLj saves an encrypted copy of the current data, stages the restored volumes, and switches to them after the restored Kubernetes API reports readiness. A stopped cluster is left stopped after verification. Restoring to a project after its cluster was deleted starts the restored cluster. Use **Connect cluster** or **Reconnect cluster** to check DEPLj’s credentials after the restore. A cluster backup does not restore DEPLj environment assignments or external storage.
+
 ## Host access
 
 Use the stack on a Docker host you administer. The engines run in privileged service containers. The runtime controller mounts the outer Docker socket and uses it to control the two bundled Compose services and provision labeled k3s containers for projects. Dedicated Kubernetes APIs stay on the stack network. The clusters share the Docker host and its resources. DEPLj itself connects to the bundled Docker socket and the private k3s endpoint. The standard [Connect stack](self-hosting.md) remains available for an existing engine or cluster.

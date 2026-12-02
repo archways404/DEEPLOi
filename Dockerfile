@@ -33,11 +33,11 @@ LABEL org.opencontainers.image.title="DEPLj" \
       org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/archways404/DEPLj"
-RUN apk add --no-cache ca-certificates curl docker-cli-compose git kubectl tzdata
+RUN apk add --no-cache age ca-certificates curl docker-cli-compose git jq kubectl tzdata
 WORKDIR /opt/deplj
 COPY --from=backend /build/deplj /usr/local/bin/deplj
 COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist
-COPY deploy/runtime-controller.sh /opt/deplj/bin/runtime-controller.sh
+COPY deploy/runtime-controller.sh deploy/project-k3s-backups.sh /opt/deplj/bin/
 RUN mkdir -p /var/lib/deplj
 ENV DEPLJ_BIND=0.0.0.0:8080 \
     DEPLJ_DATABASE_URL="sqlite:///var/lib/deplj/deplj.db?mode=rwc" \
