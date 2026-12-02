@@ -59,6 +59,7 @@ pub(crate) fn announce_queued(state: &AppState, id: &str) {
 pub fn spawn(state: AppState) {
     tokio::spawn(async move {
         let worker_id = format!("worker-{}", Uuid::new_v4());
+        crate::deplj_updates::spawn(state.clone());
         loop {
             state.touch_worker();
             if let Err(error) = run_one(&state, &worker_id).await {

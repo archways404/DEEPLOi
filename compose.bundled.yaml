@@ -5,6 +5,8 @@ services:
     image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
     restart: unless-stopped
     environment:
+      DEPLJ_CHECK_UPDATES: "${DEPLJ_CHECK_UPDATES:-true}"
+      DEPLJ_PORTAINER_UPDATE_WEBHOOK: "${DEPLJ_PORTAINER_UPDATE_WEBHOOK:-}"
       DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:-http://localhost:8080}"
       DEPLJ_HOST_ADDRESS: 127.0.0.1
       DEPLJ_DOCKER_BIND_ADDRESS: 0.0.0.0

@@ -104,6 +104,14 @@ The supplied stacks persist Docker CLI configuration under `/root/.docker`. Prot
 
 Open **Kubernetes → Connect cluster** and supply an HTTPS kubeconfig with an embedded token or client certificate and key. Give the credential only the permissions needed to inspect or deploy to its assigned namespaces. See [connection requirements](kubernetes-connections.md) and [namespace isolation](kubernetes-isolation.md).
 
+## Check for DEPLj updates
+
+**Settings → DEPLj updates** shows the installed version, the latest stable GitHub release, and its release notes. The console checks periodically and lists newer releases under **Issues → Updates**. Set `DEPLJ_CHECK_UPDATES=false` to turn checks off.
+
+To use **Review update → Update DEPLj**, enable a stack webhook for the DEPLj stack in Portainer Business Edition. Set `DEPLJ_PORTAINER_UPDATE_WEBHOOK` to its HTTPS URL and keep it private. The stack must use the `DEPLJ_IMAGE` variable shown in the supplied Compose files. The button requests a redeploy with the reviewed version’s exact image tag. Save your control-plane backup and master key before requesting the update, then confirm the installed version when the console comes back.
+
+For a stack without a webhook, use the displayed image tag to redeploy through your existing Compose or Portainer workflow.
+
 ## Backup, upgrade, and restore
 
 Keep a consistent SQLite backup, the matching master key, and the stack configuration. In **Settings → Readiness and recovery**, download a consistent SQLite snapshot. Store it as sensitive data and keep the key separately. You can also copy the complete data volume while DEPLj is stopped.
