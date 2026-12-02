@@ -17,18 +17,22 @@ const runtimeOptions = [
 export function ApplicationsPage() {
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
   const [searchParams, setSearchParams] = useSearchParams()
-  const [search, setSearch] = useState('')
-  const [runtime, setRuntime] = useState('all')
-  const [selectedId, setSelectedId] = useState(null)
+  const search = searchParams.get('q') || ''
+  const requestedRuntime = searchParams.get('runtime')
+  const runtime = runtimeOptions.some(({ value }) => value === requestedRuntime) ? requestedRuntime : 'all'
+  const selectedId = searchParams.get('application')
   const [deployRequested, setDeployRequested] = useState(false)
   const deployOpen = !publicDemo && (deployRequested || searchParams.get('deploy') === 'true')
+  function updateView(key, value, { replace = false } = {}) {
+    const next = new URLSearchParams(searchParams)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setSearchParams(next, { replace, preventScrollReset: true })
+  }
+
   function closeDeploy() {
     setDeployRequested(false)
-    if (searchParams.has('deploy')) {
-      const next = new URLSearchParams(searchParams)
-      next.delete('deploy')
-      setSearchParams(next, { replace: true })
-    }
+    if (searchParams.has('deploy')) updateView('deploy', '', { replace: true })
   }
   const projects = useQuery({ queryKey: ['projects'], queryFn: queries.projects })
   const deployments = useQuery({ queryKey: ['deployments'], queryFn: queries.deployments, refetchInterval: 10_000 })
@@ -107,9 +111,9 @@ export function ApplicationsPage() {
 
     <section className="grid items-start gap-4 xl:grid-cols-[minmax(18rem,0.62fr)_minmax(0,1.38fr)]">
       <Card className="p-4">
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_13rem] xl:grid-cols-1"><Input label="Search applications" hideLabel value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, source, namespace" /><SelectField label="Runtime" value={runtime} onChange={setRuntime} options={runtimeOptions} /></div>
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_13rem] xl:grid-cols-1"><Input label="Search applications" hideLabel value={search} onChange={(event) => updateView('q', event.target.value, { replace: true })} placeholder="Search name, source, namespace" /><SelectField label="Runtime" value={runtime} onChange={(value) => updateView('runtime', value === 'all' ? '' : value)} options={runtimeOptions} /></div>
         <div className="scroll-cue mt-4 max-h-[34rem] space-y-2 overflow-y-auto pr-1" aria-label="Applications">
-          {filtered.map((application) => <button key={application.id} type="button" aria-pressed={application.id === selected?.id} onClick={() => setSelectedId(application.id)} className={cn('group w-full rounded-[var(--radius-md)] border p-4 text-left transition-[background-color,border-color,transform] duration-[var(--duration-fast)] hover:-translate-y-px hover:border-border-strong hover:bg-surface-raised motion-reduce:transform-none', application.id === selected?.id && 'border-accent/60 bg-accent-soft')}><div className="flex items-start gap-3"><span className={cn('mt-0.5 grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)]', application.runtime === 'kubernetes' ? 'bg-info-soft text-info' : 'bg-surface-muted text-muted')}>{application.runtime === 'kubernetes' ? <CloudCog className="size-4" aria-hidden="true" /> : <Container className="size-4" aria-hidden="true" />}</span><span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-3"><span className="truncate text-sm font-semibold">{application.name}</span><Status value={application.status} className="scale-90" /></span><span className="mt-1 block truncate font-mono text-[0.6875rem] text-muted">{application.source}</span><span className="mt-3 flex items-center justify-between gap-3 text-[0.6875rem] text-muted"><span>{titleCase(application.runtime)} · {application.environment}</span><span>{application.serviceCount} component{application.serviceCount === 1 ? '' : 's'}</span></span></span></div></button>)}
+          {filtered.map((application) => <button key={application.id} type="button" aria-pressed={application.id === selected?.id} onClick={() => { if (selectedId !== application.id) updateView('application', application.id) }} className={cn('group w-full rounded-[var(--radius-md)] border p-4 text-left transition-[background-color,border-color,transform] duration-[var(--duration-fast)] hover:-translate-y-px hover:border-border-strong hover:bg-surface-raised motion-reduce:transform-none', application.id === selected?.id && 'border-accent/60 bg-accent-soft')}><div className="flex items-start gap-3"><span className={cn('mt-0.5 grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)]', application.runtime === 'kubernetes' ? 'bg-info-soft text-info' : 'bg-surface-muted text-muted')}>{application.runtime === 'kubernetes' ? <CloudCog className="size-4" aria-hidden="true" /> : <Container className="size-4" aria-hidden="true" />}</span><span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-3"><span className="truncate text-sm font-semibold">{application.name}</span><Status value={application.status} className="scale-90" /></span><span className="mt-1 block truncate font-mono text-[0.6875rem] text-muted">{application.source}</span><span className="mt-3 flex items-center justify-between gap-3 text-[0.6875rem] text-muted"><span>{titleCase(application.runtime)} · {application.environment}</span><span>{application.serviceCount} component{application.serviceCount === 1 ? '' : 's'}</span></span></span></div></button>)}
           {!filtered.length && <div className="p-2"><EmptyState icon={Search} title="No matching applications" description="Try a shorter search or include both runtimes." /></div>}
         </div>
       </Card>
