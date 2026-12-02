@@ -45,7 +45,9 @@ Under **Dedicated k3s cluster → Backups**, choose **Create backup**. A running
 
 Keep both **Download** and **Manifest** off the host alongside your separate DEPLj control-plane backup and stack configuration. The project backup library uses the `project_backups` Compose volume and survives **Delete cluster**. A volume-removing Compose teardown deletes the local library. To recover the library from off-host copies, restore the DEPLj database with the original project IDs, then place each archive and its manifest in the matching project UUID directory at the root of the backup volume. Preserve their original filenames and use copies from a backup library you trust.
 
-**Restore** validates the archive checksum and requires the original bundled k3s image and project. DEPLj saves an encrypted copy of the current data, stages the restored volumes, and switches to them after the restored Kubernetes API reports readiness. A stopped cluster is left stopped after verification. Restoring to a project after its cluster was deleted starts the restored cluster. Use **Connect cluster** or **Reconnect cluster** to check DEPLj’s credentials after the restore. A cluster backup does not restore DEPLj environment assignments or external storage.
+**Restore** validates the archive checksum and requires the original bundled k3s image and project. DEPLj saves an encrypted copy of the current data, stages the restored volumes, and switches to them after the restored Kubernetes API and node are ready. A stopped cluster is left stopped after verification. Restoring to a project after its cluster was deleted starts the restored cluster. Use **Connect cluster** or **Reconnect cluster** to check DEPLj’s credentials after the restore. A cluster backup does not restore DEPLj environment assignments or external storage.
+
+Follow the [off-host recovery runbook](off-host-recovery.md) to bring a project back on a new Docker host.
 
 ### Schedule off-host backups
 

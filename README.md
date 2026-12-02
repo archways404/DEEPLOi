@@ -17,6 +17,8 @@
 ## Documentation
 
 - [Installation and operations](docs/self-hosting.md) covers Portainer, Docker Compose, registry access, backups, and upgrades.
+- [Bundled Docker and k3s](docs/bundled-runtimes.md) covers dedicated project clusters, scheduled backups, restore drills, and reviewed upgrades and rollback.
+- [Recover a project on a new host](docs/off-host-recovery.md) takes a bundled installation from an S3 backup to a running workload. [2.0.0 release preparation](docs/v2-release.md) covers migration and candidate checks.
 - [Deploy an application](docs/deploying-applications.md) covers Git and image sources, environment configuration, promotions, and rollbacks.
 - [Connect Kubernetes](docs/kubernetes-connections.md) covers cluster access and namespace permissions. [DEPLj Full preview](docs/deplj-full.md) covers setting up a new Linux host with bundled k3s.
 - [Architecture](docs/architecture.md) explains the control plane and release lifecycle. [Development](docs/development.md) covers local setup and testing.
