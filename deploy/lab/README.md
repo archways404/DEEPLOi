@@ -42,6 +42,8 @@ Run the guided deployment gate from the same directory with `npm run test:accept
 
 The guided gate also changes the running component from one to two fixed replicas through the planner. With Metrics Server healthy, set `DEPLJ_GUIDED_HPA=1` to exercise a memory-only autoscaler and verify it raises the workload to three ready replicas.
 
+Also set `DEPLJ_GUIDED_HPA_SCALE_DOWN=1` to raise the memory utilization target while keeping the replica bounds fixed and verify that the controller returns to two ready replicas. Allow at least five minutes for Kubernetes' stabilization window.
+
 To prove the public Git/Dockerfile path against the separate Linux daemon, run from the repository root:
 
 ```powershell
