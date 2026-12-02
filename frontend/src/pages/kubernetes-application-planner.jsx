@@ -4,6 +4,7 @@ import { Check, FileCode2, Gauge, Network, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Dialog, ErrorState, Input, SelectField, Status, Textarea } from '../components/ui'
+import { KubernetesVariables } from '../components/kubernetes-variables'
 import { queries } from '../lib/api'
 import { scalingLabel } from '../lib/kubernetes-application'
 import { formatTime, shortSha } from '../lib/utils'
@@ -22,6 +23,8 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     : { name: '', namespace: '', image: '', port: '' })
   const [manifest, setManifest] = useState(() => manifestForPlacement(environment?.project_slug, environment?.kubernetes_namespace))
   const [gitReview, setGitReview] = useState(null)
+  const [editingVariables, setEditingVariables] = useState(null)
+  const [variablesReview, setVariablesReview] = useState(null)
   const plan = useMutation({
     mutationFn: async (manifest) => ({ manifest, plan: await queries.applicationPlan(manifest) }),
   })
@@ -45,21 +48,38 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
       setMode('manifest')
       plan.reset()
       apply.reset()
+      variables.reset()
+      setVariablesReview(null)
+    },
+  })
+  const variables = useMutation({
+    mutationFn: (update) => queries.updateApplicationVariables(document, update),
+    onSuccess: (data) => {
+      setManifest(data.manifest)
+      setMode('manifest')
+      setEditingVariables(null)
+      setVariablesReview(data)
+      plan.reset()
+      scaling.reset()
+      apply.reset()
     },
   })
   const guided = mode === 'image'
   const document = guided ? imageManifest(imageForm) : manifest
-  const review = gitReview || scaling.data || plan.data
+  const review = gitReview || variablesReview || scaling.data || plan.data
   const currentPlan = review?.manifest === document ? review.plan : null
-  const busy = plan.isPending || scaling.isPending || apply.isPending
+  const busy = plan.isPending || scaling.isPending || variables.isPending || apply.isPending
+  const editorLocked = busy || Boolean(editingVariables)
   const portValid = !imageForm.port || (/^[0-9]+$/.test(imageForm.port) && Number(imageForm.port) >= 1 && Number(imageForm.port) <= 65535)
   const canValidate = guided ? Boolean(imageForm.name.trim() && imageForm.image.trim() && portValid) : Boolean(manifest.trim())
-  const canApply = target && currentPlan && (currentPlan.production_ready || demo) && !busy && !apply.isSuccess
+  const canApply = target && currentPlan && (currentPlan.production_ready || demo) && !editorLocked && !apply.isSuccess
 
   function resetReview() {
     plan.reset()
     scaling.reset()
     apply.reset()
+    variables.reset()
+    setVariablesReview(null)
   }
 
   function updateImage(field, value) {
@@ -75,6 +95,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
   function reviewCommit(data) {
     setManifest(data.manifest)
     setMode('manifest')
+    setEditingVariables(null)
     resetReview()
     setGitReview(data)
   }
@@ -87,7 +108,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     size="lg"
     actions={<>
       <Button variant="secondary" onClick={onClose}>Close</Button>
-      {!gitReview && <Button variant={currentPlan ? 'secondary' : 'primary'} type="submit" form="kubernetes-app-plan" loading={plan.isPending} disabled={!canValidate || busy}>Validate and render</Button>}
+      {!gitReview && <Button variant={currentPlan ? 'secondary' : 'primary'} type="submit" form="kubernetes-app-plan" loading={plan.isPending} disabled={!canValidate || editorLocked}>Validate and render</Button>}
       <Button loading={apply.isPending} disabled={!canApply} onClick={() => apply.mutate({ id: target.id, document })}>{publicDemo ? 'Simulate rollout' : 'Apply to cluster'}</Button>
     </>}
   >
@@ -99,7 +120,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
       </div> : availableClusters.length > 0 && <SelectField
         label="Target cluster"
         value={target?.id || ''}
-        disabled={busy}
+        disabled={editorLocked}
         options={availableClusters.map((cluster) => ({ value: cluster.id, label: cluster.name }))}
         onChange={(id) => { setClusterId(id); apply.reset() }}
       />}
@@ -112,15 +133,16 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
       </div>}
 
       {!demo && environment?.runtime_engine === 'kubernetes' && environment.repository_provider === 'github' &&
-        <BranchReviews key={environment.id} environment={environment} selected={gitReview?.id} disabled={busy} onReview={reviewCommit} />}
+        <BranchReviews key={environment.id} environment={environment} selected={gitReview?.id} disabled={editorLocked} onReview={reviewCommit} />}
       {gitReview && <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border bg-info-soft px-3 py-2 text-sm text-info">
         <p className="min-w-0 break-all">Reviewing commit <code title={gitReview.commit_sha}>{shortSha(gitReview.commit_sha)}</code></p>
         <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => { setGitReview(null); resetReview() }}>Edit as draft</Button>
       </div>}
       <form id="kubernetes-app-plan" className="grid gap-4" onSubmit={(event) => {
         event.preventDefault()
-        if (canValidate && !busy && !gitReview) { scaling.reset(); apply.reset(); plan.mutate(document) }
+        if (canValidate && !editorLocked && !gitReview) { resetReview(); plan.mutate(document) }
       }}>
+        <fieldset disabled={editorLocked} className="grid min-w-0 gap-4">
         {guided ? <>
           <div className="flex flex-wrap items-start justify-between gap-2 border-b pb-3">
             <div><h3 className="text-sm font-semibold">Deploy a container image</h3><p className="mt-1 text-xs text-muted">Starts with a single instance.</p></div>
@@ -139,13 +161,17 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
         </> : <Textarea label="deplj.yaml" className="min-h-72" value={manifest} disabled={busy} readOnly={Boolean(gitReview)} onChange={(event) => {
           setManifest(event.target.value)
           resetReview()
-        }} hint={environmentId ? 'The server verifies the application name, cluster, and namespace against this environment.' : 'Use the DEPLj Application schema to configure components, storage, health checks, scaling, and migrations.'} />}
+        }} hint={environmentId ? 'The server verifies the application name, cluster, and namespace against this environment.' : 'Use the DEPLj Application schema to configure components, storage, environment variables, scaling, and migrations.'} />}
+        </fieldset>
       </form>
 
       {(plan.error || scaling.error || apply.error) && <ErrorState error={plan.error || scaling.error || apply.error} />}
       {currentPlan && <>
+        <KubernetesVariables components={currentPlan.components} variables={currentPlan.component_variables} editing={editingVariables} readOnly={Boolean(gitReview)} disabled={busy} mutation={variables}
+          onEdit={setEditingVariables} onCancel={() => { setEditingVariables(null); variables.reset() }} onReview={variables.mutate} />
+        {variablesReview && !apply.isSuccess && <p role="status" className="rounded-[var(--radius-sm)] bg-success-soft p-3 text-sm text-success">Variables updated in the plan. Apply to deploy the changes.</p>}
         <PlanResult plan={currentPlan} />
-        {!gitReview && <ScalingEditor plan={currentPlan} mutation={scaling} disabled={busy} />}
+        {!gitReview && <ScalingEditor plan={currentPlan} mutation={scaling} disabled={editorLocked} />}
       </>}
       {apply.data?.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">Simulated rollout complete on {target?.name}.</div>}
       {apply.data && !apply.data.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">

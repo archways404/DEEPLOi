@@ -116,7 +116,7 @@ pub struct ServicePort {
     pub public: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecretReference {
     pub env: String,
@@ -160,10 +160,18 @@ pub struct ApplicationPlan {
     pub production_ready: bool,
     pub isolation: IsolationPlan,
     pub components: Vec<ComponentPlan>,
+    pub component_variables: BTreeMap<String, ComponentVariables>,
     pub migrations: Vec<String>,
     pub warnings: Vec<String>,
     pub resources: Vec<ManagedResourcePlan>,
     pub manifest_yaml: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentVariables {
+    pub environment: BTreeMap<String, String>,
+    pub secrets: Vec<SecretReference>,
 }
 
 #[derive(Debug, Serialize)]
@@ -227,19 +235,8 @@ pub fn update_service_scaling(
     scaling: ScalingSpec,
     resources: Option<ResourceSpec>,
 ) -> Result<(String, ApplicationPlan)> {
-    let mut document: Value =
-        serde_yaml::from_str(manifest).context("application manifest is not valid YAML")?;
-    let services = document
-        .pointer_mut("/spec/services")
-        .and_then(Value::as_array_mut)
-        .context("application manifest requires spec.services")?;
-    let service = services
-        .iter_mut()
-        .find(|service| service.get("name").and_then(Value::as_str) == Some(service_name))
-        .with_context(|| format!("service {service_name} was not found"))?;
-    let service = service
-        .as_object_mut()
-        .context("application services must be objects")?;
+    let mut document = read_application_yaml(manifest)?;
+    let service = editable_service(&mut document, service_name)?;
     service.remove("replicas");
     service.insert("scaling".into(), serde_json::to_value(scaling)?);
     match resources {
@@ -250,7 +247,47 @@ pub fn update_service_scaling(
             service.remove("resources");
         }
     }
-    let manifest = serde_yaml::to_string(&document)?;
+    plan_updated_document(&document)
+}
+
+pub fn update_service_variables(
+    manifest: &str,
+    service_name: &str,
+    variables: ComponentVariables,
+) -> Result<(String, ApplicationPlan)> {
+    let mut document = read_application_yaml(manifest)?;
+    let service = editable_service(&mut document, service_name)?;
+    for (field, values) in [
+        ("environment", serde_json::to_value(variables.environment)?),
+        ("secrets", serde_json::to_value(variables.secrets)?),
+    ] {
+        if values.as_object().is_some_and(|values| values.is_empty())
+            || values.as_array().is_some_and(|values| values.is_empty())
+        {
+            service.remove(field);
+        } else {
+            service.insert(field.into(), values);
+        }
+    }
+    plan_updated_document(&document)
+}
+
+fn editable_service<'a>(
+    document: &'a mut Value,
+    name: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>> {
+    document
+        .pointer_mut("/spec/services")
+        .and_then(Value::as_array_mut)
+        .context("application manifest requires spec.services")?
+        .iter_mut()
+        .find(|service| service.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(Value::as_object_mut)
+        .with_context(|| format!("service {name} was not found"))
+}
+
+fn plan_updated_document(document: &Value) -> Result<(String, ApplicationPlan)> {
+    let manifest = serde_yaml::to_string(document)?;
     let plan = parse_and_plan(&manifest)?;
     Ok((manifest, plan))
 }
@@ -275,12 +312,15 @@ struct ResolvedScaling {
     memory_utilization: Option<u16>,
 }
 
-pub fn parse_and_plan(raw: &str) -> Result<ApplicationPlan> {
+fn read_application_yaml<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T> {
     if raw.len() > 512 * 1024 {
         bail!("application manifest must be at most 512 KiB");
     }
-    let manifest: ApplicationManifest =
-        serde_yaml::from_str(raw).context("application manifest is not valid YAML")?;
+    serde_yaml::from_str(raw).context("application manifest is not valid YAML")
+}
+
+pub fn parse_and_plan(raw: &str) -> Result<ApplicationPlan> {
+    let manifest = read_application_yaml(raw)?;
     validate(&manifest)?;
     render_plan(manifest)
 }
@@ -410,6 +450,15 @@ fn validate_env(environment: &BTreeMap<String, String>, secrets: &[SecretReferen
         })
     {
         bail!("environment and secret names must use container variable syntax");
+    }
+    let mut names: HashSet<_> = environment.keys().map(String::as_str).collect();
+    for secret in secrets {
+        if !names.insert(&secret.env) {
+            bail!(
+                "environment variable {} is declared more than once",
+                secret.env
+            );
+        }
     }
     Ok(())
 }
@@ -702,6 +751,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         }),
     ];
     let mut components = Vec::new();
+    let mut component_variables = BTreeMap::new();
     let mut warnings = Vec::new();
 
     for service in manifest.spec.services {
@@ -813,6 +863,13 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         if !public_ports.is_empty() {
             resources.push(json!({"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":format!("{resource_name}-public-ingress"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name,"app.kubernetes.io/managed-by":"deplj"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"policyTypes":["Ingress"],"ingress":[{"ports":public_ports}]}}));
         }
+        component_variables.insert(
+            service.name.clone(),
+            ComponentVariables {
+                environment: service.environment,
+                secrets: service.secrets,
+            },
+        );
         components.push(ComponentPlan {
             name: service.name,
             role: service.role,
@@ -873,6 +930,7 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         production_ready: warnings.is_empty(),
         isolation,
         components,
+        component_variables,
         migrations: migration_names,
         warnings,
         resources: managed_resources,
@@ -1044,6 +1102,68 @@ spec:
         assert!(plan.manifest_yaml.contains("secretKeyRef:"));
         assert!(!plan.manifest_yaml.contains("stringData:"));
         assert!(!plan.manifest_yaml.contains("kind: Secret"));
+    }
+
+    #[test]
+    fn editing_component_variables_preserves_other_components_and_migrations() {
+        let source = EXAMPLE.replace(
+            "      replicas: 3",
+            "      replicas: 3\n      environment: { LOG_LEVEL: info }",
+        );
+        let (updated, plan) = update_service_variables(
+            &source,
+            "web",
+            ComponentVariables {
+                environment: BTreeMap::from([("FEATURE_ENABLED".into(), "false".into())]),
+                secrets: vec![SecretReference {
+                    env: "API_TOKEN".into(),
+                    secret: "studio-runtime".into(),
+                    key: "api-token".into(),
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            plan.component_variables["web"].environment["FEATURE_ENABLED"],
+            "false"
+        );
+        assert_eq!(
+            plan.component_variables["api"].environment["LOG_LEVEL"],
+            "info"
+        );
+        assert_eq!(plan.components[0].replicas, 2);
+        assert_eq!(plan.migrations, parse_and_plan(&source).unwrap().migrations);
+        assert!(plan.manifest_yaml.contains("secretKeyRef:"));
+
+        let (_, cleared) = update_service_variables(
+            &updated,
+            "web",
+            ComponentVariables {
+                environment: BTreeMap::new(),
+                secrets: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert!(cleared.component_variables["web"].environment.is_empty());
+        assert!(cleared.isolation.secret_dependencies.is_empty());
+        assert_eq!(
+            cleared.component_variables["api"].environment["LOG_LEVEL"],
+            "info"
+        );
+    }
+
+    #[test]
+    fn rejects_a_secret_ref_that_uses_the_same_name_as_a_plain_variable() {
+        let manifest = EXAMPLE.replace(
+            "      replicas: 2",
+            "      replicas: 2\n      environment: { API_TOKEN: example }\n      secrets: [{ env: API_TOKEN, secret: runtime, key: token }]",
+        );
+        assert!(
+            parse_and_plan(&manifest)
+                .unwrap_err()
+                .to_string()
+                .contains("API_TOKEN is declared more than once")
+        );
     }
 
     #[test]

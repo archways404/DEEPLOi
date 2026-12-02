@@ -86,6 +86,7 @@ export const queries = {
   console: (projectId) => api(`/console?tail=250${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ''}`),
   applicationPlan: (manifest) => api('/applications/plan', { method: 'POST', body: { manifest } }),
   updateApplicationScaling: (manifest, update) => api('/applications/scaling', { method: 'POST', body: { manifest, ...update } }),
+  updateApplicationVariables: (manifest, update) => api('/applications/variables', { method: 'POST', body: { manifest, ...update } }),
   applyApplication: (clusterId, manifest, environmentId = null) => api(`/clusters/${clusterId}/applications/apply`, { method: 'POST', body: { manifest, environment_id: environmentId } }),
   branchReviews: (environmentId) => api(`/environments/${environmentId}/branch-reviews`),
   prepareBranchReview: (environmentId) => api(`/environments/${environmentId}/branch-reviews`, { method: 'POST' }),
