@@ -728,7 +728,7 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                     "--restart".into(),
                     "unless-stopped".into(),
                     "--security-opt".into(),
-                    "no-new-privileges:true".into(),
+                    "no-new-privileges=true".into(),
                     "--cap-drop".into(),
                     "ALL".into(),
                     "--memory".into(),
@@ -783,7 +783,7 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
             };
             for service_name in &service_names {
                 override_yaml.push_str(&format!(
-                    "  {service_name}:\n    mem_limit: {}\n    cpus: {}\n    pids_limit: {}\n    security_opt:\n      - no-new-privileges:true\n    cap_drop:\n      - ALL\n",
+                    "  {service_name}:\n    mem_limit: {}\n    cpus: {}\n    pids_limit: {}\n    security_opt:\n      - no-new-privileges=true\n    cap_drop:\n      - ALL\n",
                     limits.memory, limits.cpus, limits.pids
                 ));
                 if let Some(routed) = routed_services

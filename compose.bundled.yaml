@@ -30,7 +30,7 @@ services:
       - runtime_control:/run/deplj-runtimes
       - project_backups:/var/lib/deplj-project-backups:ro
     secrets: [deplj_master_key, deplj_setup_token]
-    security_opt: [no-new-privileges:true]
+    security_opt: [no-new-privileges=true]
 
   runtime-docker:
     image: docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
