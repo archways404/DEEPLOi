@@ -56,6 +56,12 @@ pub fn router(state: AppState) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
+        .route("/bundled-runtimes", get(list_bundled_runtimes))
+        .route("/bundled-runtimes/{runtime}", put(request_bundled_runtime))
+        .route(
+            "/bundled-runtimes/k3s/connect",
+            post(connect_bundled_cluster),
+        )
         .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
         .route("/backups/database", post(database_backup))
@@ -481,6 +487,7 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
         "demo_mode": state.config.demo_mode,
         "public_demo": state.config.public_demo,
         "full_setup": state.config.full_setup,
+        "bundled_runtimes": state.config.bundled_runtimes,
         "public_url": public_url,
         "defaults": {"host_address":host_address,"port_start":state.config.port_start,"port_end":state.config.port_end}
     })))
@@ -2751,6 +2758,83 @@ async fn upsert_cluster(
     )
     .await?;
     Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+async fn list_bundled_runtimes(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    if !state.config.bundled_runtimes {
+        return Err(ApiError::not_found(
+            "Bundled runtimes are unavailable on this installation",
+        ));
+    }
+    let items = crate::bundled_runtimes::Runtime::ALL.map(|runtime| runtime.status());
+    Ok(axum::Json(json!({"items":items})))
+}
+
+#[derive(Deserialize)]
+struct BundledRuntimeInput {
+    state: crate::bundled_runtimes::DesiredState,
+}
+
+async fn request_bundled_runtime(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(runtime): Path<crate::bundled_runtimes::Runtime>,
+    axum::Json(input): axum::Json<BundledRuntimeInput>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    if !state.config.bundled_runtimes {
+        return Err(ApiError::not_found(
+            "Bundled runtimes are unavailable on this installation",
+        ));
+    }
+    runtime.request(input.state)?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.bundled.request",
+        "runtime",
+        None,
+        "success",
+        json!({"runtime":runtime,"requested":input.state.as_str()}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn connect_bundled_cluster(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    if !state.config.bundled_runtimes {
+        return Err(ApiError::not_found(
+            "Bundled runtimes are unavailable on this installation",
+        ));
+    }
+    let kubeconfig = crate::bundled_runtimes::kubeconfig().await.map_err(|_| {
+        ApiError::conflict("Bundled k3s credentials are not ready. Start k3s and try again.")
+    })?;
+    let id = "bundled-local-k3s";
+    let _ = upsert_cluster(
+        headers.clone(),
+        State(state.clone()),
+        axum::Json(ClusterInput {
+            id: Some(id.into()),
+            name: "Bundled k3s".into(),
+            provider: "k3s".into(),
+            distribution: None,
+            context_name: None,
+            default_namespace: None,
+            kubeconfig: Some(kubeconfig),
+        }),
+    )
+    .await?;
+    test_cluster(headers, State(state), Path(id.into())).await
 }
 
 #[derive(Debug, PartialEq, Eq)]

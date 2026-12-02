@@ -1,0 +1,106 @@
+name: deplj-bundled
+
+services:
+  deplj:
+    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
+    restart: unless-stopped
+    environment:
+      DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:-http://localhost:8080}"
+      DEPLJ_HOST_ADDRESS: 127.0.0.1
+      DEPLJ_DOCKER_BIND_ADDRESS: 0.0.0.0
+      DEPLJ_PORT_RANGE: 22000-22049
+      DEPLJ_BUNDLED_RUNTIMES: "true"
+      DOCKER_HOST: unix:///run/deplj-docker/docker.sock
+    ports:
+      - "${DEPLJ_PUBLISH_ADDRESS:-127.0.0.1}:${DEPLJ_PUBLISH_PORT:-8080}:8080"
+      - "${DEPLJ_PUBLISH_ADDRESS:-127.0.0.1}:22000-22049:22000-22049"
+    volumes:
+      - control_plane_data:/var/lib/deplj
+      - docker_socket:/run/deplj-docker
+      - cluster_connection:/run/deplj-k3s:ro
+      - runtime_control:/run/deplj-runtimes
+    secrets: [deplj_master_key, deplj_setup_token]
+    security_opt: [no-new-privileges:true]
+
+  runtime-docker:
+    image: docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+    privileged: true
+    restart: unless-stopped
+    network_mode: service:deplj
+    command: [dockerd, --host=unix:///run/deplj-docker/docker.sock]
+    volumes:
+      - docker_data:/var/lib/docker
+      - docker_socket:/run/deplj-docker
+    stop_grace_period: 30s
+
+  runtime-k3s:
+    image: rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+    privileged: true
+    restart: unless-stopped
+    hostname: deplj-bundled-k3s
+    command:
+      - server
+      - --disable=traefik,servicelb
+      - --tls-san=runtime-k3s
+      - --write-kubeconfig=/run/deplj-k3s/kubeconfig
+    volumes:
+      - cluster_data:/var/lib/rancher/k3s
+      - cluster_node:/etc/rancher/node
+      - cluster_connection:/run/deplj-k3s
+    stop_grace_period: 30s
+
+  runtime-controller:
+    image: docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
+    restart: unless-stopped
+    network_mode: none
+    depends_on: [runtime-docker, runtime-k3s]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runtime_control:/run/deplj-runtimes
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        project=$$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$$HOSTNAME")
+        test -n "$$project"
+        cd /run/deplj-runtimes
+        while true; do
+          for service in runtime-docker runtime-k3s; do
+            containers=$$(docker ps -aq \
+              --filter "label=com.docker.compose.project=$$project" \
+              --filter "label=com.docker.compose.service=$$service")
+            state=unavailable
+            if [ -n "$$containers" ] && [ "$$(printf '%s\n' "$$containers" | wc -l)" -eq 1 ]; then
+              running=$$(docker inspect --format '{{.State.Running}}' "$$containers")
+              desired=$$(cat "$$service.request" 2>/dev/null || true)
+              case "$$desired:$$running" in
+                running:false) docker start "$$containers" >/dev/null || state=failed ;;
+                stopped:true) docker stop "$$containers" >/dev/null || state=failed ;;
+              esac
+              if [ "$$state" != failed ]; then
+                if [ "$$(docker inspect --format '{{.State.Running}}' "$$containers")" = true ]; then
+                  state=running
+                else
+                  state=stopped
+                fi
+              fi
+            fi
+            printf '%s\n' "$$state" > "$$service.state.tmp"
+            mv "$$service.state.tmp" "$$service.state"
+          done
+          sleep 2
+        done
+
+volumes:
+  control_plane_data:
+  docker_data:
+  docker_socket:
+  cluster_data:
+  cluster_node:
+  cluster_connection:
+  runtime_control:
+
+secrets:
+  deplj_master_key:
+    file: ./deplj_master_key
+  deplj_setup_token:
+    file: ./deplj_setup_token
