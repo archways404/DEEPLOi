@@ -29,6 +29,25 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
+test('sign-in restores a protected URL after refreshing the login page', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/auth/me', (route) => route.fulfill({ status: 401, json: {} }))
+  await page.route('**/api/auth/login', (route) => route.fulfill({ json: {
+    user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf',
+  } }))
+  await page.route('**/api/audit', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+
+  await page.goto('/activity?focus=job-1#durable-work-heading')
+  await expect(page).toHaveURL(/\/login$/)
+  await page.reload()
+  await page.getByLabel('Username').fill('owner')
+  await page.getByLabel('Password').fill('test-only-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL(/\/activity\?focus=job-1#durable-work-heading$/)
+  await expect(page.getByRole('heading', { name: 'Durable work', exact: true })).toBeVisible()
+})
+
 test('public demo visitors can simulate a release without a deployment request', async ({ page }) => {
   await mockDashboard(page, true, true)
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, demo_mode: true, public_demo: true } }))

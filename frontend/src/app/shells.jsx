@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
+import { createPath, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, AlertTriangle, Blocks, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
 import { useAuth } from './providers'
@@ -14,15 +14,25 @@ export function AppGate() {
   if (auth.loading) return <div className="grid min-h-screen place-items-center"><LoadingState label="Starting DEPLj" /></div>
   if (auth.error) return <div className="mx-auto max-w-xl p-6"><ErrorState error={auth.error} /></div>
   if (auth.configured === false && location.pathname !== '/setup') return <Navigate to="/setup" replace />
-  if (auth.configured === true && !auth.user && location.pathname !== '/login') return <Navigate to="/login" replace />
+  if (auth.configured === true && !auth.user && location.pathname !== '/login') {
+    return <Navigate to="/login" state={{ returnTo: createPath(location) }} replace />
+  }
   if (auth.user && ['/login', '/setup'].includes(location.pathname)) {
-    const destination = location.pathname === '/setup' && auth.setupDestination ? auth.setupDestination : '/dashboard'
-    return <Navigate to={destination} replace />
+    const destination = location.pathname === '/setup' ? auth.setupDestination : internalDestination(location.state?.returnTo)
+    return <Navigate to={destination || '/dashboard'} replace />
   }
   if (auth.bootstrap?.public_demo && /^\/(?:settings|integrations|projects\/import|projects\/[^/]+\/(?:secrets|settings))\/?$/i.test(location.pathname)) {
     return <Navigate to="/dashboard" replace />
   }
   return <Outlet />
+}
+
+function internalDestination(path) {
+  if (typeof path !== 'string' || !path.startsWith('/')) return null
+  if (!URL.canParse(path, window.location.origin)) return null
+  const parsed = new URL(path, window.location.origin)
+  if (parsed.origin !== window.location.origin || parsed.pathname.startsWith('//') || /^\/(login|setup)\/?$/i.test(parsed.pathname)) return null
+  return createPath(parsed)
 }
 
 const navigationGroups = [
