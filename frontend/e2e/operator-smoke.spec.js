@@ -875,6 +875,7 @@ test('an operator can follow traffic, routing, and combined runtime output', asy
 
 test('Kubernetes presents cluster health without requiring resource expertise', async ({ page }) => {
   await mockDashboard(page)
+  let liveWorkerReplicas = 4
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'kubernetes', ownership_class: 'external', distribution: 'k3s', auth_mode: 'client_certificate', connection_capabilities: { distribution_detection: { distribution: 'k3s', source: 'server_version', confidence: 'strong', signal: 'k3s' } }, status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: {
     observed_at: new Date().toISOString(),
@@ -882,7 +883,11 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
     capacity: { metrics_available: true, cpu_percent: 42, memory_percent: 61 },
     capabilities: { fixed_scaling: true, resource_metrics: true, automatic_scaling: true, detail: 'Resource metrics API is available; automatic scaling can evaluate utilization targets' },
     namespaces: [{ name: 'studio-prod', workloads: 4, services: 3, pods: 9 }],
-    workloads: [{ kind: 'Deployment', name: 'studio-worker', namespace: 'studio-prod', ready: 1, desired: 2, status: 'warning' }],
+    workloads: [
+      { kind: 'Deployment', name: 'studio-worker', namespace: 'studio-prod', ready: 1, desired: 2, status: 'warning' },
+      { kind: 'Deployment', name: 'app2-worker', namespace: 'unrelated', ready: 99, desired: 99, status: 'healthy' },
+      { kind: 'Deployment', name: 'app2-worker', namespace: 'shared', ready: liveWorkerReplicas, desired: 6, status: 'warning' },
+    ],
     nodes: [
       { name: 'edge-1', ready: true, status: 'healthy', pods: 10, internal_ip: '192.0.2.11', kubelet_version: 'v1.32.3+k3s1', architecture: 'amd64', operating_system: 'linux' },
       { name: 'edge-2', ready: true, status: 'healthy', pods: 6, internal_ip: '192.0.2.12', kubelet_version: 'v1.32.3+k3s1', architecture: 'arm64', operating_system: 'linux' },
@@ -892,7 +897,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
       { name: 'studio-worker-a1', namespace: 'studio-prod', node: 'edge-1', phase: 'Running', ready: true, status: 'healthy', workload_kind: 'Deployment', workload: 'studio-worker' },
       { name: 'studio-worker-b2', namespace: 'studio-prod', node: 'edge-2', phase: 'Running', ready: false, status: 'warning', workload_kind: 'Deployment', workload: 'studio-worker' },
     ],
-    autoscalers: [{ name: 'studio-web', namespace: 'studio-prod', target: 'studio-web', min_replicas: 2, max_replicas: 8, current_replicas: 3, desired_replicas: 4, scaling_active: true, status: 'healthy', metrics_available: true, metrics: [{ name: 'cpu', current_utilization: 82, target_utilization: 70 }] }],
+    autoscalers: [{ name: 'studio-web', namespace: 'studio-prod', target: 'studio-web', min_replicas: 2, max_replicas: 8, current_replicas: 3, desired_replicas: 4, scaling_active: true, status: 'healthy', metrics_available: true, metrics: [{ name: 'cpu', current_utilization: 82, target_utilization: 70 }] }, { name: 'app2-worker', namespace: 'shared', target: 'app2-worker', min_replicas: 3, max_replicas: 9, current_replicas: liveWorkerReplicas, desired_replicas: 6, scaling_active: true, metrics_available: true, metrics: [] }],
     issues: [{ severity: 'warning', title: 'Worker is below target', resource: 'studio-worker', detail: '1 of 2 instances are ready.', action: 'Inspect workload and pod logs' }],
   } }))
   await page.route('**/api/clusters/cluster-1/pods/studio-prod/studio-worker-a1/logs?tail=500', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', namespace: 'studio-prod', pod: 'studio-worker-a1', node: 'edge-1', phase: 'Running', containers: ['worker'], items: [{ source: 'studio-worker-a1', engine: 'kubernetes', available: true, logs: '2026-11-24T18:40:00.000Z INFO worker started\n2026-11-24T18:40:02.000Z WARN queue depth=18' }], truncated: false } }))
@@ -954,7 +959,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   const app1Scaling = page.getByRole('list', { name: 'app1 component scaling' })
   const app1Web = app1Scaling.getByRole('listitem').filter({ hasText: 'web' })
   await expect(app1Web).toContainText('Fixed · 2')
-  await expect(app1Web).toContainText('2/2 ready')
+  await expect(app1Web).toContainText('Recorded 2/2 ready')
   const app1Worker = app1Scaling.getByRole('listitem').filter({ hasText: 'worker' })
   await expect(app1Worker).toContainText('Single instance')
   await expect(app1Worker).toContainText('1/1 ready')
@@ -967,11 +972,16 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(app2Web).toContainText('3/3 ready')
   const app2Worker = app2Scaling.getByRole('listitem').filter({ hasText: 'worker' })
   await expect(app2Worker).toContainText('Automatic · 3 to 9')
-  await expect(app2Worker).toContainText('3/3 ready')
-  await expect(app2Worker).toContainText('HPA 3 → 5')
+  await expect(app2Worker).toContainText('Live 4/6 ready')
+  await expect(app2Worker).toContainText('Live HPA 4 → 6')
   await expect(page.getByText('4 desired resources')).toBeVisible()
   await expect(page.getByText('Ownership conflict', { exact: true })).toBeVisible()
   await expect(page.getByText('Apply blocked without force takeover')).toBeVisible()
+  await podDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  liveWorkerReplicas = 5
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(app2Worker).toContainText('Live 5/6 ready')
+  await expect(app2Worker).toContainText('Live HPA 5 → 6')
 })
 
 test('topology follows a request path and keeps a list alternative', async ({ page }) => {

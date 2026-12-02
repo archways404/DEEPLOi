@@ -74,7 +74,7 @@ export function ClustersPage() {
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
       <ClusterCommandBar publicDemo={publicDemo} clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all'); setSelectedPod(null) }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
 
-      <ManagedApplicationsPanel query={applications} cluster={selectedCluster} onPlan={() => setPlannerRequested(true)} />
+      <ManagedApplicationsPanel query={applications} cluster={selectedCluster} overview={overview.error ? null : overview.data} onPlan={() => setPlannerRequested(true)} />
 
       {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} onInspectPod={setSelectedPod} />}
     </>}
@@ -107,22 +107,39 @@ export function ClustersPage() {
   </div>
 }
 
-function ManagedApplicationsPanel({ query, cluster, onPlan }) {
+function ManagedApplicationsPanel({ query, cluster, overview, onPlan }) {
   if (query.isLoading) return <LoadingState label="Loading managed applications" />
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
   const items = query.data?.items || []
   return <Card className="overflow-hidden p-0">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Layers3 className="size-4 text-accent" aria-hidden="true" /><h2 className="font-semibold">Managed applications</h2></div><p className="mt-1 text-xs text-muted">Server-side apply preserves stable databases and changes only the resources described by each plan.</p></div><Button variant="secondary" size="sm" onClick={onPlan}><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Button></div>
-    {!items.length ? <div className="p-5"><EmptyState icon={CloudCog} title="No applications managed yet" description={`Create a guarded plan for ${cluster?.name || 'this cluster'}, review the generated YAML, and apply it without leaving the console.`} action={<Button onClick={onPlan}>Plan the first application</Button>} /></div> : <div className="divide-y">{items.map((item) => <ManagedApplicationRow key={item.id} item={item} />)}</div>}
+    {!items.length ? <div className="p-5"><EmptyState icon={CloudCog} title="No applications managed yet" description={`Create a guarded plan for ${cluster?.name || 'this cluster'}, review the generated YAML, and apply it without leaving the console.`} action={<Button onClick={onPlan}>Plan the first application</Button>} /></div> : <div className="divide-y">{items.map((item) => <ManagedApplicationRow key={item.id} item={item} overview={overview} />)}</div>}
   </Card>
 }
 
-function ManagedApplicationRow({ item }) {
+function ManagedApplicationRow({ item, overview }) {
   const desiredResources = item.desired_state?.resources?.length || 0
   const drift = item.drift_state || {}
-  const autoscalers = item.observed_state?.autoscalers || []
-  const workloads = item.observed_state?.workloads || []
-  return <article className="grid gap-4 px-5 py-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-mono text-sm font-semibold">{item.application}</h3><Status value={item.status} />{item.environment_name && <span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold text-info">{item.project_name} / {item.environment_name}</span>}{['drifted','blocked'].includes(drift.status) && <span className="rounded-full bg-warning-soft px-2 py-1 text-[0.625rem] font-semibold text-warning">{drift.code === 'ownership_conflict' ? 'Ownership conflict' : 'Drift detected'}</span>}</div><p className="mt-1 text-xs text-muted">Namespace <span className="font-mono text-foreground">{item.namespace}</span> · {item.components.length} workloads · {item.migrations.length} migrations{desiredResources > 0 ? ` · ${desiredResources} desired resources` : ''}</p>{item.commit_sha && <p className="mt-1 text-xs text-muted">Commit <code title={item.commit_sha}>{shortSha(item.commit_sha)}</code></p>}<ul aria-label={`${item.application} component scaling`} className="mt-3 flex flex-wrap gap-2">{item.components.map((component) => { const resourceName = `${item.application}-${component.name}`; const workload = workloads.find((entry) => entry.name === resourceName); const autoscaler = autoscalers.find((entry) => entry.name === resourceName); return <li key={component.name} className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-sm)] bg-surface-inset px-2.5 py-2 text-[0.6875rem] sm:w-auto"><span className="whitespace-nowrap font-mono font-semibold text-foreground">{component.name}</span><span className="whitespace-nowrap text-muted">{scalingLabel(component)}</span>{workload?.target_replicas != null && <span className="whitespace-nowrap font-mono text-muted">{workload.ready_replicas ?? 0}/{workload.target_replicas} ready</span>}{autoscaler && <span className="whitespace-nowrap font-mono text-accent-strong">HPA {autoscaler.current_replicas ?? 0} → {autoscaler.desired_replicas ?? 0}</span>}</li> })}</ul>{item.last_error && <div className="mt-3 rounded-[var(--radius-sm)] border bg-danger-soft px-3 py-2 text-xs text-danger"><p className="font-semibold">Apply blocked without force takeover</p><p className="mt-1 leading-5">{item.last_error}</p></div>}</div><div className="text-left md:text-right"><p className="font-mono text-[0.6875rem] text-muted">{item.manifest_hash.slice(0, 12)}</p><p className="mt-1 text-[0.6875rem] text-muted">{item.applied_at ? `applied ${formatTime(item.applied_at)}` : item.job_id ? `job ${item.job_id.slice(0, 8)}` : 'awaiting apply'}</p><p className="mt-2 text-[0.6875rem] text-muted">manager <span className="font-mono text-foreground">{item.desired_state?.field_manager || 'not recorded'}</span></p></div></article>
+  return <article className="grid gap-4 px-5 py-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-start"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-mono text-sm font-semibold">{item.application}</h3><Status value={item.status} />{item.environment_name && <span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold text-info">{item.project_name} / {item.environment_name}</span>}{['drifted','blocked'].includes(drift.status) && <span className="rounded-full bg-warning-soft px-2 py-1 text-[0.625rem] font-semibold text-warning">{drift.code === 'ownership_conflict' ? 'Ownership conflict' : 'Drift detected'}</span>}</div><p className="mt-1 text-xs text-muted">Namespace <span className="font-mono text-foreground">{item.namespace}</span> · {item.components.length} workloads · {item.migrations.length} migrations{desiredResources > 0 ? ` · ${desiredResources} desired resources` : ''}</p>{item.commit_sha && <p className="mt-1 text-xs text-muted">Commit <code title={item.commit_sha}>{shortSha(item.commit_sha)}</code></p>}<ul aria-label={`${item.application} component scaling`} className="mt-3 flex flex-wrap gap-2">{item.components.map((component) => <ComponentScaling key={component.name} item={item} component={component} overview={overview} />)}</ul>{item.last_error && <div className="mt-3 rounded-[var(--radius-sm)] border bg-danger-soft px-3 py-2 text-xs text-danger"><p className="font-semibold">Apply blocked without force takeover</p><p className="mt-1 leading-5">{item.last_error}</p></div>}</div><div className="text-left md:text-right"><p className="font-mono text-[0.6875rem] text-muted">{item.manifest_hash.slice(0, 12)}</p><p className="mt-1 text-[0.6875rem] text-muted">{item.applied_at ? `applied ${formatTime(item.applied_at)}` : item.job_id ? `job ${item.job_id.slice(0, 8)}` : 'awaiting apply'}</p><p className="mt-2 text-[0.6875rem] text-muted">manager <span className="font-mono text-foreground">{item.desired_state?.field_manager || 'not recorded'}</span></p></div></article>
+}
+
+function ComponentScaling({ item, component, overview }) {
+  const name = `${item.application}-${component.name}`
+  const kind = component.workload || (component.role === 'stateful' || component.role === 'database' ? 'StatefulSet' : 'Deployment')
+  const liveWorkload = overview?.workloads?.find((entry) => entry.namespace === item.namespace && entry.name === name && entry.kind === kind)
+  const recordedWorkload = item.observed_state?.workloads?.find((entry) => entry.name === name)
+  const liveAutoscaler = overview?.autoscalers?.find((entry) => entry.namespace === item.namespace && entry.name === name && entry.target === name)
+  const recordedAutoscaler = item.observed_state?.autoscalers?.find((entry) => entry.name === name)
+  const desired = liveWorkload?.desired ?? recordedWorkload?.target_replicas
+  const ready = liveWorkload?.ready ?? recordedWorkload?.ready_replicas
+  const autoscaler = liveAutoscaler ?? recordedAutoscaler
+
+  return <li className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-sm)] bg-surface-inset px-2.5 py-2 text-[0.6875rem] sm:w-auto">
+    <span className="whitespace-nowrap font-mono font-semibold text-foreground">{component.name}</span>
+    <span className="whitespace-nowrap text-muted">{scalingLabel(component)}</span>
+    {desired != null && ready != null && <span className="whitespace-nowrap font-mono text-muted">{liveWorkload ? 'Live' : 'Recorded'} {ready}/{desired} ready</span>}
+    {autoscaler && <span className="whitespace-nowrap font-mono text-accent-strong">{liveAutoscaler ? 'Live' : 'Recorded'} HPA {autoscaler.current_replicas ?? 'unknown'} → {autoscaler.desired_replicas ?? 'unknown'}</span>}
+  </li>
 }
 
 function ClusterCommandBar({ publicDemo, clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing, onDisconnect }) {
