@@ -90,6 +90,7 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await page.route('**/api/routes', (route) => route.fulfill({ json: { items: [{ id: 'route-1', domain: 'studio.example.test', path: '/', tls_mode: 'managed', protection_mode: 'public', project_name: 'Studio', status: 'active' }] } }))
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected' }] } }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'application-1', application: 'payments', namespace: 'payments-prod', status: 'ready', components: [{ name: 'api' }, { name: 'database' }], updated_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters/cluster-1/overview?*', (route) => route.fulfill({ json: { workloads: [] } }))
   await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 1, total_requests: 84, recent: [{ id: 'one', duration_ms: 4.2 }, { id: 'two', duration_ms: 7.8 }, { id: 'three', duration_ms: 3.1 }] } }))
 
   await page.goto('/applications')
@@ -102,6 +103,22 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toContainText('A cluster is optional.')
   await expect(page.getByRole('link', { name: /Docker Compose/ })).toHaveAttribute('href', '/projects/import?strategy=compose')
   await expect(page.getByRole('link', { name: /Container image/ })).toHaveAttribute('href', '/projects/import?strategy=image')
+  await page.getByRole('button', { name: 'Close dialog', exact: true }).click()
+  await page.getByRole('button', { name: 'Runtime All runtimes' }).click()
+  await page.getByRole('option', { name: /^Kubernetes/ }).getByRole('button').click()
+  await expect(page.getByRole('button', { name: 'Runtime Kubernetes' })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Search applications' }).fill('payments-prod')
+  await page.getByRole('button', { name: /payments/ }).click()
+  await expect(page).toHaveURL((url) => url.searchParams.get('runtime') === 'kubernetes'
+    && url.searchParams.get('q') === 'payments-prod'
+    && url.searchParams.get('application') === 'cluster:application-1')
+  await page.reload()
+  await expect(page.getByRole('textbox', { name: 'Search applications' })).toHaveValue('payments-prod')
+  await expect(page.getByRole('button', { name: 'Runtime Kubernetes' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /payments/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: /Studio/ })).toHaveCount(0)
+  await page.goBack()
+  await expect(page).not.toHaveURL(/application=cluster/)
 })
 
 test('a Kubernetes image can be planned without YAML and applied to the reviewed target', async ({ page }) => {
