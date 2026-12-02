@@ -400,6 +400,44 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
+test('a Docker release reviews the selected environment before queueing', async ({ page }) => {
+  await mockDashboard(page)
+  const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', repository: { provider: 'github', owner: 'northstar', name: 'studio' }, source_strategy: { kind: 'dockerfile' } }
+  const commit = 'a'.repeat(40)
+  let queued
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [
+    { id: 'dev-env', name: 'Development', auto_deploy: true },
+    { id: 'prod-env', name: 'Production', approval_required: true, docker_destination_name: 'Edge Docker', health_path: '/ready', readiness_timeout_seconds: 45 },
+  ] } }))
+  await page.route('**/api/environments/dev-env/secrets', (route) => route.fulfill({ json: { items: [{ runtime_name: 'DEV_ONLY' }] } }))
+  await page.route('**/api/environments/prod-env/secrets', (route) => route.fulfill({ json: { items: [{ runtime_name: 'API_TOKEN', use_at_build: false }, { runtime_name: 'BUILD_TOKEN', use_at_build: true }] } }))
+  await page.route('**/api/projects/project-1/releases', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: [] } })
+    queued = route.request().postDataJSON()
+    return route.fulfill({ status: 202, json: { id: 'release-1' } })
+  })
+  await page.route('**/api/releases/release-1', (route) => route.fulfill({ json: {
+    release: { id: 'release-1', commit_sha: commit, status: 'queued', trigger_kind: 'manual', environment_name: 'Production' }, events: [], jobs: [], job_events: [],
+  } }))
+
+  await page.goto('/projects/project-1/releases')
+  await page.getByRole('button', { name: 'Queue release' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Queue an immutable release' })
+  await expect(dialog.getByText('DEV_ONLY')).toBeVisible()
+  await dialog.getByRole('radio', { name: 'Production' }).check()
+  await expect(dialog.getByText('Edge Docker')).toBeVisible()
+  await expect(dialog.getByText('/ready (45s timeout)')).toBeVisible()
+  await expect(dialog.getByText('API_TOKEN')).toBeVisible()
+  await expect(dialog.getByText('BUILD_TOKEN')).toBeVisible()
+  await expect(dialog.getByText('DEV_ONLY')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Queue release' })).toBeDisabled()
+  await dialog.getByRole('textbox', { name: 'Full commit SHA' }).fill(commit)
+  await dialog.getByRole('button', { name: 'Queue release' }).click()
+  await expect(page).toHaveURL(/\/projects\/project-1\/releases\/release-1$/)
+  expect(queued).toMatchObject({ environment_id: 'prod-env', commit_sha: commit })
+})
+
 test('a failed release exposes its stage, diagnosis, and syntax-aware build log', async ({ page }) => {
   await mockDashboard(page)
   const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', source_strategy_version: 1, repository: { provider: 'github', owner: 'northstar', name: 'studio', default_branch: 'main', private: true }, source_strategy: { kind: 'dockerfile' } }
