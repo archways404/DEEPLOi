@@ -35,7 +35,7 @@ LABEL org.opencontainers.image.title="DEPLj" \
       org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/archways404/DEPLj"
-RUN apk add --no-cache age ca-certificates curl docker-cli-compose git jq kubectl tzdata
+RUN apk add --no-cache age ca-certificates curl docker-cli-compose git jq kubectl rclone tzdata
 WORKDIR /opt/deplj
 COPY --from=backend /build/deplj /usr/local/bin/deplj
 COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist

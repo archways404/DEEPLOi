@@ -37,7 +37,8 @@ use crate::{
     host_install::InstallPlanInput,
     host_namespace::{self, ApplyNamespaceGrantInput, PlanNamespaceGrantInput},
     host_protocol::HostOperation,
-    jobs, kubernetes, kubernetes_source, observability, project_k3s_backups,
+    jobs, kubernetes, kubernetes_source, observability, project_backup_scheduler,
+    project_k3s_backups,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
 };
 
@@ -76,6 +77,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/project-groups/{id}/bundled-k3s/backups",
             get(list_project_k3s_backups).post(create_project_k3s_backup),
+        )
+        .route(
+            "/project-groups/{id}/bundled-k3s/backups/schedule",
+            put(save_project_backup_schedule).post(run_scheduled_project_backup),
         )
         .route(
             "/project-groups/{id}/bundled-k3s/backups/{backup}/restore",
@@ -419,7 +424,7 @@ impl IntoResponse for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
-static PROJECT_K3S_MUTATIONS: Mutex<()> = Mutex::const_new(());
+pub(crate) static PROJECT_K3S_MUTATIONS: Mutex<()> = Mutex::const_new(());
 static KUBERNETES_OBSERVATION_LIMIT: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone)]
@@ -944,7 +949,11 @@ async fn dashboard(
 
 async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let mut items = Vec::new();
+    let mut items = if state.config.bundled_runtimes && !state.config.demo_mode {
+        project_backup_scheduler::issues(&state).await?
+    } else {
+        Vec::new()
+    };
 
     for row in sqlx::query("SELECT r.id,r.status,r.error_category,r.error_message,r.updated_at,p.id project_id,p.name project_name,e.name environment_name FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id WHERE r.status='failed' ORDER BY r.updated_at DESC LIMIT 25")
         .fetch_all(&state.db).await?
@@ -3348,10 +3357,76 @@ async fn list_project_k3s_backups(
         .map_err(anyhow::Error::from)?;
     Ok(axum::Json(json!({
         "items":items,
+        "schedule":project_backup_scheduler::schedule_view(&state, &id).await?,
         "image":project_k3s_backups::image().await,
         "operation":project_k3s_backups::operation(&cluster).await,
         "busy":project_k3s_backups::busy(&cluster)
     })))
+}
+
+async fn save_project_backup_schedule(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<project_backup_scheduler::ScheduleInput>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    project_k3s_identity(&state, &id).await?;
+    if input.hour_utc > 23 || !(2..=30).contains(&input.retain) {
+        return Err(ApiError::bad_request(
+            "Choose a UTC hour from 0 to 23 and retention from 2 to 30 backups",
+        ));
+    }
+    if input.enabled
+        && (!project_backup_scheduler::remote_configured()
+            || project_k3s_backups::image().await.is_none())
+    {
+        return Err(ApiError::conflict(
+            "Configure an age identity and off-host bucket first",
+        ));
+    }
+    let detail = json!({"enabled":input.enabled,"hour_utc":input.hour_utc,"retain":input.retain});
+    project_backup_scheduler::save_schedule(&state, &id, input).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.backup.schedule",
+        "project_group",
+        Some(&id),
+        "success",
+        detail,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn run_scheduled_project_backup(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    project_k3s_identity(&state, &id).await?;
+    if project_k3s_backups::image().await.is_none()
+        || !project_backup_scheduler::queue_now(&state, &id).await?
+    {
+        return Err(ApiError::conflict(
+            "Start or create the cluster, enable its schedule, and wait for any active backup to finish",
+        ));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.backup.run_now",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn create_project_k3s_backup(

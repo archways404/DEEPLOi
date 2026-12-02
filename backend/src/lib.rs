@@ -21,6 +21,7 @@ pub mod kubernetes;
 pub mod kubernetes_source;
 mod kubernetes_variables;
 pub mod observability;
+mod project_backup_scheduler;
 mod project_k3s_backups;
 pub mod runtime;
 pub mod security;

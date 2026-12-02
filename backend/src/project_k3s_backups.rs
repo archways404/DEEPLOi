@@ -41,11 +41,25 @@ pub(crate) fn busy(service: &str) -> bool {
 }
 
 pub(crate) fn queue(service: &str, operation: &str, backup: Option<&str>) -> anyhow::Result<()> {
+    let action = if backup.is_some() {
+        "restore"
+    } else {
+        "backup"
+    };
+    queue_operation(service, action, operation, backup)
+}
+
+pub(crate) fn queue_operation(
+    service: &str,
+    action: &str,
+    operation: &str,
+    backup: Option<&str>,
+) -> anyhow::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(CONTROL)?;
     if let Some(backup) = backup {
-        writeln!(file, "restore {operation} {backup}")?;
+        writeln!(file, "{action} {operation} {backup}")?;
     } else {
-        writeln!(file, "backup {operation}")?;
+        writeln!(file, "{action} {operation}")?;
     }
     file.as_file().sync_all()?;
     file.persist_noclobber(request_path(service))?;
@@ -109,4 +123,11 @@ pub(crate) async fn list(project: &str) -> std::io::Result<Vec<Backup>> {
             .then_with(|| b.id.cmp(&a.id))
     });
     Ok(items)
+}
+
+pub(crate) fn prune(project: &str, id: &str) -> anyhow::Result<()> {
+    let mut marker = tempfile::NamedTempFile::new_in(CONTROL)?;
+    writeln!(marker, "{id}")?;
+    marker.persist(Path::new(CONTROL).join(format!("project-k3s-{project}.{id}.backup.prune")))?;
+    Ok(())
 }
