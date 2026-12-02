@@ -694,6 +694,31 @@ test('activity shows failed jobs with or without a focused job', async ({ page }
   }
 })
 
+test('activity narrows recent audit events by target and outcome', async ({ page }) => {
+  await mockDashboard(page)
+  const event = { actor_type: 'owner', target_type: 'route', created_at: '2026-01-01T10:00:00Z' }
+  await page.route('**/api/audit', (route) => route.fulfill({ json: { items: [
+    { ...event, id: 3, action: 'route.sync', target_id: 'edge-route-public', outcome: 'failed' },
+    { ...event, id: 2, action: 'route.create', target_id: 'edge-route-public', outcome: 'success' },
+    { ...event, id: 1, action: 'route.delete', target_id: null, outcome: 'failed' },
+  ] } }))
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+  await page.goto('/activity')
+
+  const audit = page.getByRole('region', { name: 'Audit log' })
+  await expect(audit.getByText('3 of 3 recent events')).toBeVisible()
+  await audit.getByRole('searchbox', { name: 'Search audit events' }).fill('PUBLIC')
+  await expect(audit.getByText('2 of 3 recent events')).toBeVisible()
+  await audit.getByRole('button', { name: 'Outcome All outcomes' }).click()
+  await audit.getByRole('option', { name: 'Failed' }).getByRole('button').click()
+  await expect(audit.getByText('1 of 3 recent events')).toBeVisible()
+  await expect(audit.getByText('route.sync')).toBeVisible()
+  await audit.getByRole('searchbox').fill('missing target')
+  await expect(audit.getByText('No matching audit events')).toBeVisible()
+  await audit.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(audit.getByText('3 of 3 recent events')).toBeVisible()
+})
+
 test('an operator can follow traffic, routing, and combined runtime output', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/observability', (route) => route.fulfill({ json: {
