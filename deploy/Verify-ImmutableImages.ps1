@@ -41,6 +41,7 @@ function Assert-ImmutableImageReference {
 $stacks = @(
     @{ Name = 'Compose production'; File = 'compose.yaml'; RequireReleaseTag = $true },
     @{ Name = 'Compose demo'; File = 'compose.demo.yaml'; RequireReleaseTag = $false },
+    @{ Name = 'Compose bundled runtime preview'; File = 'compose.bundled.yaml'; RequireReleaseTag = $false },
     @{ Name = 'Portainer production'; File = 'deploy/portainer/compose.yaml'; RequireReleaseTag = $true }
 )
 

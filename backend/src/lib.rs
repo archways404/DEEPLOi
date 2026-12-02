@@ -1,6 +1,7 @@
 pub mod adapters;
 pub mod api;
 pub mod application_manifest;
+mod bundled_runtimes;
 pub mod config;
 pub mod db;
 pub mod domain;

@@ -11,6 +11,8 @@ Connect runs on a Docker host and can use the local engine, a configured remote 
 
 ## Choose an image
 
+To try DEPLj with its own Docker engine and k3s cluster, use the [bundled runtime preview](bundled-runtimes.md).
+
 The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. Set `DEPLJ_IMAGE` to the release channel, version, or digest you want to run.
 
 | Reference | Use |
