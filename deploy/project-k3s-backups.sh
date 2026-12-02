@@ -51,7 +51,8 @@ quiesce_project() {
 }
 
 start_project() {
-  local network
+  local network start
+  start=$(cat /opt/deplj/bin/project-k3s-start.sh) || return 1
   network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=default") || return 1
   case "$network" in ''|*[!0-9a-f]*) return 1 ;; esac
   docker run -d --privileged --restart unless-stopped --stop-timeout 20 \
@@ -59,7 +60,7 @@ start_project() {
     --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \
     --mount "type=volume,source=$1-data,target=/var/lib/rancher/k3s" \
     --mount "type=volume,source=$1-node,target=/etc/rancher/node" \
-    "${2:-$(active_project_image)}" server --disable=traefik,servicelb --tls-san="$service"
+    --entrypoint /bin/sh "${2:-$(active_project_image)}" -ec "$start" sh "$service"
 }
 
 external_storage_count() {
@@ -125,21 +126,6 @@ restore_into_staging() {
     "$restore_image" -ec 'tar -xzf - -C / && test -s /data/server/token && test -s /data/server/db/state.db'
 }
 
-verify_restored_api() {
-  local id attempt=0
-  id=$(start_project "$staging") || return 1
-  while [ "$attempt" -lt 60 ]; do
-    if docker exec "$id" kubectl --request-timeout=3s get --raw=/readyz >/dev/null 2>&1; then
-      docker cp "$id:/etc/rancher/k3s/k3s.yaml" "$service.kubeconfig.tmp" || return 1
-      mv "$service.kubeconfig.tmp" "$service.kubeconfig"
-      return 0
-    fi
-    attempt=$((attempt + 1))
-    sleep 2
-  done
-  return 1
-}
-
 discard_staged_container() {
   local id mounts
   id=$(project_container) || return 1
@@ -161,7 +147,7 @@ run_restore() {
   if project_volumes_present "$previous"; then
     save_backup "$operation" "$previous" "$external_volumes" recovery || return 1
   fi
-  verify_restored_api || return 1
+  verify_project_version "$(active_project_image)" || return 1
   if [ "$previous_state" = stopped ]; then quiesce_project || return 1; fi
   if [ "$previous_state" = absent ]; then
     printf 'running\n' > "$service.request.restore"
@@ -217,7 +203,7 @@ run_backup_operation() {
       set_backup_status failed "The isolated restore drill did not pass. Check the runtime controller."
     fi
   elif run_restore; then
-    set_backup_status succeeded "The restored Kubernetes API passed readiness checks."
+    set_backup_status succeeded "The restored Kubernetes API and node passed readiness checks."
   else
     if [ "$(active_volume_prefix)" != "${staging:-}" ] && [ -n "${staging:-}" ]; then
       # An extraction failure can occur before the old container is stopped.

@@ -85,9 +85,10 @@ EOF
 }
 
 verify_project_version() {
-  local id expected attempt=0
+  local id expected started attempt=0
   expected=$(project_k3s_version "$1")
   id=$(start_project "$staging" "$1") || return 1
+  started=$(docker inspect --format '{{.State.StartedAt}}' "$id") || return 1
   while [ "$attempt" -lt 60 ]; do
     if docker exec "$id" kubectl --request-timeout=3s get --raw=/readyz >/dev/null 2>&1 &&
       docker exec "$id" kubectl --request-timeout=3s version -o json 2>/dev/null |
@@ -95,7 +96,9 @@ verify_project_version() {
       docker exec "$id" kubectl --request-timeout=3s get nodes -o json 2>/dev/null |
         jq -e --arg version "$expected" '.items | length == 1 and
           .[0].status.nodeInfo.kubeletVersion == $version and
-          (.[0].status.conditions | any(.type == "Ready" and .status == "True"))' >/dev/null; then
+          (.[0].status.conditions | any(.type == "Ready" and .status == "True"))' >/dev/null &&
+      docker exec "$id" kubectl --request-timeout=3s -n kube-node-lease get lease "$service" -o json 2>/dev/null |
+        jq -e --arg started "$started" '.spec.renewTime[:19] > $started[:19]' >/dev/null; then
       docker cp "$id:/etc/rancher/k3s/k3s.yaml" "$service.kubeconfig.tmp" || return 1
       mv "$service.kubeconfig.tmp" "$service.kubeconfig"
       return
