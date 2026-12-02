@@ -2,6 +2,8 @@
 
 This checklist governs the initial DEPLj Connect release. The planned public candidate is `1.0.0-rc.1`. DEPLj Full remains a [separate preview](deplj-full.md).
 
+See the [2.0.0 release guide](v2-release.md) for the next stable release.
+
 ## Release candidate status
 
 Historical checks below record evidence from earlier candidates. The Linux AMD64 and ARM64 Kubernetes acceptance noted below ran on `36a0665`. Before tagging stable, capture fresh evidence on one clean release commit.

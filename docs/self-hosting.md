@@ -120,6 +120,8 @@ If you use remote Docker, separately back up the secret-bearing Docker configura
 
 Before upgrading, save the current image reference and take a backup. Restore into a clean volume by stopping DEPLj, restoring the database and matching key, providing the stack and transport configuration, and starting the same or a migration-compatible newer build. Check that the owner can sign in, destinations reconnect, and encrypted settings can be used before promoting a release.
 
+For bundled installs, see the [fresh-host project recovery runbook](off-host-recovery.md). For version 2.0.0, see the [migration and release guide](v2-release.md).
+
 | Endpoint | Checks |
 | --- | --- |
 | `GET /health/live` | The process responds |

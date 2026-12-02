@@ -42,7 +42,7 @@ Run `bash deploy/smoke-connect-image.sh IMAGE` to check a local or published ima
 
 Run `bash deploy/smoke-public-demo.sh IMAGE` to verify guest access, sample data, and rejection of deployment and credential requests in the public demo.
 
-The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [release checklist](release-checklist.md) records the evidence required for a release candidate.
+The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [2.0.0 release checklist](v2-release.md) records the evidence required for the next candidate.
 
 ## Skip CI for a documentation-only commit
 
