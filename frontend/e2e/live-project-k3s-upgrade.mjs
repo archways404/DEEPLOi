@@ -31,6 +31,7 @@ try {
   const created = await client.post('/api/project-groups', { headers, data: { name: 'k3s upgrade fixture' } })
   assert.equal(created.status(), 201, await created.text())
   const { id } = await created.json()
+  assert.match(id, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
   const path = `/api/project-groups/${id}/bundled-k3s`
   const container = () => docker('ps', '-q', '--filter', `label=io.deplj.bundle=${fixture}`, '--filter', `label=io.deplj.project-k3s=${id}`)
   const runningImage = () => {
@@ -99,6 +100,9 @@ try {
   await expect.poll(() => pollKubectl('exec', pvc, '--', 'cat', '/proof/value'), { timeout: 120_000 }).toBe('retained')
   const probe = await client.post(`/api/clusters/project-k3s-${id}/test`, { headers })
   assert.equal((await probe.json()).reachable, true)
+  const recovery = view.rollback_backup
+  assert.equal(recovery.id, view.operation.id)
+  assert.equal(recovery.image, source)
 
   await page.getByRole('button', { name: 'Stop cluster' }).click()
   await expect.poll(container, { timeout: 60_000 }).toBe('')
@@ -106,9 +110,83 @@ try {
   await expect.poll(runningImage, { timeout: 90_000 }).toBe(target)
   await expect.poll(() => pollKubectl('exec', pvc, '--', 'cat', '/proof/value'), { timeout: 120_000 }).toBe('retained')
   await page.getByRole('button', { name: 'Create backup', exact: true }).click()
-  await expect.poll(async () => (await backupView()).items.some((item) => item.kind === 'manual' && item.image === target),
-    { timeout: 90_000 }).toBe(true)
+  await expect.poll(async () => {
+    const data = await backupView()
+    return !data.busy && data.items.some((item) => item.kind === 'manual' && item.image === target)
+  }, { timeout: 90_000 }).toBe(true)
   console.log('The reviewed upgrade recovered from a stopped candidate, then upgraded a live PVC workload and kept the new image through stop/start.')
+
+  const rollbackRequest = { current: target, target: source, backup_id: recovery.id, sha256: recovery.sha256 }
+  const unconfirmedRollback = await client.post(`${path}/rollback`, { headers, data: { ...rollbackRequest, confirmed: false } })
+  assert.equal(unconfirmedRollback.status(), 400)
+  const staleRollback = await client.post(`${path}/rollback`, {
+    headers, data: { ...rollbackRequest, sha256: '0'.repeat(64), confirmed: true },
+  })
+  assert.equal(staleRollback.status(), 409)
+  const manual = (await backupView()).items.find((item) => item.kind === 'manual')
+  const arbitraryRollback = await client.post(`${path}/rollback`, {
+    headers, data: { ...rollbackRequest, backup_id: manual.id, sha256: manual.sha256, confirmed: true },
+  })
+  assert.equal(arbitraryRollback.status(), 409)
+  // Simulate the active pointer written by the original upgrade release.
+  docker('exec', `${fixture}-runtime-controller-1`, 'sh', '-ec',
+    'jq "del(.rollback_backup)" "$1" > "$1.legacy" && mv "$1.legacy" "$1"',
+    'sh', `/run/deplj-runtimes/project-k3s-${id}.active`)
+  assert.equal((await backupView()).rollback_backup.id, recovery.id)
+  const sameVersionRestore = await client.post(`${path}/backups/${manual.id}/restore`, {
+    headers, data: { confirm: `restore:${manual.id}` },
+  })
+  assert.equal(sameVersionRestore.status(), 202, await sameVersionRestore.text())
+  const restoreId = (await sameVersionRestore.json()).id
+  await expect.poll(async () => {
+    const data = await backupView()
+    return !data.busy && data.operation?.id === restoreId && data.operation?.status
+  }, { timeout: 150_000 }).toBe('succeeded')
+  assert.equal((await backupView()).rollback_backup.id, recovery.id)
+  await expect.poll(() => pollKubectl('exec', pvc, '--', 'cat', '/proof/value'), { timeout: 120_000 }).toBe('retained')
+  kubectl('exec', pvc, '--', 'sh', '-ec', 'printf upgraded > /proof/value')
+
+  async function reviewRollback() {
+    await page.getByRole('button', { name: 'Review k3s rollback' }).click({ timeout: 90_000 })
+    const dialog = page.getByRole('dialog', { name: 'Roll back this project k3s cluster?' })
+    await expect(dialog.getByText(target, { exact: true })).toBeVisible()
+    await expect(dialog.getByText(source, { exact: true })).toBeVisible()
+    await expect(dialog.getByText('Restore point', { exact: false }).first()).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Roll back k3s' })).toBeDisabled()
+    await dialog.getByLabel('I understand that this replaces live cluster data with the selected restore point.').check()
+    await dialog.getByRole('button', { name: 'Roll back k3s' }).click()
+    await expect(dialog).toBeHidden()
+    return (await backupView()).operation.id
+  }
+
+  const failedRollback = await reviewRollback()
+  await expect.poll(runningImage, { timeout: 150_000, intervals: [100, 250, 500] }).toBe(source)
+  docker('stop', '-t', '0', container())
+  await expect.poll(async () => {
+    const data = await backupView()
+    return !data.busy && data.operation?.id === failedRollback && data.operation?.status
+  }, { timeout: 120_000 }).toBe('failed')
+  await expect.poll(runningImage, { timeout: 90_000 }).toBe(target)
+  await expect.poll(() => pollKubectl('exec', pvc, '--', 'cat', '/proof/value'), { timeout: 120_000 }).toBe('upgraded')
+
+  await page.getByRole('button', { name: 'Stop cluster' }).click()
+  await expect.poll(container, { timeout: 60_000 }).toBe('')
+  const completedRollback = await reviewRollback()
+  await expect.poll(async () => {
+    const data = await backupView()
+    return !data.busy && data.operation?.id === completedRollback && data.operation?.status
+  }, { timeout: 150_000 }).toBe('succeeded')
+  assert.equal(container(), '')
+  const rolledBack = await backupView()
+  assert.equal(rolledBack.runtime_image, source)
+  assert.equal(rolledBack.rollback_backup, null)
+  assert.ok(rolledBack.items.some((item) => item.id === completedRollback && item.image === target && item.kind === 'pre-rollback'))
+  await page.getByRole('button', { name: 'Start cluster' }).click()
+  await expect.poll(runningImage, { timeout: 90_000 }).toBe(source)
+  await expect.poll(() => pollKubectl('exec', pvc, '--', 'cat', '/proof/value'), { timeout: 120_000 }).toBe('retained')
+  const rolledBackProbe = await client.post(`/api/clusters/project-k3s-${id}/test`, { headers })
+  assert.equal((await rolledBackProbe.json()).reachable, true)
+  console.log('Reviewed rollback preserved current data after a failed candidate, then restored the earlier image and volume data from a stopped cluster.')
 } finally {
   await browser.close()
 }

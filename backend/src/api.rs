@@ -102,6 +102,10 @@ pub fn router(state: AppState) -> Router {
             "/project-groups/{id}/bundled-k3s/upgrade",
             post(request_project_k3s_upgrade),
         )
+        .route(
+            "/project-groups/{id}/bundled-k3s/rollback",
+            post(request_project_k3s_rollback),
+        )
         .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
         .route(
@@ -3477,8 +3481,18 @@ async fn list_project_k3s_backups(
         .as_deref()
         .zip(upgrade_target.as_deref())
         .is_some_and(|(current, target)| project_k3s_backups::supports_upgrade(current, target));
+    let rollback_id = project_k3s_backups::rollback_backup_id(&cluster).await;
+    let rollback_backup = rollback_id
+        .as_deref()
+        .zip(runtime_image.as_deref())
+        .and_then(|(backup_id, current)| {
+            items.iter().find(|item| {
+                item.id == backup_id && project_k3s_backups::rollback_matches(item, current)
+            })
+        });
     Ok(axum::Json(json!({
         "items":items,
+        "rollback_backup":rollback_backup,
         "schedule":project_backup_scheduler::schedule_view(&state, &id).await?,
         "image":project_k3s_backups::image_for(&cluster).await,
         "runtime_image":runtime_image,
@@ -3617,14 +3631,7 @@ async fn request_project_k3s_backup(
             ));
         }
         let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND (a.status IN ('queued','applying') OR j.status IN ('queued','running','retrying')))",
-        ).bind(&cluster).fetch_one(&mut *transaction).await?;
-        if active {
-            return Err(ApiError::conflict(
-                "Wait for active Kubernetes deployments to finish",
-            ));
-        }
+        ensure_project_cluster_idle(&mut transaction, &cluster).await?;
         project_k3s_backups::queue(&cluster, &operation, backup)?;
         transaction.commit().await?;
     }
@@ -3721,14 +3728,7 @@ async fn request_project_k3s_upgrade(
             ));
         }
         let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND (a.status IN ('queued','applying') OR j.status IN ('queued','running','retrying')))",
-        ).bind(&cluster).fetch_one(&mut *transaction).await?;
-        if active {
-            return Err(ApiError::conflict(
-                "Wait for active Kubernetes deployments to finish",
-            ));
-        }
+        ensure_project_cluster_idle(&mut transaction, &cluster).await?;
         project_k3s_backups::queue_operation(
             &cluster,
             "upgrade",
@@ -3751,6 +3751,109 @@ async fn request_project_k3s_upgrade(
     )
     .await?;
     Ok((StatusCode::ACCEPTED, axum::Json(json!({"id":operation}))))
+}
+
+#[derive(Deserialize)]
+struct ProjectK3sRollback {
+    backup_id: String,
+    sha256: String,
+    current: String,
+    target: String,
+    confirmed: bool,
+}
+
+async fn request_project_k3s_rollback(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectK3sRollback>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (cluster, _) = project_k3s_identity(&state, &id).await?;
+    if !input.confirmed || !project_k3s_backups::valid_id(&input.backup_id) {
+        return Err(ApiError::bad_request(
+            "Confirm the reviewed pre-upgrade copy",
+        ));
+    }
+    let operation = Uuid::now_v7().to_string();
+    {
+        let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        ensure_project_k3s_not_deleting(&cluster)?;
+        let runtime = crate::bundled_runtimes::service_status(&cluster);
+        if !matches!(runtime.requested, Some("running" | "stopped")) {
+            return Err(ApiError::conflict(
+                "A dedicated project cluster is required",
+            ));
+        }
+        if project_k3s_backups::busy(&cluster) {
+            return Err(ApiError::conflict(
+                "Wait for the current cluster operation to finish",
+            ));
+        }
+        let stale_review = || {
+            ApiError::conflict(
+                "Refresh the rollback review and check the bundle’s age key and pre-upgrade copy",
+            )
+        };
+        if project_k3s_backups::image_for(&cluster).await.as_deref() != Some(&input.current)
+            || project_k3s_backups::rollback_backup_id(&cluster)
+                .await
+                .as_deref()
+                != Some(&input.backup_id)
+        {
+            return Err(stale_review());
+        }
+        let backup = project_k3s_backups::get(&id, &input.backup_id)
+            .await
+            .ok_or_else(stale_review)?;
+        if backup.image != input.target
+            || backup.sha256 != input.sha256
+            || !project_k3s_backups::rollback_matches(&backup, &input.current)
+        {
+            return Err(stale_review());
+        }
+        let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+        ensure_project_cluster_idle(&mut transaction, &cluster).await?;
+        project_k3s_backups::queue_operation(
+            &cluster,
+            "rollback",
+            &operation,
+            Some(&format!(
+                "{},{},{},{}",
+                backup.id, backup.sha256, input.current, backup.image
+            )),
+        )?;
+        transaction.commit().await?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.rollback",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({
+            "operation_id":operation,"from":input.current,"target":input.target,"backup_id":input.backup_id
+        }),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, axum::Json(json!({"id":operation}))))
+}
+
+async fn ensure_project_cluster_idle(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    cluster: &str,
+) -> ApiResult<()> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND (a.status IN ('queued','applying') OR j.status IN ('queued','running','retrying')))",
+    ).bind(cluster).fetch_one(&mut **transaction).await?;
+    if active {
+        return Err(ApiError::conflict(
+            "Wait for active Kubernetes deployments to finish",
+        ));
+    }
+    Ok(())
 }
 
 async fn download_project_k3s_backup(

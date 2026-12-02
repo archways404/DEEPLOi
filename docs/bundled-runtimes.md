@@ -78,7 +78,15 @@ Set `DEPLJ_PROJECT_K3S_UPGRADE_IMAGE` on the bundled stack to the exact approved
 
 With the project cluster running and its age key configured, select **Review k3s upgrade**. The review shows both complete image references. DEPLj pulls and checks the target before stopping the cluster. It also checks available disk space against the source volume size. It then writes an encrypted pre-upgrade copy, starts the target on copied volumes, and switches the project only after the API, exact server version, and node pass readiness checks. A failure during verification leaves the previous image and volumes active for the controller to restart.
 
-A successful upgrade persists that project’s image across stops and Compose restarts. Keep the **pre-upgrade copy** and its manifest for recovery with the original k3s image. Same-version restore and drills use the project’s active image, so use a separate recovery installation with the original image to recover an older version after a completed upgrade. Check application health and external dependencies when the upgrade finishes.
+A successful upgrade persists that project’s image across stops and Compose restarts. Keep the **pre-upgrade copy** and its manifest with your recovery materials. Check application health and external dependencies when the upgrade finishes.
+
+### Roll back a completed upgrade
+
+In the same project panel, choose **Review k3s rollback**. Review the current and previous image digests, the date of the pre-upgrade copy, and the data replacement before confirming. The review uses the copy from the upgrade that installed the current image. It also works when the project cluster is stopped.
+
+Rollback restores the earlier Kubernetes state and default local-path volumes, removing changes made to that cluster since the restore point. DEPLj keeps those newer contents in an encrypted **pre-rollback copy**. External storage and DEPLj’s own database and release records keep their current state. Check workload health and reconcile any releases or configuration that changed after the restore point.
+
+DEPLj verifies the original image and archive, then boots the restored copy on staged volumes. It switches only after the exact server version and node pass readiness checks. A failed rollback keeps the current image and volumes. A cluster that was stopped returns to stopped after verification. The **pre-rollback copy** can be restored when that exact image is active again.
 
 ## Run a restore drill
 

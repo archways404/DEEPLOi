@@ -54,6 +54,22 @@ pub(crate) async fn current_image(service: &str) -> Option<String> {
     }
 }
 
+pub(crate) async fn rollback_backup_id(service: &str) -> Option<String> {
+    let path = Path::new(CONTROL).join(format!("{service}.active"));
+    let state: Value = serde_json::from_slice(&tokio::fs::read(path).await.ok()?).ok()?;
+    // The original upgrade format named the active generation after its backup.
+    let id = state["rollback_backup"]
+        .as_str()
+        .or_else(|| state["generation"].as_str())?;
+    valid_id(id).then(|| id.to_owned())
+}
+
+pub(crate) fn rollback_matches(backup: &Backup, current: &str) -> bool {
+    backup.kind == "pre-upgrade"
+        && valid_digest(&backup.sha256)
+        && supports_upgrade(&backup.image, current)
+}
+
 pub(crate) async fn configured_upgrade() -> Option<String> {
     tokio::fs::read_to_string(Path::new(CONTROL).join("project-upgrade-target"))
         .await
@@ -61,15 +77,18 @@ pub(crate) async fn configured_upgrade() -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 fn pinned_version(image: &str) -> Option<(u64, u64, u64, u64)> {
     let (tag, digest) = image
         .strip_prefix("rancher/k3s:v")?
         .split_once("@sha256:")?;
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    {
+    if !valid_digest(digest) {
         return None;
     }
     let (version, k3s) = tag.split_once("-k3s")?;

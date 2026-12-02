@@ -101,7 +101,7 @@ export function ProjectK3s({ groupId }) {
     </>}
     {error && !deleting && <ErrorState error={error} />}
     {created && !deleting && <ProjectK3sUpgrade path={path} data={backups.data}
-      running={running && requested === 'running'} disabled={backupBusy || change.isPending || connect.isPending || remove.isPending}
+      running={running && requested === 'running'} disabled={!requested || stopping || backupBusy || change.isPending || connect.isPending || remove.isPending}
       onChange={() => Promise.all([refresh(), client.invalidateQueries({ queryKey: backupKey })])} />}
     {!deleting && <ProjectK3sBackups path={backupsPath} data={backups.data} error={backups.error}
       created={created} lifecycleBusy={change.isPending || connect.isPending || remove.isPending || stopping}

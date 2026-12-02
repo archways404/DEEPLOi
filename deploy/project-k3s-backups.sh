@@ -106,22 +106,23 @@ save_backup() {
 }
 
 restore_into_staging() {
-  local archive metadata digest expected
+  local archive metadata digest expected restore_image
+  restore_image=${1:-$(active_project_image)}
   archive="$library/$backup.tar.gz.age"
   metadata="$library/$backup.json"
-  jq -e --arg id "$backup" --arg image "$(active_project_image)" --arg group "$suffix" \
+  jq -e --arg id "$backup" --arg image "$restore_image" --arg group "$suffix" \
     '.format == 1 and .id == $id and .image == $image and .project_id == $group' "$metadata" >/dev/null || return 1
-  expected=$(jq -er '.sha256' "$metadata") || return 1
+  expected=${2:-$(jq -er '.sha256' "$metadata")}
   digest=$(sha256sum "$archive") || return 1
   [ "${digest%% *}" = "$expected" ] || return 1
   # After an interrupted verification there may still be a staged container.
-  case "$action" in restore|upgrade) discard_staged_container || return 1 ;; esac
+  case "$action" in restore|upgrade|rollback) discard_staged_container || return 1 ;; esac
   remove_project_volumes "$staging" || return 1
   age -d -i "$BACKUP_KEY" "$archive" | docker run --rm -i --network none --read-only \
     --entrypoint /bin/sh \
     --mount "type=volume,source=$staging-data,target=/data" \
     --mount "type=volume,source=$staging-node,target=/node" \
-    "$(active_project_image)" -ec 'tar -xzf - -C / && test -s /data/server/token && test -s /data/server/db/state.db'
+    "$restore_image" -ec 'tar -xzf - -C / && test -s /data/server/token && test -s /data/server/db/state.db'
 }
 
 verify_restored_api() {
@@ -150,7 +151,7 @@ discard_staged_container() {
 }
 
 run_restore() {
-  local previous
+  local previous rollback_backup=
   staging="$container_name-restore-$operation"
   previous=$(active_volume_prefix)
   if [ "$previous" = "$staging" ]; then return 0; fi
@@ -166,7 +167,8 @@ run_restore() {
     printf 'running\n' > "$service.request.restore"
     mv "$service.request.restore" "$service.request" || return 1
   fi
-  set_project_active "$operation" "$(active_project_image)" || return 1
+  if [ -f "$service.active" ]; then rollback_backup=$(project_rollback_backup) || return 1; fi
+  set_project_active "$operation" "$(active_project_image)" "$rollback_backup" || return 1
   remove_project_volumes "$previous" || true
 }
 
@@ -198,9 +200,9 @@ run_backup_operation() {
     else
       set_backup_status failed "The cluster could not be copied. Check the controller and available disk space."
     fi
-  elif [ "$action" = upgrade ]; then
-    if run_upgrade; then
-      set_backup_status succeeded "The upgraded Kubernetes API and node passed readiness checks."
+  elif [ "$action" = upgrade ] || [ "$action" = rollback ]; then
+    if "run_$action"; then
+      set_backup_status succeeded "The Kubernetes API and node passed readiness and version checks."
     else
       if [ -n "${staging:-}" ] && [ "$(active_volume_prefix)" != "$staging" ]; then
         discard_staged_container || return 1
