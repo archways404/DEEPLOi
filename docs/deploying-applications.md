@@ -66,6 +66,12 @@ The **Kubernetes** screen shows cluster health, namespace inventory, and rollout
 
 Managed routes use Nginx UI to point a host and path at a Docker-backed service. The integration needs a scoped service token and an allowed backend address. Route reconciliation waits for the managed ingress generation before switching traffic. VoidAuth-protected routes show **Blocked** and expose the guided manual steps in **Route details**. Kubernetes Service routing is configured separately from this promotion flow. See [integration contracts](integration-contracts.md).
 
+### Reapply a healthy Kubernetes revision
+
+From **Kubernetes → Managed applications**, open **Release history** on the application. DEPLj lists up to 20 revisions that passed readiness checks. Select **Review rollback** on an earlier revision and confirm to queue it through Kubernetes validation, apply, and readiness checks.
+
+Reviewed rollback supports stateless deployments with the same environment and resource layout. Changes to the layout, persistent volumes, or migrations need a reviewed application plan and any separate data recovery before redeploying.
+
 Open **Deployments → Logs** for an individual runtime, or **Observability** for request metadata, the combined runtime stream, and process, Docker, and SQLite metrics. Kubernetes pod logs are available directly from the assigned cluster and namespace. Use **Activity** for the audit trail and background jobs.
 
 In **Activity → Audit log**, use **Older** and **Newer** to browse the audit history. Search and outcome filters apply to the current page and stay selected as you move between pages.

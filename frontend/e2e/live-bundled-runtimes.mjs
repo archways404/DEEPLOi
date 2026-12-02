@@ -152,6 +152,48 @@ try {
   assert.equal(kubectl(firstContainer, 'get', deployment, '--namespace=deplj-project', '-o', 'name'), deployment)
   assert.equal(kubectl(secondContainer, 'get', deployment, '--namespace=deplj-project', '--ignore-not-found'), '')
 
+  const applications = async () => {
+    const response = await client.get(`/api/clusters/${first.id}/applications`)
+    assert.ok(response.ok(), await response.text())
+    return (await response.json()).items
+  }
+  const active = (await applications()).find((item) => item.environment_id === environmentId)
+  const revisionsPath = `/api/clusters/${first.id}/applications/${active.id}/revisions`
+  const baseline = (await (await client.get(revisionsPath)).json()).items[0]
+  assert.equal(baseline.manifest_hash, plan_hash)
+  const changedManifest = JSON.parse(application.manifest)
+  changedManifest.spec.services[0].environment = { ROLLBACK_CHECK: 'newer' }
+  const changed = { ...application, manifest: JSON.stringify(changedManifest) }
+  const changedPlan = await client.post('/api/applications/plan', { headers, data: changed })
+  assert.ok(changedPlan.ok(), await changedPlan.text())
+  const updated = await client.post(applyPath, { headers, data: {
+    ...changed, plan_hash: (await changedPlan.json()).manifest_hash,
+  } })
+  assert.ok(updated.ok(), await updated.text())
+  const { job_id: updatedJob } = await updated.json()
+  async function waitForRevision(job) {
+    await expect.poll(async () => (await applications()).find((item) => item.job_id === job)?.status,
+      { timeout: 120_000 }).toBe('ready')
+  }
+  await waitForRevision(updatedJob)
+  const value = () => kubectl(firstContainer, 'get', deployment, '--namespace=deplj-project',
+    '-o', 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ROLLBACK_CHECK")].value}')
+  assert.equal(value(), 'newer')
+  await page.goto(`/clusters?focus=${encodeURIComponent(first.id)}`)
+  await page.getByRole('button', { name: 'Release history' }).click()
+  const history = page.getByRole('dialog', { name: 'Kubernetes release history' })
+  await expect(history.getByText('This revision is already active')).toBeVisible()
+  await history.getByRole('button', { name: 'Review rollback' }).click()
+  const queuedRollback = page.waitForResponse((response) =>
+    response.url().endsWith(`/revisions/${baseline.id}/rollback`) && response.request().method() === 'POST')
+  await history.getByRole('button', { name: 'Reapply revision' }).click()
+  const result = await queuedRollback
+  assert.ok(result.ok(), await result.text())
+  await waitForRevision((await result.json()).job_id)
+  assert.equal(value(), '')
+  assert.equal((await applications()).find((item) => item.id === active.id).manifest_hash, baseline.manifest_hash)
+  console.log('Kubernetes release history captured two healthy revisions and reapplied the earlier one through the UI.')
+
   await first.controls.getByRole('button', { name: 'Stop cluster' }).click()
   await expect.poll(() => dedicatedContainer(first.group), { timeout: 50_000 }).toBe('')
   assert.equal(running(secondContainer), 'true')
