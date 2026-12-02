@@ -42,7 +42,8 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
   const entries = paused && frozenEntries ? frozenEntries : latestEntries
   const sources = useMemo(() => [...new Set(entries.map((entry) => entry.source))], [entries])
   const activeSource = source === 'all' || sources.includes(source) ? source : 'all'
-  const lines = useMemo(() => buildLines(entries, activeSource, filter), [entries, activeSource, filter])
+  const search = useMemo(() => literalSearch(filter), [filter])
+  const lines = useMemo(() => buildLines(entries, activeSource, search), [entries, activeSource, search])
 
   useEffect(() => {
     if (follow && viewportRef.current) viewportRef.current.scrollTop = viewportRef.current.scrollHeight
@@ -110,7 +111,7 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
     <div ref={viewportRef} role="log" aria-live={follow ? 'polite' : 'off'} aria-relevant="additions text" className={cn('scroll-cue overflow-auto overscroll-contain bg-sidebar py-2 font-mono text-xs leading-5', compact ? 'h-[var(--terminal-height-compact)]' : 'h-[var(--terminal-height)]')}>
       {lines.length ? lines.map((line, index) => <div key={line.key} className={cn('group grid min-w-max grid-cols-[3.5rem_minmax(0,1fr)] px-3 hover:bg-sidebar-raised/70', line.header && 'mt-2 bg-sidebar-raised/45 py-1')}>
         <span className="select-none pr-3 text-right text-sidebar-muted/60" aria-hidden="true">{line.header ? '' : index + 1}</span>
-        <code className={cn('whitespace-pre pr-6', line.unavailable && 'text-warning')}>{line.header ? <span className="font-semibold text-accent">{line.text}</span> : highlightLine(line.text)}</code>
+        <code className={cn('whitespace-pre pr-6', line.unavailable && 'text-warning')}>{line.header ? <span className="font-semibold text-accent">{line.text}</span> : highlightLine(line.text, search)}</code>
       </div>) : <div className="grid h-full place-items-center px-6 text-center text-sidebar-muted"><div><TerminalSquare className="mx-auto size-5" aria-hidden="true" /><p className="mt-3 font-sans text-sm font-semibold text-sidebar-foreground">No matching output</p><p className="mt-1 font-sans text-xs">Change the source or filter while the stream stays connected.</p></div></div>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sidebar-raised bg-sidebar-raised px-3 py-2 font-mono text-[0.625rem] text-sidebar-muted">
@@ -124,18 +125,29 @@ function SourceButton({ selected, onClick, children }) {
   return <button type="button" aria-pressed={selected} onClick={onClick} className={cn('min-h-8 shrink-0 rounded-[var(--radius-sm)] px-3 font-mono text-[0.6875rem] font-semibold transition-colors duration-[var(--duration-fast)]', selected ? 'bg-accent-soft text-accent-strong' : 'text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground')}>{children}</button>
 }
 
-function buildLines(entries, source, filter) {
-  const needle = filter.trim().toLowerCase()
+function literalSearch(filter) {
+  const needle = filter.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return needle ? new RegExp(`(${needle})`, 'iu') : null
+}
+
+function buildLines(entries, source, search) {
   const visible = source === 'all' ? entries : entries.filter((entry) => entry.source === source)
   return visible.flatMap((entry, entryIndex) => {
     const header = visible.length > 1 ? [{ key: `${entry.source}-header`, text: `${entry.project_name ? `${entry.project_name} / ` : ''}${entry.environment_name ? `${entry.environment_name} / ` : ''}${entry.source}`, header: true }] : []
     const rawLines = entry.available ? entry.logs?.split(/\r?\n/) || [] : [`[unavailable] ${entry.detail || 'This source is not connected.'}`]
-    const content = rawLines.filter((line) => !needle || line.toLowerCase().includes(needle)).map((text, lineIndex) => ({ key: `${entry.source}-${entryIndex}-${lineIndex}-${text}`, text: stripAnsi(text), unavailable: !entry.available }))
+    const content = rawLines.map(stripAnsi).filter((line) => !search || search.test(line)).map((text, lineIndex) => ({ key: `${entry.source}-${entryIndex}-${lineIndex}-${text}`, text, unavailable: !entry.available }))
     return content.length ? [...header, ...content] : []
   })
 }
 
-function highlightLine(line) {
+function highlightLine(line, search) {
+  if (!search) return highlightLogTokens(line)
+  return line.split(search).map((part, index) => index % 2
+    ? <mark key={index} className="rounded-sm bg-accent-soft text-accent-strong">{part}</mark>
+    : <span key={index}>{highlightLogTokens(part)}</span>)
+}
+
+function highlightLogTokens(line) {
   const tokens = line.split(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z|\b(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bstatus=\d{3}\b|\[(?:source|validate|build|stage|verify|promote)\]|\b(?:cargo|npm|pnpm|yarn|docker|git|kubectl|helm)\b|\bexit(?:ed)?(?: with)? (?:code|status)[=: ]+\d+\b)/gi)
   return tokens.map((token, index) => {
     let className = 'text-sidebar-foreground'
