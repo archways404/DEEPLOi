@@ -1,3 +1,4 @@
+import { ProjectBackupDrillButton } from './project-backup-drill'
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
@@ -43,12 +44,18 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
     {action.error && !backup && <ErrorState error={action.error} />}
     <div role="status" className="space-y-2">
       {operation && <p className="flex flex-wrap items-center gap-2 text-sm text-muted">
-        {operation.kind === 'restore' ? 'Restore' : 'Backup'} <Status value={operation.status} />
+        {operation.kind === 'restore' ? 'Restore' : operation.kind === 'drill' ? 'Restore drill' : 'Backup'} <Status value={operation.status} />
         {operation.detail && <span>{operation.detail}</span>}
       </p>}
       {operation?.kind === 'restore' && operation.status === 'succeeded' && !data?.busy &&
         <p className="text-sm text-muted">Use Connect cluster or Reconnect cluster when running to verify access from DEPLj.</p>}
     </div>
+    {data?.last_drill && <p className="text-sm text-muted">
+      Last verified restore drill {formatTime(data.last_drill.verified_at)}.
+      {' '}{data.last_drill.volumes} local volume(s) checked.
+      {data.last_drill.external_volumes > 0 && ` External volumes to verify separately: ${data.last_drill.external_volumes}.`}
+    </p>}
+    {items.length > 0 && <p className="text-xs text-muted">A drill checks the Kubernetes API and copied local volumes in a disposable, offline cluster.</p>}
     {items.length > 0 ? <ul className="divide-y rounded-[var(--radius-sm)] border">
       {items.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
         <div className="min-w-0">
@@ -64,6 +71,7 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
           <Button size="sm" variant="secondary" disabled={locked || item.image !== data.image}
             title={item.image !== data.image ? 'Restore requires the original bundled k3s image.' : undefined}
             onClick={() => { action.reset(); setBackup(item) }}>Restore</Button>
+          <ProjectBackupDrillButton path={path} backup={item} disabled={locked || item.image !== data.image} onQueued={onChange} />
         </div>
       </li>)}
     </ul> : data?.image && <p className="text-sm text-muted">No backups yet. Creating one briefly stops this cluster.</p>}

@@ -89,6 +89,10 @@ pub fn router(state: AppState) -> Router {
             "/project-groups/{id}/bundled-k3s/backups/{backup}/manifest",
             get(download_project_k3s_backup_manifest),
         )
+        .route(
+            "/project-groups/{id}/bundled-k3s/backups/{backup}/drill",
+            post(drill_project_k3s_backup),
+        )
         .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
         .route(
@@ -3350,6 +3354,7 @@ async fn list_project_k3s_backups(
         "items":items,
         "image":project_k3s_backups::image().await,
         "operation":project_k3s_backups::operation(&cluster).await,
+        "last_drill":project_k3s_backups::last_drill(&cluster).await,
         "busy":project_k3s_backups::busy(&cluster)
     })))
 }
@@ -3434,6 +3439,44 @@ async fn request_project_k3s_backup(
         Some(id),
         "success",
         json!({"operation_id":operation,"restore_from":backup}),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, axum::Json(json!({"id":operation}))))
+}
+
+async fn drill_project_k3s_backup(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, backup)): Path<(String, String)>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (cluster, _) = project_k3s_identity(&state, &id).await?;
+    let operation = Uuid::now_v7().to_string();
+    {
+        let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        ensure_project_k3s_not_deleting(&cluster)?;
+        let image = project_k3s_backups::image().await.ok_or_else(|| {
+            ApiError::conflict("Configure an age identity on the bundled runtime controller")
+        })?;
+        let item = project_k3s_backups::get(&id, &backup)
+            .await
+            .ok_or_else(|| ApiError::not_found("Backup not found"))?;
+        if item.image != image {
+            return Err(ApiError::conflict(
+                "The drill requires the same bundled k3s image",
+            ));
+        }
+        project_k3s_backups::queue_operation(&cluster, "drill", &operation, Some(&backup))?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.backup.drill",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({"operation_id":operation,"backup_id":backup}),
     )
     .await?;
     Ok((StatusCode::ACCEPTED, axum::Json(json!({"id":operation}))))

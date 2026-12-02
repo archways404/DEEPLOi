@@ -50,3 +50,7 @@ Keep both **Download** and **Manifest** off the host alongside your separate DEP
 ## Host access
 
 Use the stack on a Docker host you administer. The engines run in privileged service containers. The runtime controller mounts the outer Docker socket and uses it to control the two bundled Compose services and provision labeled k3s containers for projects. Dedicated Kubernetes APIs stay on the stack network. The clusters share the Docker host and its resources. DEPLj itself connects to the bundled Docker socket and the private k3s endpoint. The standard [Connect stack](self-hosting.md) remains available for an existing engine or cluster.
+
+## Run a restore drill
+
+Choose **Run restore drill** on a local backup. DEPLj checks the archive and boots a disposable Kubernetes API on temporary volumes, with networking disabled and no agent to run the saved workloads. It checks that each default local-path volume recorded in the restored API exists and that its directory and a sample file are readable. The drill removes its temporary volumes after verification and records the last successful drill in the Backups panel. Application-level checks and external volumes need their own recovery tests.

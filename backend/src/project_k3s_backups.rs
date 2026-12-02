@@ -41,15 +41,36 @@ pub(crate) fn busy(service: &str) -> bool {
 }
 
 pub(crate) fn queue(service: &str, operation: &str, backup: Option<&str>) -> anyhow::Result<()> {
+    let action = if backup.is_some() {
+        "restore"
+    } else {
+        "backup"
+    };
+    queue_operation(service, action, operation, backup)
+}
+
+pub(crate) fn queue_operation(
+    service: &str,
+    action: &str,
+    operation: &str,
+    backup: Option<&str>,
+) -> anyhow::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(CONTROL)?;
     if let Some(backup) = backup {
-        writeln!(file, "restore {operation} {backup}")?;
+        writeln!(file, "{action} {operation} {backup}")?;
     } else {
-        writeln!(file, "backup {operation}")?;
+        writeln!(file, "{action} {operation}")?;
     }
     file.as_file().sync_all()?;
     file.persist_noclobber(request_path(service))?;
     Ok(())
+}
+
+pub(crate) async fn last_drill(service: &str) -> Option<Value> {
+    let bytes = tokio::fs::read(Path::new(CONTROL).join(format!("{service}.drill.verified")))
+        .await
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 pub(crate) async fn operation(service: &str) -> Option<Value> {

@@ -11,6 +11,7 @@ uuid_valid() {
 }
 
 . /opt/deplj/bin/project-k3s-backups.sh
+. /opt/deplj/bin/project-k3s-drill.sh
 configure_backups
 backup_pid=
 
@@ -23,6 +24,7 @@ remove_children() {
   rm -f project-backup-image
   # Compose owns the network. Volume names stay stable when the containers are recreated.
   project_children | xargs -r docker rm -f >/dev/null
+  docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.drill" | xargs -r docker rm -f >/dev/null
   rm -f project-k3s-*.kubeconfig project-k3s-*.kubeconfig.tmp
 }
 trap 'remove_children; exit 0' TERM INT
@@ -110,6 +112,7 @@ while true; do
       case "$action" in
         backup) [ -z "$backup" ] || continue ;;
         restore) uuid_valid "$backup" || continue ;;
+        drill) uuid_valid "$backup" || continue ;;
         *) continue ;;
       esac
       container_name="$project-$service"
