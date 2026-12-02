@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, AlertTriangle, Blocks, Box, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
+import { Activity, AlertTriangle, Blocks, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
 import { useAuth } from './providers'
 import { queries } from '../lib/api'
 import { Button, ErrorState, LoadingState, Status } from '../components/ui'
@@ -15,7 +15,10 @@ export function AppGate() {
   if (auth.error) return <div className="mx-auto max-w-xl p-6"><ErrorState error={auth.error} /></div>
   if (auth.configured === false && location.pathname !== '/setup') return <Navigate to="/setup" replace />
   if (auth.configured === true && !auth.user && location.pathname !== '/login') return <Navigate to="/login" replace />
-  if (auth.user && ['/login', '/setup'].includes(location.pathname)) return <Navigate to="/dashboard" replace />
+  if (auth.user && ['/login', '/setup'].includes(location.pathname)) {
+    const destination = location.pathname === '/setup' && auth.setupDestination ? auth.setupDestination : '/dashboard'
+    return <Navigate to={destination} replace />
+  }
   if (auth.bootstrap?.public_demo && /^\/(?:settings|integrations|projects\/import|projects\/[^/]+\/(?:secrets|settings))\/?$/i.test(location.pathname)) {
     return <Navigate to="/dashboard" replace />
   }
@@ -98,7 +101,8 @@ export function AppLayout() {
 }
 
 function Brand({ inverse = false }) {
-  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative grid size-8 place-items-center rounded-[var(--radius-sm)] border border-accent/60 bg-accent-soft text-accent"><Box className="size-4" aria-hidden="true" /><span className="absolute -right-1 -top-1 size-2 rounded-full border border-sidebar bg-success" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>v1.0.0</span></NavLink>
+  const version = useAuth().bootstrap?.version
+  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative shrink-0"><img src="/deplj-logo.png" alt="" width="32" height="32" className="size-8" /><span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-sidebar bg-success" aria-hidden="true" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>{version && `v${version}`}</span></NavLink>
 }
 
 const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Variables'], ['settings', 'Settings']]

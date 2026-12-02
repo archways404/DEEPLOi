@@ -4,12 +4,12 @@ Connect runs on a Docker host and can use the local engine, a configured remote 
 
 ## Choose an image
 
-The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. After the first successful run on `main`, pick an image for `DEPLJ_IMAGE`.
+The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. Set `DEPLJ_IMAGE` to the release channel, version, or digest you want to run.
 
 | Reference | Use |
 | --- | --- |
-| `ghcr.io/archways404/deplj:main` | Follow verified builds from `main`. Pull the image again to update. |
-| `ghcr.io/archways404/deplj:1.0.0` | Install a specific release once its Git tag has been published. |
+| `ghcr.io/archways404/deplj:main` | Follow releases promoted from `dev` to `main`. Pull the image again to update. |
+| `ghcr.io/archways404/deplj:<version>` | Install a specific published release. Replace `<version>` with the image tag. |
 | `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
 
 For private packages, authenticate to `ghcr.io` with a GitHub account that has package access and a classic personal access token with `read:packages`. Configure it as a registry credential in Portainer or use `docker login ghcr.io` on the CLI. Public GHCR packages support anonymous pulls. [GitHub Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
@@ -50,7 +50,7 @@ For private packages, authenticate to `ghcr.io` with a GitHub account that has p
    ```
 
 4. Route your HTTPS URL to the published port and restrict direct access. If your proxy runs directly on the same host, set `DEPLJ_PUBLISH_ADDRESS=127.0.0.1`.
-5. Open the configured URL, enter the setup token, and create the owner account. In **Settings**, review **Readiness and recovery** before promoting a release.
+5. Open the configured URL, enter the setup token, and create the owner account. Confirm the console URL and deployment host address on the next step. In **Settings**, review **Readiness and recovery** before promoting a release.
 
 The Docker socket grants root-equivalent authority over its host. Run the control plane inside your administrative trust boundary and restrict the managed workload ports to the ingress hosts that need them. When an advertised address differs from the Docker bind address, set `DEPLJ_DOCKER_BIND_ADDRESS` explicitly and firewall the managed range.
 

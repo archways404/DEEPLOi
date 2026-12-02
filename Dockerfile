@@ -13,6 +13,7 @@ COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY backend/Cargo.toml backend/Cargo.toml
 COPY backend/migrations backend/migrations
 COPY backend/src backend/src
+ARG DEPLJ_VERSION
 RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=deplj-cargo-target,target=/build/target \
     cargo build --locked --release --package deplj --bin deplj --bin deplj-host-helper && \
@@ -20,6 +21,8 @@ RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry 
     cp /build/target/release/deplj-host-helper /build/deplj-host-helper
 
 FROM scratch AS full-preview
+ADD --checksum=sha256:265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda https://github.com/k3s-io/k3s/releases/download/v1.37.2+k3s1/k3s /artifacts/k3s-v1.37.2+k3s1-linux-amd64
+ADD --checksum=sha256:c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4 https://dl.k8s.io/release/v1.37.2/bin/linux/amd64/kubectl /bin/kubectl
 COPY --from=backend /build/deplj /bin/deplj
 COPY --from=backend /build/deplj-host-helper /bin/deplj-host-helper
 COPY --from=frontend /build/frontend/dist /frontend/dist

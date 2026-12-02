@@ -1,6 +1,30 @@
 # DEPLj Full host boundary
 
-DEPLj Full is the host-managed distribution under acceptance. The current milestone ships preflight, a reviewable plan, a journal-backed K3s bootstrap, acceptance probes, scoped credentials, crash-safe encrypted control-plane registration, a guided five-stage UI, and reviewed per-environment namespace grants. It does not yet provide reviewed backup, restore, upgrade, repair, and removal workflows, so it must not yet be presented as a completed installer.
+DEPLj Full preview installs the control plane and its host helper on a clean Linux AMD64 host. The bundle includes pinned k3s and kubectl binaries. After you create the owner account, DEPLj guides you through installing k3s as a system service and registering the cluster.
+
+## Install from the bundle
+
+Use Ubuntu 24.04 LTS or Debian 12/13 on an AMD64 machine or full VM with systemd. Install the host prerequisites.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git iproute2 openssl
+```
+
+Download and extract `deplj-full-linux-amd64.tar.gz` from the Full artifact of a successful release workflow, or [export the bundle from source](#run-the-preview-control-plane-on-the-host). Run from the extracted directory with the host's LAN IPv4 address.
+
+```sh
+bash deploy/full/install.sh --check 192.168.1.30
+sudo bash deploy/full/install.sh 192.168.1.30
+```
+
+The host installer checks prerequisites and existing installations, generates the setup credentials, and starts the control plane and helper. The console listens on host loopback. On a headless host, forward port 8080 with `ssh -L 8080:127.0.0.1:8080 user@host`. If you already have an HTTPS reverse proxy forwarding to loopback, pass its public origin as the second argument to the installer.
+
+Open `http://127.0.0.1:8080` or your configured HTTPS origin. Read the token with `sudo cat /etc/deplj/setup-token` on the host. Create the owner, confirm the console and node addresses, then follow the k3s review, install, verification, and registration steps. The helper verifies the bundled k3s binary before installing it. Kubernetes still needs registry access for its system images and acceptance workloads.
+
+This preview covers fresh installs. See the [Full lifecycle guide](../../docs/deplj-full.md#remaining-acceptance) for recovery and upgrade limits.
+
+## Run host preflight manually
 
 Build and run the preflight on the intended Linux host:
 
@@ -15,15 +39,15 @@ Preflight is safe to run without root. It reads operating-system, cgroup, resour
 
 ## Run the preview control plane on the host
 
-`full-preview` is an explicit build target for a version-matched bundle containing both binaries, the built UI, and the service files. Export it from the repository checkout:
+`full-preview` is an explicit build target containing both DEPLj binaries, the built UI, the host installer and service files, and pinned k3s and kubectl binaries. Export it from the repository checkout:
 
 ```sh
 docker buildx build --platform linux/amd64 --target full-preview --output type=local,dest=./deploy/lab/artifacts/full-preview-dist .
 ```
 
-The exported bundle contains `bin`, `frontend/dist`, and `deploy/full`. Use those paths in the install commands below. The default Docker build target produces DEPLj Connect.
+The exported bundle contains `bin`, `artifacts`, `frontend/dist`, and `deploy/full`. Run the bundle installer above or use the manual commands below. The default Docker build target produces DEPLj Connect.
 
-`deplj.service` runs the native control plane as the unprivileged `deplj` account. It binds to loopback, owns its SQLite state under `/var/lib/deplj`, and reads the first-run token and vault key as systemd credentials. It can start when either k3s or the helper is unavailable. Install the `deplj` binary and built UI from the same revision as the helper. The service uses `git` and `kubectl` from the host.
+`deplj.service` runs the native control plane as the unprivileged `deplj` account. It binds to loopback, owns its SQLite state under `/var/lib/deplj`, and reads the first-run token and vault key as systemd credentials. It can start when either k3s or the helper is unavailable. Install the `deplj` binary and built UI from the same revision as the helper. Manual installations use host Git and kubectl on the service path.
 
 ```sh
 cargo build --locked --release --package deplj --bin deplj --bin deplj-host-helper

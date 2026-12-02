@@ -4,7 +4,7 @@ The public demo opens the DEPLj console with a sample Docker environment, Kubern
 
 ## Deploy with Docker Compose
 
-Download [compose.demo.yaml](../compose.demo.yaml) and put it on a Docker host. This command uses the `main` GHCR image once it has been published. For a private package, configure registry access as described in the [self-hosting guide](self-hosting.md#choose-an-image).
+Download [compose.demo.yaml](../compose.demo.yaml) and put it on a Docker host. The stack defaults to `ghcr.io/archways404/deplj:main`. For a private package, configure registry access as described in the [self-hosting guide](self-hosting.md#choose-an-image).
 
 ```sh
 export DEPLJ_DEMO_PUBLIC_URL=https://demo.example.com
@@ -20,7 +20,20 @@ Point the HTTPS reverse proxy at `http://127.0.0.1:8081`. If the proxy runs on a
 | `DEPLJ_DEMO_BIND_ADDRESS` | `127.0.0.1` | Host interface that exposes the console to the proxy. |
 | `DEPLJ_DEMO_PORT` | `8081` | Host port that forwards to container port `8080`. |
 
-For a local build, run `docker build -t deplj:demo .`, then set `DEPLJ_DEMO_IMAGE=deplj:demo` and use `docker compose -f compose.demo.yaml up -d --pull never`.
+## Run the demo locally
+
+From the repository root, start the published image and open `http://localhost:8081`.
+
+```sh
+docker compose -f compose.demo.yaml up -d
+```
+
+To test the current checkout, build a local image first.
+
+```sh
+docker build -t deplj:demo .
+DEPLJ_DEMO_IMAGE=deplj:demo docker compose -f compose.demo.yaml up -d --pull never
+```
 
 ## What runs in public mode
 

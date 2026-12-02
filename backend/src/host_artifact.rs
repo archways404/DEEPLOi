@@ -45,7 +45,7 @@ impl ArtifactStore {
             return self.validate_existing(&destination).await;
         }
         let client = reqwest::Client::builder()
-            .user_agent(format!("DEPLj-host-helper/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("DEPLj-host-helper/{}", crate::VERSION))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(300))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {

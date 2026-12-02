@@ -23,6 +23,11 @@ pub mod runtime;
 pub mod security;
 pub mod telemetry;
 
+pub const VERSION: &str = match option_env!("DEPLJ_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 use std::{
     net::Ipv4Addr,
     sync::{

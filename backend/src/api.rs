@@ -446,9 +446,10 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
     Ok(axum::Json(json!({
         "configured": configured > 0,
         "product": "DEPLj",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::VERSION,
         "demo_mode": state.config.demo_mode,
         "public_demo": state.config.public_demo,
+        "full_setup": state.config.full_setup,
         "public_url": public_url,
         "defaults": {"host_address":host_address,"port_start":state.config.port_start,"port_end":state.config.port_end}
     })))
