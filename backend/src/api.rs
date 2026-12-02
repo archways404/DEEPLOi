@@ -162,6 +162,10 @@ pub fn router(state: AppState) -> Router {
             delete(unlink_environment_secret),
         )
         .route(
+            "/environments/{id}/variables",
+            put(import_environment_variables),
+        )
+        .route(
             "/environments/{id}/variables/{runtime_name}",
             put(store_environment_variable),
         )
@@ -6570,26 +6574,111 @@ async fn store_environment_variable(
     axum::Json(input): axum::Json<EnvironmentVariableInput>,
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
-    if !valid_environment_name(&runtime_name) {
+    let use_at_build = input.use_at_build;
+    let variables = [NamedEnvironmentVariable {
+        name: runtime_name.clone(),
+        value: input.value,
+        use_at_build: Some(use_at_build),
+    }];
+    save_environment_variables(&state, &id, variables).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.variable.store",
+        "environment",
+        Some(&id),
+        "success",
+        json!({"runtime_name":runtime_name,"use_at_build":use_at_build}),
+    )
+    .await?;
+    Ok(axum::Json(
+        json!({"runtime_name":runtime_name,"use_at_build":use_at_build}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedEnvironmentVariable {
+    name: String,
+    value: String,
+    #[serde(default)]
+    use_at_build: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvironmentVariableImport {
+    items: Vec<NamedEnvironmentVariable>,
+}
+
+async fn import_environment_variables(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<EnvironmentVariableImport>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let count = input.items.len();
+    if !(1..=64).contains(&count) {
         return Err(ApiError::bad_request(
-            "Enter a valid environment variable name",
+            "Import between 1 and 64 variables at a time",
         ));
     }
-    let value = zeroize::Zeroizing::new(input.value);
-    if value.len() > 64 * 1024
-        || value.contains('\0')
-        || (!input.use_at_build && value.contains(['\n', '\r']))
+    save_environment_variables(&state, &id, input.items).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.variables.import",
+        "environment",
+        Some(&id),
+        "success",
+        json!({"count":count}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"count":count})))
+}
+
+async fn save_environment_variables(
+    state: &AppState,
+    id: &str,
+    variables: impl IntoIterator<Item = NamedEnvironmentVariable>,
+) -> ApiResult<()> {
+    let mut names = HashSet::new();
+    let mut encrypted = Vec::new();
+    for NamedEnvironmentVariable {
+        name,
+        value,
+        use_at_build,
+    } in variables
     {
-        return Err(ApiError::bad_request(
-            "Use a single-line runtime value up to 64 KiB or an encrypted BuildKit value",
-        ));
+        let value = zeroize::Zeroizing::new(value);
+        if !valid_environment_name(&name) {
+            return Err(ApiError::bad_request(
+                "Enter a valid environment variable name",
+            ));
+        }
+        if !names.insert(name.clone()) {
+            return Err(ApiError::bad_request(
+                "Variable names must be unique within an import",
+            ));
+        }
+        if value.len() > 64 * 1024
+            || value.contains('\0')
+            || (use_at_build != Some(true) && value.contains(['\n', '\r']))
+        {
+            return Err(ApiError::bad_request(
+                "Use a single-line runtime value up to 64 KiB or an encrypted BuildKit value",
+            ));
+        }
+        let (nonce, ciphertext) = state.vault.encrypt(value.as_bytes())?;
+        encrypted.push((name, use_at_build, nonce, ciphertext));
     }
-    let (nonce, ciphertext) = state.vault.encrypt(value.as_bytes())?;
-    drop(value);
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let runtime: Option<String> = sqlx::query_scalar(
         "SELECT e.runtime_engine FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.id=? AND p.status!='pending_deletion'",
-    ).bind(&id).fetch_optional(&mut *transaction).await?;
+    ).bind(id).fetch_optional(&mut *transaction).await?;
     match runtime.as_deref() {
         Some("docker") => {}
         Some(_) => {
@@ -6599,29 +6688,23 @@ async fn store_environment_variable(
         }
         None => return Err(ApiError::not_found("Environment not found")),
     }
-    let secret_id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
-    // New IDs keep earlier release snapshots bound to their original encrypted values.
-    sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'environment_variable',?,?,?,?,?,?)")
-        .bind(&secret_id).bind(&id).bind(format!("{runtime_name}:{secret_id}"))
-        .bind(nonce).bind(ciphertext).bind(&now).bind(&now).execute(&mut *transaction).await?;
-    sqlx::query("INSERT INTO environment_secret_links(environment_id,secret_id,runtime_name,use_at_build) VALUES (?,?,?,?) ON CONFLICT(environment_id,runtime_name) DO UPDATE SET secret_id=excluded.secret_id,use_at_build=excluded.use_at_build")
-        .bind(&id).bind(&secret_id).bind(&runtime_name).bind(input.use_at_build).execute(&mut *transaction).await?;
+    for (name, use_at_build, nonce, ciphertext) in encrypted {
+        let use_at_build = match use_at_build {
+            Some(mode) => mode,
+            None => sqlx::query_scalar::<_, bool>("SELECT use_at_build FROM environment_secret_links WHERE environment_id=? AND runtime_name=?")
+                .bind(id).bind(&name).fetch_optional(&mut *transaction).await?.unwrap_or(false),
+        };
+        let secret_id = Uuid::now_v7().to_string();
+        // Keep the earlier release snapshots bound to their original encrypted values.
+        sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'environment_variable',?,?,?,?,?,?)")
+            .bind(&secret_id).bind(id).bind(format!("{name}:{secret_id}"))
+            .bind(nonce).bind(ciphertext).bind(&now).bind(&now).execute(&mut *transaction).await?;
+        sqlx::query("INSERT INTO environment_secret_links(environment_id,secret_id,runtime_name,use_at_build) VALUES (?,?,?,?) ON CONFLICT(environment_id,runtime_name) DO UPDATE SET secret_id=excluded.secret_id,use_at_build=excluded.use_at_build")
+            .bind(id).bind(&secret_id).bind(name).bind(use_at_build).execute(&mut *transaction).await?;
+    }
     transaction.commit().await?;
-    audit(
-        &state.db,
-        "user",
-        Some(&user.user_id),
-        "environment.variable.store",
-        "environment",
-        Some(&id),
-        "success",
-        json!({ "runtime_name":runtime_name,"use_at_build":input.use_at_build }),
-    )
-    .await?;
-    Ok(axum::Json(
-        json!({ "runtime_name": runtime_name, "use_at_build": input.use_at_build }),
-    ))
+    Ok(())
 }
 
 async fn link_environment_secret(
