@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import {
   AlertTriangle,
   Check,
@@ -50,11 +50,13 @@ export function DeploymentsPage({ embedded = false }) {
     queryFn: queries.jobs,
     refetchInterval: 3000,
   });
-  const selected = searchParams.get("focus");
-  function selectDeployment(id) {
+  const inspected = searchParams.get("inspect");
+  const selected = inspected ? null : searchParams.get("focus");
+  function selectDeployment(id, view = "focus") {
     const next = new URLSearchParams(searchParams);
-    if (id) next.set("focus", id);
-    else next.delete("focus");
+    next.delete("focus");
+    next.delete("inspect");
+    if (id) next.set(view, id);
     setSearchParams(next, { replace: !id, preventScrollReset: true });
   }
   const logs = useQuery({
@@ -113,14 +115,13 @@ export function DeploymentsPage({ embedded = false }) {
                     {item.service_count === 1 ? "" : "s"}
                   </p>
                 </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => selectDeployment(item.id)}
-                >
-                  <TerminalSquare className="size-3.5" />
-                  Logs
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" size="sm" onClick={() => selectDeployment(item.id, "inspect")}>Inspect</Button>
+                  <Button variant="secondary" size="sm" onClick={() => selectDeployment(item.id)}>
+                    <TerminalSquare className="size-3.5" aria-hidden="true" />
+                    Logs
+                  </Button>
+                </div>
               </Card>
             ))
           ) : (
@@ -209,8 +210,47 @@ export function DeploymentsPage({ embedded = false }) {
           />
         )}
       </Dialog>
+      {inspected && <RuntimeInspection key={inspected} deploymentId={inspected}
+        projectId={deployments.data.items.find((item) => item.id === inspected)?.project_id}
+        onClose={() => selectDeployment(null)} onLogs={() => selectDeployment(inspected)} />}
     </div>
   );
+}
+
+function RuntimeInspection({ deploymentId, projectId, onClose, onLogs }) {
+  const query = useQuery({
+    queryKey: ["deployment", deploymentId],
+    queryFn: () => queries.deployment(deploymentId),
+    refetchInterval: 10000,
+  });
+  const deployment = query.data?.deployment;
+  return <Dialog open onClose={onClose} title={deployment ? `${deployment.project_name} deployment` : "Inspect deployment"}
+    description="Recorded runtime placement, service ports, and readiness checks." size="lg"
+    actions={<><Button variant="secondary" onClick={onLogs}>Open logs</Button><Button onClick={onClose}>Done</Button></>}>
+    {query.isLoading ? <LoadingState label="Reading deployment" /> : query.error ? <ErrorState error={query.error} retry={query.refetch} /> : <div className="space-y-5">
+      <dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-sm sm:grid-cols-2">
+        <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{deployment.docker_destination_name}</dd></div>
+        <div><dt className="text-xs text-muted">Environment</dt><dd className="mt-1 font-medium">{deployment.environment_name}</dd></div>
+        <div><dt className="text-xs text-muted">Runtime</dt><dd className="mt-1 break-all font-mono text-xs">{deployment.runtime_name}</dd></div>
+        <div><dt className="text-xs text-muted">Status</dt><dd className="mt-1"><Status value={deployment.status} /></dd></div>
+      </dl>
+      {projectId && <Link className="text-sm font-semibold text-accent hover:underline" to={`/projects/${encodeURIComponent(projectId)}/releases/${encodeURIComponent(deployment.release_id)}`}>Open release</Link>}
+      <section aria-label="Deployment services">
+        <h3 className="mb-2 text-sm font-semibold">Services</h3>
+        {query.data.services.length ? <ul className="divide-y rounded-[var(--radius-sm)] border">{query.data.services.map((service) => <li key={service.id} className="flex flex-wrap items-start justify-between gap-2 p-3">
+          <div className="min-w-0"><p className="break-all font-mono text-sm font-medium">{service.name}</p><p className="mt-1 break-all text-xs text-muted">{service.host_port > 0 ? `${service.host_address}:${service.host_port} → ${service.internal_port}` : "No published port"}</p></div>
+          <Status value={service.health_status} />
+        </li>)}</ul> : <p className="text-sm text-muted">No services recorded yet.</p>}
+      </section>
+      <section aria-label="Readiness checks">
+        <h3 className="mb-2 text-sm font-semibold">Readiness checks</h3>
+        {query.data.health_checks.length ? <ul className="divide-y rounded-[var(--radius-sm)] border">{query.data.health_checks.map((check) => <li key={check.id} className="flex flex-wrap items-start justify-between gap-2 p-3">
+          <div className="min-w-0"><p className="break-all font-mono text-xs">{check.target}</p><p className="mt-1 text-xs text-muted">{formatTime(check.checked_at)}{check.status_code != null && ` / HTTP ${check.status_code}`}{check.latency_ms != null && ` / ${check.latency_ms} ms`}</p>{check.detail && <p className="mt-1 break-words text-xs text-muted">{check.detail}</p>}</div>
+          <Status value={check.status} />
+        </li>)}</ul> : <p className="text-sm text-muted">No readiness checks recorded yet.</p>}
+      </section>
+    </div>}
+  </Dialog>;
 }
 
 const integrationTypes = [

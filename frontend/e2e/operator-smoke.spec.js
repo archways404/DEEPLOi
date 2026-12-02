@@ -761,6 +761,34 @@ test('first-run Full setup opens the reviewed k3s install with the claimed host 
   await expect(installer.getByLabel('Advertise IPv4 address')).toHaveValue('192.0.2.42')
 })
 
+test('deployment inspection shows placement, ports, and readiness history', async ({ page }) => {
+  await mockDashboard(page)
+  const deployment = { id: 'deployment-1', project_id: 'project-1', project_name: 'Studio', environment_name: 'Production', docker_destination_name: 'Edge Docker', runtime_name: 'studio-prod', release_id: 'release-1', status: 'active', active: true, engine: 'docker', service_count: 2, commit_sha: 'abc123456789' }
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [deployment] } }))
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/deployments/deployment-1', (route) => route.fulfill({ json: {
+    deployment,
+    services: [{ id: 'web', name: 'web', host_port: 22001, host_address: '192.0.2.10', internal_port: 8080, health_status: 'healthy' }, { id: 'worker', name: 'worker', host_port: 0, health_status: 'running' }],
+    health_checks: [{ id: 1, target: 'http://192.0.2.10:22001/ready', status: 'healthy', status_code: 200, latency_ms: 0, checked_at: '2026-01-01T10:00:00Z' }],
+  } }))
+  await page.route('**/api/deployments/deployment-1/logs?*', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/deployments/deployment-1/logs/events?*', (route) => route.fulfill({ contentType: 'text/event-stream', body: '' }))
+
+  await page.goto('/deployments')
+  await page.getByRole('button', { name: 'Inspect' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Studio deployment' })
+  await expect(dialog.getByText('Edge Docker')).toBeVisible()
+  await expect(dialog.getByText('192.0.2.10:22001 → 8080')).toBeVisible()
+  await expect(dialog.getByText('No published port')).toBeVisible()
+  await expect(dialog.getByText(/HTTP 200 \/ 0 ms/)).toBeVisible()
+  await expect(dialog.getByRole('link', { name: 'Open release' })).toHaveAttribute('href', '/projects/project-1/releases/release-1')
+  await page.reload()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Open logs' }).click()
+  await expect(page).toHaveURL(/\/deployments\?focus=deployment-1$/)
+  await expect(page.getByRole('dialog', { name: 'Studio runtime' })).toBeVisible()
+})
+
 test('deployment log dialogs follow shareable URLs and browser navigation', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{
