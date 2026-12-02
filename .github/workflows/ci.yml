@@ -14,8 +14,22 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Check whether the PR only changes documentation
+        id: paths
+        if: github.event_name == 'pull_request'
+        run: |
+          # Compare the exact PR merge tree with its base. Treat a rename as a deletion and addition.
+          if git diff --quiet --no-ext-diff --no-renames HEAD^1 HEAD -- . \
+            ':(exclude)docs/**' ':(exclude)README.md' ':(exclude)CHANGELOG.md' \
+            ':(exclude)CONTRIBUTING.md' ':(exclude)SECURITY.md' ':(exclude)TODO.md'; then
+            echo 'docs_only=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
@@ -45,7 +59,7 @@ jobs:
       - run: npm run test:e2e
 
   image:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && needs.backend.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     steps:
