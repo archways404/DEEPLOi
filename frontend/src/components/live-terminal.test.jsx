@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LiveTerminal } from './live-terminal'
 
@@ -12,11 +12,26 @@ class MockEventSource {
 }
 
 afterEach(() => {
+  cleanup()
   vi.unstubAllGlobals()
   MockEventSource.latest = null
 })
 
 describe('live terminal', () => {
+  it('highlights literal search matches across ANSI formatting', () => {
+    render(<LiveTerminal initialEntries={[{ source: 'web', available: true, logs: 'INFO UP\u001b[31mSTREAM\u001b[0m [api] ready\nINFO upstream XapiY ready' }]} />)
+
+    const filter = screen.getByRole('textbox', { name: 'Filter terminal output' })
+    fireEvent.change(filter, { target: { value: 'upstream [api]' } })
+
+    expect(screen.getByText('UPSTREAM [api]').tagName).toBe('MARK')
+    expect(screen.queryByText(/XapiY/)).not.toBeInTheDocument()
+    expect(screen.getByText('INFO')).toHaveClass('text-info')
+
+    fireEvent.change(filter, { target: { value: '' } })
+    expect(screen.getByText(/XapiY/)).toBeInTheDocument()
+  })
+
   it('renders highlighted initial output and replaces it with streamed snapshots', () => {
     vi.stubGlobal('EventSource', MockEventSource)
     render(<LiveTerminal title="test.runtime" streamUrl="/api/logs/events" initialEntries={[{ source: 'api', available: true, logs: '2026-11-24T10:00:00.000Z INFO GET /ready status=200' }]} />)
