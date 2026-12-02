@@ -111,8 +111,12 @@ test.beforeEach(async ({ page }) => {
 for (const route of routes) {
   for (const theme of ['light', 'dark']) test(`${route} meets rendered contrast and target-size gates in ${theme} mode`, async ({ page }) => {
     await page.addInitScript((theme) => localStorage.setItem('deplj-theme', theme), theme)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto(route)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    if (route === '/issues') {
+      await expect(page.getByRole('heading', { name: 'app.example.test needs an operator action' })).toBeVisible()
+    }
 
     const contrastFailures = await page.locator('body').evaluate((body) => {
       const channel = (value) => {

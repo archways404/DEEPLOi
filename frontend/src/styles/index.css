@@ -22,7 +22,7 @@
   --accent-ink: oklch(0.985 0.004 245);
   --danger: oklch(0.51 0.2 25);
   --danger-soft: oklch(0.93 0.046 25);
-  --warning: oklch(0.56 0.135 72);
+  --warning: oklch(0.50 0.135 72);
   --warning-soft: oklch(0.93 0.052 72);
   --info: oklch(0.55 0.15 242);
   --info-soft: oklch(0.92 0.045 242);
