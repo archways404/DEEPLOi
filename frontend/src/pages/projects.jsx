@@ -1172,6 +1172,7 @@ function NamespaceGrantReview({ clusterId, namespace, onReady }) {
 export function ReleasesPage() {
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const { project } = useOutletContext();
+  const navigate = useNavigate();
   const imageDigest = project.source_strategy?.kind === "image"
     ? project.source_strategy.image.split("@sha256:")[1] || ""
     : "";
@@ -1191,16 +1192,20 @@ export function ReleasesPage() {
     mutationFn: () =>
       api(`/projects/${project.id}/releases`, {
         method: "POST",
-        body: { ...form, ref_name: "manual", trigger_kind: "manual" },
+        body: { ...form, commit_sha: form.commit_sha.trim(), ref_name: "manual", trigger_kind: "manual" },
       }),
-    onSuccess: () => {
+    onSuccess: ({ id }) => {
       client.invalidateQueries({ queryKey: ["releases", project.id] });
       setOpen(false);
+      void navigate(`/projects/${project.id}/releases/${encodeURIComponent(id)}`);
     },
   });
   if (query.isLoading || envs.isLoading) return <LoadingState />;
+  if (query.error || envs.error) return <ErrorState error={query.error || envs.error} />;
   const dockerEnvironments = envs.data.items.filter((environment) => environment.runtime_engine !== "kubernetes");
   const kubernetesEnvironments = envs.data.items.filter((environment) => environment.runtime_engine === "kubernetes");
+  const selectedEnvironment = dockerEnvironments.find((environment) => environment.id === form.environment_id);
+  const validRevision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(form.commit_sha.trim());
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
@@ -1215,6 +1220,7 @@ export function ReleasesPage() {
         {!publicDemo && <Button
           disabled={!dockerEnvironments.length}
           onClick={() => {
+            mutation.reset();
             setForm({ environment_id: dockerEnvironments[0]?.id || "", commit_sha: imageDigest });
             setOpen(true);
           }}
@@ -1260,7 +1266,7 @@ export function ReleasesPage() {
                     <td>
                       <Link
                         className="block px-4 py-4 font-mono font-semibold hover:text-accent"
-                        to={`releases/${r.id}`}
+                        to={encodeURIComponent(r.id)}
                       >
                         {shortSha(r.commit_sha)}
                       </Link>
@@ -1302,6 +1308,7 @@ export function ReleasesPage() {
             </Button>
             <Button
               loading={mutation.isPending}
+              disabled={!selectedEnvironment || !validRevision}
               onClick={() => mutation.mutate()}
             >
               Queue release
@@ -1310,36 +1317,55 @@ export function ReleasesPage() {
         }
       >
         <div className="grid gap-4">
-          <div>
-            <p className="mb-2 text-sm font-medium">Environment</p>
-            <div className="grid gap-2" role="radiogroup">
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium">Environment</legend>
+            <div className="grid gap-2">
               {dockerEnvironments.map((e) => (
-                <button
+                <label
                   key={e.id}
-                  role="radio"
-                  aria-checked={form.environment_id === e.id}
-                  className={`flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm ${form.environment_id === e.id ? "border-accent bg-accent-soft" : "bg-surface"}`}
-                  onClick={() => setForm({ ...form, environment_id: e.id })}
+                  className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-[var(--radius-sm)] border px-3 text-sm ${form.environment_id === e.id ? "border-accent bg-accent-soft" : "bg-surface"}`}
                 >
+                  <input type="radio" name="release-environment" checked={form.environment_id === e.id}
+                    onChange={() => setForm({ ...form, environment_id: e.id })} disabled={mutation.isPending} />
                   {e.name}
-                  {form.environment_id === e.id && <Check className="size-4" />}
-                </button>
+                </label>
               ))}
             </div>
-          </div>
+          </fieldset>
+          {open && selectedEnvironment && <ReleaseEnvironmentReview environment={selectedEnvironment} projectId={project.id} />}
           <Input
             label={imageDigest ? "Image sha256 digest" : "Full commit SHA"}
             className="font-mono"
             value={form.commit_sha}
             onChange={(e) => setForm({ ...form, commit_sha: e.target.value })}
-            minLength={40}
-            maxLength={64}
+            readOnly={Boolean(imageDigest)}
+            hint={imageDigest ? "This digest is pinned by the project's source configuration." : "Use the full 40- or 64-character hexadecimal commit SHA."}
           />
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>
       </Dialog>
     </div>
   );
+}
+
+function ReleaseEnvironmentReview({ environment, projectId }) {
+  const variables = useQuery({
+    queryKey: ["environment-secrets", environment.id],
+    queryFn: () => queries.environmentSecrets(environment.id),
+  });
+  return <section className="space-y-3 rounded-[var(--radius-md)] border bg-surface-inset p-4" aria-label="Release configuration">
+    <dl className="grid gap-3 text-sm sm:grid-cols-2">
+      <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{environment.docker_destination_name || "This DEPLj host"}</dd></div>
+      <div><dt className="text-xs text-muted">Readiness check</dt><dd className="mt-1 break-all font-mono text-xs">{environment.health_path || "/health"} ({environment.readiness_timeout_seconds ?? 120}s timeout)</dd></div>
+      <div><dt className="text-xs text-muted">Promotion</dt><dd className="mt-1 font-medium">{environment.approval_required || !environment.auto_deploy ? "Manual approval" : "Automatic after readiness checks"}</dd></div>
+    </dl>
+    <div className="border-t pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Deployment variables</h3><Link to={`/projects/${projectId}/secrets?environment=${encodeURIComponent(environment.id)}`} className="text-xs font-semibold text-accent hover:underline">Manage variables</Link></div>
+      {variables.isLoading ? <p className="mt-2 text-xs text-muted" role="status">Loading variable names</p> : variables.error ? <p className="mt-2 text-xs text-warning" role="status">Variable names are unavailable. The release will use the saved configuration.</p> : variables.data.items.length ? (
+        <ul className="mt-2 flex flex-wrap gap-2">{variables.data.items.map((item) => <li key={item.runtime_name} className="break-all rounded border px-2 py-1 text-xs"><code>{item.runtime_name}</code> <span className="text-muted">{item.use_at_build ? "BuildKit secret" : "Runtime"}</span></li>)}</ul>
+      ) : <p className="mt-2 text-xs text-muted">No variables configured for this environment.</p>}
+    </div>
+  </section>;
 }
 
 export function ReleaseDetailPage() {
