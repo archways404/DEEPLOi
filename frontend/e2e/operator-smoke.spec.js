@@ -277,6 +277,32 @@ test('an environment selects one runtime and binds Kubernetes plans to its clust
   await expect(page.getByRole('button', { name: 'Queue release' })).toBeDisabled()
 })
 
+test('Docker readiness settings are saved separately from environment placement', async ({ page }) => {
+  await mockDashboard(page)
+  const environment = { id: 'environment-1', name: 'Production', slug: 'production', branch_pattern: 'main', runtime_engine: 'docker', trigger_mode: 'manual', health_path: '/health', readiness_timeout_seconds: 120, retention_count: 5 }
+  let updated
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [{ ...environment, ...updated }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/environments/environment-1/readiness', (route) => {
+    expect(route.request().method()).toBe('PUT')
+    updated = route.request().postDataJSON()
+    return route.fulfill({ json: { id: environment.id, ...updated } })
+  })
+
+  await page.goto('/projects/project-1/environments')
+  await page.getByRole('button', { name: 'Readiness settings' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Production readiness settings' })
+  await expect(dialog.getByLabel('Health check path')).toHaveValue('/health')
+  await dialog.getByLabel('Health check path').fill('/ready')
+  await dialog.getByLabel('Readiness timeout (seconds)').fill('45')
+  await dialog.getByRole('button', { name: 'Save readiness' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(updated).toEqual({ health_path: '/ready', readiness_timeout_seconds: 45 })
+  await expect(page.getByText('/ready', { exact: true })).toBeVisible()
+  await expect(page.getByText('45s timeout')).toBeVisible()
+})
+
 test('managed cluster placement requires a reviewed namespace grant', async ({ page }) => {
   await mockDashboard(page)
   const clusterId = '018fb3dc-5bb8-7e1e-aeb1-8f4d3aca0010'

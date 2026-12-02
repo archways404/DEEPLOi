@@ -38,6 +38,10 @@ Saving updates the supplied keys together. Remove a key explicitly to fall back 
 
 In source **Settings → GitHub push webhook**, copy the payload URL and set a shared secret in DEPLj and GitHub. Configure GitHub to send push events as `application/json`. A matching Docker or Compose branch can queue a release when the environment uses the push trigger. For Kubernetes, a matching push prepares a review for the exact commit. You apply that review explicitly.
 
+### Configure Docker readiness
+
+Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
+
 ## Kubernetes
 
 Connect an existing cluster in **Kubernetes** or open the local k3s preview from the connection flow. The [self-hosting guide](self-hosting.md#connect-kubernetes) describes the kubeconfig requirements. Choose a dedicated non-system namespace for each environment.

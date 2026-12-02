@@ -860,6 +860,7 @@ export function EnvironmentsPage() {
   const [open, setOpen] = useState(false);
   const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
+  const [readinessEnvironment, setReadinessEnvironment] = useState(null);
   const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
   const [form, setForm] = useState({
     name: "Development",
@@ -1006,7 +1007,8 @@ export function EnvironmentsPage() {
               {item.runtime_engine !== "kubernetes" && <><div>
                 <dt className="text-xs text-muted">Readiness</dt>
                 <dd className="mt-1 font-medium">
-                  {item.readiness_timeout_seconds}s
+                  <span className="break-all font-mono text-xs">{item.health_path || "/health"}</span>
+                  <span className="block text-xs text-muted">{item.readiness_timeout_seconds ?? 120}s timeout</span>
                 </dd>
               </div>
               <div>
@@ -1033,6 +1035,7 @@ export function EnvironmentsPage() {
             <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
               {!publicDemo && <><Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
               <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
+              {item.runtime_engine !== "kubernetes" && <Button variant="secondary" size="sm" onClick={() => setReadinessEnvironment(item)}>Readiness settings</Button>}
               <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
@@ -1097,8 +1100,41 @@ export function EnvironmentsPage() {
       </Dialog>
       {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
+      {readinessEnvironment && <DockerReadinessDialog environment={readinessEnvironment} onClose={() => setReadinessEnvironment(null)} />}
     </div>
   );
+}
+
+function DockerReadinessDialog({ environment, onClose }) {
+  const [path, setPath] = useState(environment.health_path || "/health");
+  const [timeout, setTimeout] = useState(String(environment.readiness_timeout_seconds ?? 120));
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: () => api(`/environments/${encodeURIComponent(environment.id)}/readiness`, {
+      method: "PUT", body: { health_path: path.trim(), readiness_timeout_seconds: Number(timeout) },
+    }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["environments"] });
+      void client.invalidateQueries({ queryKey: ["project-xray"] });
+      onClose();
+    },
+  });
+  return <Dialog open onClose={onClose} title={`${environment.name} readiness settings`}
+    description="DEPLj uses this HTTP check when starting a Docker candidate." actions={<>
+      <Button variant="secondary" onClick={onClose}>Cancel</Button>
+      <Button type="submit" form="docker-readiness-form" loading={save.isPending}>Save readiness</Button>
+    </>}>
+    <form id="docker-readiness-form" className="grid gap-4" onSubmit={(event) => {
+      event.preventDefault();
+      if (!save.isPending) save.mutate();
+    }}>
+      <Input label="Health check path" value={path} onChange={(event) => setPath(event.target.value)} required maxLength={2048}
+        hint="Enter a path on the application, such as /health/ready." />
+      <Input label="Readiness timeout (seconds)" type="number" value={timeout} onChange={(event) => setTimeout(event.target.value)}
+        min={1} max={900} step={1} required hint="How long to wait for the candidate to pass readiness." />
+      {save.error && <ErrorState error={save.error} />}
+    </form>
+  </Dialog>;
 }
 
 function EnvironmentBranchDialog({ environment, onClose }) {
