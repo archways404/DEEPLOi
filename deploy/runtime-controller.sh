@@ -22,6 +22,17 @@ write_state() {
   mv "$1.state.tmp" "$1.state"
 }
 
+remove_project_volumes() {
+  local name volumes volume
+  name=$1
+  volumes=$(docker volume ls -q --filter "name=$name-") || return 1
+  for volume in "$name-data" "$name-node"; do
+    if printf '%s\n' "$volumes" | grep -Fxq "$volume"; then
+      docker volume rm "$volume" >/dev/null || return 1
+    fi
+  done
+}
+
 reconcile_container() {
   service=$1
   container=$2
@@ -60,20 +71,37 @@ while true; do
     suffix=${service#project-k3s-}
     printf '%s' "$suffix" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || continue
     desired=$(cat "$request")
-    case "$desired" in running|stopped) ;; *) continue ;; esac
+    case "$desired" in running|stopped|deleted) ;; *) continue ;; esac
     ids=$(docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.project-k3s=$suffix")
     case "$ids" in
       *[!0-9a-f]*) write_state "$service" unavailable; continue ;;
     esac
-    if [ "$desired" = stopped ]; then
+    container_name="$project-$service"
+    if [ "$desired" = stopped ] || [ "$desired" = deleted ]; then
       if [ -n "$ids" ]; then
         # Releasing the container also releases its private network endpoint.
         # The next start uses the same server and node volumes.
         docker stop "$ids" >/dev/null || true
-        docker rm -f "$ids" >/dev/null || { write_state "$service" failed; continue; }
+        if ! docker rm -f "$ids" >/dev/null; then
+          if [ "$desired" = deleted ]; then
+            write_state "$service" delete_failed
+          else
+            write_state "$service" failed
+          fi
+          continue
+        fi
       fi
       rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
-      write_state "$service" stopped
+      if [ "$desired" = deleted ]; then
+        if remove_project_volumes "$container_name"; then
+          # Clear the request last. Its presence keeps starts and registration blocked.
+          rm -f "$service.state" "$request"
+        else
+          write_state "$service" delete_failed
+        fi
+      else
+        write_state "$service" stopped
+      fi
       continue
     fi
     if [ -z "$ids" ]; then
@@ -83,7 +111,6 @@ while true; do
         ''|*[!0-9a-f]*) write_state "$service" unavailable; continue ;;
       esac
       write_state "$service" provisioning
-      container_name="$project-$service"
       ids=$(docker run -d --privileged --restart unless-stopped --stop-timeout 20 \
         --name "$container_name" --hostname "$service" --network "$network" --network-alias "$service" \
         --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \

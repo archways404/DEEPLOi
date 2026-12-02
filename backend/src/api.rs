@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use sqlx::{Row, SqlitePool};
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -64,7 +64,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/project-groups/{id}/bundled-k3s",
-            get(get_project_k3s).put(request_project_k3s),
+            get(get_project_k3s)
+                .put(request_project_k3s)
+                .delete(delete_project_k3s),
         )
         .route(
             "/project-groups/{id}/bundled-k3s/connect",
@@ -387,6 +389,7 @@ impl IntoResponse for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
+static PROJECT_K3S_MUTATIONS: Mutex<()> = Mutex::const_new(());
 static KUBERNETES_OBSERVATION_LIMIT: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone)]
@@ -2915,7 +2918,11 @@ async fn request_project_k3s(
 ) -> ApiResult<StatusCode> {
     let user = require_auth(&headers, &state, true).await?;
     let (cluster_id, _) = project_k3s_identity(&state, &id).await?;
-    crate::bundled_runtimes::request_state(&cluster_id, input.state)?;
+    {
+        let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        ensure_project_k3s_not_deleting(&cluster_id)?;
+        crate::bundled_runtimes::request_state(&cluster_id, input.state)?;
+    }
     audit(
         &state.db,
         "user",
@@ -2937,6 +2944,8 @@ async fn connect_project_k3s(
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
     let (cluster_id, name) = project_k3s_identity(&state, &id).await?;
+    let lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+    ensure_project_k3s_not_deleting(&cluster_id)?;
     let kubeconfig = crate::bundled_runtimes::project_kubeconfig(&cluster_id)
         .await
         .map_err(|_| {
@@ -2956,7 +2965,52 @@ async fn connect_project_k3s(
         },
     )
     .await?;
+    drop(lifecycle);
     test_cluster(headers, State(state), Path(cluster_id)).await
+}
+
+fn ensure_project_k3s_not_deleting(cluster_id: &str) -> ApiResult<()> {
+    if crate::bundled_runtimes::project_deletion_requested(cluster_id) {
+        return Err(ApiError::conflict(
+            "Wait for this cluster to finish deleting",
+        ));
+    }
+    Ok(())
+}
+
+async fn delete_project_k3s(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (cluster_id, _) = project_k3s_identity(&state, &id).await?;
+    let removed = {
+        let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        let runtime = crate::bundled_runtimes::service_status(&cluster_id);
+        if runtime.requested == Some("deleted") {
+            return Ok(StatusCode::ACCEPTED);
+        }
+        let removed = remove_cluster_records(&state.db, &cluster_id).await?;
+        if removed.is_none() && runtime.requested.is_none() {
+            return Ok(StatusCode::ACCEPTED);
+        }
+        // Only hand the request to Docker once no environment can select this cluster.
+        crate::bundled_runtimes::request_project_deletion(&cluster_id)?;
+        removed
+    };
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.delete.request",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({"cluster_id":cluster_id,"registered":removed.is_some()}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2970,12 +3024,23 @@ async fn disconnect_cluster_records(
     pool: &sqlx::SqlitePool,
     id: &str,
 ) -> ApiResult<ClusterDisconnectSummary> {
-    let mut tx = pool.begin().await?;
-    let row = sqlx::query("SELECT c.ownership_class,c.kubeconfig_secret_id,m.helper_instance_id FROM clusters c LEFT JOIN managed_cluster_installations m ON m.cluster_id=c.id WHERE c.id=?")
+    remove_cluster_records(pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Cluster not found"))
+}
+
+async fn remove_cluster_records(
+    pool: &sqlx::SqlitePool,
+    id: &str,
+) -> ApiResult<Option<ClusterDisconnectSummary>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(row) = sqlx::query("SELECT c.ownership_class,c.kubeconfig_secret_id,m.helper_instance_id FROM clusters c LEFT JOIN managed_cluster_installations m ON m.cluster_id=c.id WHERE c.id=?")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
+    else {
+        return Ok(None);
+    };
     if row.get::<String, _>("ownership_class") == "managed"
         || row.get::<Option<String>, _>("helper_instance_id").is_some()
     {
@@ -2990,7 +3055,7 @@ async fn disconnect_cluster_records(
             .await?;
     if assigned_environments > 0 {
         return Err(ApiError::conflict(
-            "Reassign every environment using this cluster before disconnecting it",
+            "Reassign every environment using this cluster before removing it",
         ));
     }
     let busy: i64 = sqlx::query_scalar(
@@ -3001,8 +3066,25 @@ async fn disconnect_cluster_records(
     .await?;
     if busy > 0 {
         return Err(ApiError::conflict(
-            "Wait for active application operations to finish before disconnecting this cluster",
+            "Wait for active application operations to finish before removing this cluster",
         ));
+    }
+    if crate::bundled_runtimes::cluster_project(id).is_some() {
+        let active_reviews: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id WHERE r.cluster_id=? AND j.status IN ('queued','running','retrying'))",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if active_reviews {
+            return Err(ApiError::conflict(
+                "Wait for active branch reviews to finish before deleting this cluster",
+            ));
+        }
+        sqlx::query("DELETE FROM kubernetes_branch_reviews WHERE cluster_id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
     let applications_removed: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM kubernetes_applications WHERE cluster_id=?")
@@ -3030,7 +3112,7 @@ async fn disconnect_cluster_records(
         secrets_removed,
     };
     tx.commit().await?;
-    Ok(summary)
+    Ok(Some(summary))
 }
 
 async fn disconnect_cluster(
@@ -3089,7 +3171,7 @@ async fn test_cluster(
         ));
     }
     let cluster =
-        sqlx::query("SELECT distribution,connection_capabilities_json FROM clusters WHERE id=?")
+        sqlx::query("SELECT distribution,connection_capabilities_json,kubeconfig_secret_id FROM clusters WHERE id=?")
             .bind(&id)
             .fetch_optional(&state.db)
             .await?;
@@ -3162,7 +3244,7 @@ async fn test_cluster(
         capabilities.insert("node_inventory".into(), json!(node_document.is_some()));
         capabilities.insert("distribution_detection".into(), detection.clone());
     }
-    sqlx::query("UPDATE clusters SET status=?,distribution=CASE WHEN ? THEN ? ELSE distribution END,connection_capabilities_json=?,kubernetes_version=COALESCE(?,kubernetes_version),node_count=COALESCE(?,node_count),last_checked_at=?,last_error=?,updated_at=? WHERE id=?")
+    let updated = sqlx::query("UPDATE clusters SET status=?,distribution=CASE WHEN ? THEN ? ELSE distribution END,connection_capabilities_json=?,kubernetes_version=COALESCE(?,kubernetes_version),node_count=COALESCE(?,node_count),last_checked_at=?,last_error=?,updated_at=? WHERE id=? AND kubeconfig_secret_id IS ?")
         .bind(if reachable{"connected"}else{"error"})
         .bind(reachable)
         .bind(detection["distribution"].as_str().unwrap_or(configured_distribution.as_str()))
@@ -3173,7 +3255,13 @@ async fn test_cluster(
         .bind((!reachable).then_some(detail.as_str()))
         .bind(&now)
         .bind(&id)
+        .bind(cluster.get::<Option<String>, _>("kubeconfig_secret_id"))
         .execute(&state.db).await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::conflict(
+            "The cluster connection changed during the test",
+        ));
+    }
     audit(
         &state.db,
         "user",

@@ -31,6 +31,10 @@ Each project can provision its own single-node k3s server. Projects can run thei
 
 Use **Stop cluster** and **Start cluster** from the project page. Stopping a project cluster leaves the other runtimes running. A regular `docker compose down` removes the dedicated runtime containers and keeps their volumes. Bringing the same stack back up recreates the clusters that were set to run. The dedicated volumes are allocated outside the Compose service definitions. Their names end in `-project-k3s-<project-id>-data` and `-project-k3s-<project-id>-node` and survive `docker compose down -v`.
 
+### Delete a dedicated cluster
+
+Reassign every environment using the cluster, then select **Delete cluster** on the project page and confirm. This permanently deletes its workloads, connection credentials, and data volumes. You can delete a running or stopped cluster. The project, its repositories, and other clusters stay in DEPLj. After deletion finishes, **Create k3s cluster** starts a fresh cluster for that project.
+
 ## Host access
 
 Use the stack on a Docker host you administer. The engines run in privileged service containers. The runtime controller mounts the outer Docker socket and uses it to control the two bundled Compose services and provision labeled k3s containers for projects. Dedicated Kubernetes APIs stay on the stack network. The clusters share the Docker host and its resources. DEPLj itself connects to the bundled Docker socket and the private k3s endpoint. The standard [Connect stack](self-hosting.md) remains available for an existing engine or cluster.
