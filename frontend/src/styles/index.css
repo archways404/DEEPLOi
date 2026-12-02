@@ -98,6 +98,7 @@
 
 * { border-color: var(--border); }
 html { min-width: 17.5rem; background: var(--canvas); scroll-padding-top: 5rem; }
+html:has(.workspace-dialog:modal) { overflow: hidden; }
 body { min-height: 100vh; margin: 0; background: var(--canvas); color: var(--text); font-family: var(--font-sans); text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
 button, input, textarea { font: inherit; }
 button { cursor: pointer; }
