@@ -144,6 +144,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/environments/{id}", put(update_environment))
         .route("/environments/{id}/branch", put(update_environment_branch))
+        .route("/environments/{id}/readiness", put(update_docker_readiness))
         .route(
             "/environments/{id}/branch-reviews",
             get(list_branch_reviews).post(prepare_branch_review),
@@ -5794,22 +5795,10 @@ fn validate_environment(i: &EnvironmentInput) -> ApiResult<()> {
             "Environment name, slug, and branch pattern are invalid",
         ));
     }
-    let health_path = i.health_path.as_deref().unwrap_or("/health");
-    if health_path.len() > 2048
-        || !health_path.starts_with('/')
-        || health_path.starts_with("//")
-        || health_path.contains('#')
-        || health_path.chars().any(char::is_control)
-    {
-        return Err(ApiError::bad_request(
-            "Health path must be a bounded absolute HTTP path",
-        ));
-    }
-    if !(1..=900).contains(&i.readiness_timeout_seconds.unwrap_or(120)) {
-        return Err(ApiError::bad_request(
-            "Readiness timeout must be between 1 and 900 seconds",
-        ));
-    }
+    validate_docker_readiness(
+        i.health_path.as_deref().unwrap_or("/health"),
+        i.readiness_timeout_seconds.unwrap_or(120),
+    )?;
     if !(1..=50).contains(&i.retention_count.unwrap_or(5)) {
         return Err(ApiError::bad_request(
             "Retention count must be between 1 and 50 releases",
@@ -5918,6 +5907,62 @@ async fn update_environment_branch(
     )
     .await?;
     Ok(axum::Json(json!({ "id": id, "branch_pattern": branch })))
+}
+
+fn validate_docker_readiness(health_path: &str, timeout: i64) -> ApiResult<()> {
+    if health_path.len() > 2048
+        || !health_path.starts_with('/')
+        || health_path.starts_with("//")
+        || health_path.contains('#')
+        || health_path.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad_request(
+            "Health path must be a bounded absolute HTTP path",
+        ));
+    }
+    if !(1..=900).contains(&timeout) {
+        return Err(ApiError::bad_request(
+            "Readiness timeout must be between 1 and 900 seconds",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct DockerReadinessInput {
+    health_path: String,
+    readiness_timeout_seconds: i64,
+}
+
+async fn update_docker_readiness(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<DockerReadinessInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let path = input.health_path.trim();
+    let timeout = input.readiness_timeout_seconds;
+    validate_docker_readiness(path, timeout)?;
+    let changed = sqlx::query("UPDATE environments SET health_path=?,readiness_timeout_seconds=?,updated_at=? WHERE id=? AND runtime_engine='docker' AND EXISTS(SELECT 1 FROM projects p WHERE p.id=environments.project_id AND p.status!='pending_deletion')")
+        .bind(path).bind(timeout).bind(Utc::now().to_rfc3339()).bind(&id).execute(&state.db).await?;
+    if changed.rows_affected() == 0 {
+        return Err(ApiError::not_found("Docker environment not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "environment.readiness.update",
+        "environment",
+        Some(&id),
+        "success",
+        json!({"readiness_timeout_seconds":timeout}),
+    )
+    .await?;
+    Ok(axum::Json(
+        json!({"id":id,"health_path":path,"readiness_timeout_seconds":timeout}),
+    ))
 }
 
 async fn create_environment(
