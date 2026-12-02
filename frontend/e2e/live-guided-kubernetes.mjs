@@ -136,6 +136,24 @@ try {
         { timeout: 150_000, intervals: [1000, 3000] }).toBe('3')
       expectedReplicas = '3'
       console.log('The memory-only HPA raised the deployment to three ready replicas.')
+      if (process.env.DEPLJ_GUIDED_HPA_SCALE_DOWN === '1') {
+        const hpa = () => JSON.parse(kubectl('get', '-n', namespace, 'hpa/home-status-app', '-o', 'json'))
+        assert.equal(hpa().spec.behavior.scaleDown.stabilizationWindowSeconds, 300)
+        await planner.getByRole('spinbutton', { name: 'Memory target (%)', exact: true }).fill('95')
+        await planner.getByRole('button', { name: 'Update app' }).click()
+        await expect(planner.getByText('Memory 95%')).toBeVisible()
+        const downQueued = page.waitForResponse((response) => response.url().endsWith(`/${connectionId}/applications/apply`))
+        await apply.click()
+        assert.ok((await downQueued).ok(), 'Queue the higher memory target with the same replica bounds')
+        await expect.poll(() => hpa().spec.metrics[0].resource.target.averageUtilization,
+          { timeout: 60_000 }).toBe(95)
+        await expect.poll(() => hpa().status.desiredReplicas,
+          { timeout: 420_000, intervals: [2500, 5000] }).toBe(2)
+        await expect.poll(() => kubectl('get', '-n', namespace, 'deployment/home-status-app', '-o', 'jsonpath={.status.readyReplicas}'),
+          { timeout: 90_000, intervals: [1000, 2500] }).toBe('2')
+        expectedReplicas = '2'
+        console.log('The HPA returned to two ready replicas with the same bounds and the higher memory target.')
+      }
     }
 
     await planner.getByRole('button', { name: 'Close', exact: true }).click()
