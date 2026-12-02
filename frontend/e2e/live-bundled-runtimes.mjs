@@ -147,7 +147,7 @@ try {
     const { items } = await (await client.get(`/api/clusters/${first.id}/applications`)).json()
     return items.find((item) => item.environment_id === environmentId)?.status
   }, { timeout: 120_000 }).toBe('ready')
-  const deployment = `deployment/${source.slug}-app`
+  const deployment = `deployment.apps/${source.slug}-app`
   assert.equal(kubectl(firstContainer, 'get', deployment, '--namespace=deplj-project', '-o', 'name'), deployment)
   assert.equal(kubectl(secondContainer, 'get', deployment, '--namespace=deplj-project', '--ignore-not-found'), '')
 
