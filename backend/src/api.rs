@@ -72,12 +72,12 @@ pub fn router(state: AppState) -> Router {
             "/project-groups/{id}/bundled-k3s/connect",
             post(connect_project_k3s),
         )
+        .route("/security-boundary", put(update_security_boundary))
+        .route("/docker-capacity", get(docker_capacity))
         .route(
             "/project-groups/{id}/bundled-k3s/namespaces",
             post(prepare_project_k3s_namespace),
         )
-        .route("/security-boundary", put(update_security_boundary))
-        .route("/docker-capacity", get(docker_capacity))
         .route("/backups/database", post(database_backup))
         .route(
             "/docker-destinations",
