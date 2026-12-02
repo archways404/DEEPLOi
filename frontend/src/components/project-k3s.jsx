@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { ProjectK3sBackups } from './project-k3s-backups'
 import { Button, Card, Dialog, ErrorState, LoadingState, Status } from './ui'
 import { ProjectK3sNamespace } from './project-k3s-namespace'
+import { ProjectK3sUpgrade } from './project-k3s-upgrade'
 
 export function ProjectK3s({ groupId }) {
   const client = useQueryClient()
@@ -99,6 +100,9 @@ export function ProjectK3s({ groupId }) {
       {created && !deleting && <p className="text-xs text-muted">Stopping the cluster interrupts its workloads and keeps its data.</p>}
     </>}
     {error && !deleting && <ErrorState error={error} />}
+    {created && !deleting && <ProjectK3sUpgrade path={path} data={backups.data}
+      running={running && requested === 'running'} disabled={backupBusy || change.isPending || connect.isPending || remove.isPending}
+      onChange={() => Promise.all([refresh(), client.invalidateQueries({ queryKey: backupKey })])} />}
     {!deleting && <ProjectK3sBackups path={backupsPath} data={backups.data} error={backups.error}
       created={created} lifecycleBusy={change.isPending || connect.isPending || remove.isPending || stopping}
       onChange={() => Promise.all([refresh(), client.invalidateQueries({ queryKey: backupKey })])} />}

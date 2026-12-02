@@ -32,6 +32,67 @@ pub(crate) async fn image() -> Option<String> {
     Some(image.trim().to_owned())
 }
 
+pub(crate) async fn image_for(service: &str) -> Option<String> {
+    image().await?;
+    current_image(service).await
+}
+
+pub(crate) async fn current_image(service: &str) -> Option<String> {
+    let path = Path::new(CONTROL).join(format!("{service}.active"));
+    match tokio::fs::read(path).await {
+        Ok(content) => {
+            let state: Value = serde_json::from_slice(&content).ok()?;
+            Some(state["image"].as_str()?.to_owned())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tokio::fs::read_to_string(Path::new(CONTROL).join("project-default-image"))
+                .await
+                .ok()
+                .map(|value| value.trim().to_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+pub(crate) async fn configured_upgrade() -> Option<String> {
+    tokio::fs::read_to_string(Path::new(CONTROL).join("project-upgrade-target"))
+        .await
+        .ok()
+        .map(|value| value.trim().to_owned())
+}
+
+fn pinned_version(image: &str) -> Option<(u64, u64, u64, u64)> {
+    let (tag, digest) = image
+        .strip_prefix("rancher/k3s:v")?
+        .split_once("@sha256:")?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return None;
+    }
+    let (version, k3s) = tag.split_once("-k3s")?;
+    let version = semver::Version::parse(version).ok()?;
+    if !version.pre.is_empty() || !version.build.is_empty() {
+        return None;
+    }
+    Some((
+        version.major,
+        version.minor,
+        version.patch,
+        k3s.parse().ok()?,
+    ))
+}
+
+pub(crate) fn supports_upgrade(current: &str, target: &str) -> bool {
+    pinned_version(current)
+        .zip(pinned_version(target))
+        .is_some_and(|(current, target)| {
+            current.0 == target.0 && target.1.saturating_sub(current.1) <= 1 && target > current
+        })
+}
+
 fn request_path(service: &str) -> PathBuf {
     Path::new(CONTROL).join(format!("{service}.backup.request"))
 }
@@ -154,4 +215,23 @@ pub(crate) fn prune(project: &str, id: &str) -> anyhow::Result<()> {
     writeln!(marker, "{id}")?;
     marker.persist(Path::new(CONTROL).join(format!("project-k3s-{project}.{id}.backup.prune")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::supports_upgrade;
+
+    #[test]
+    fn only_forward_patch_or_adjacent_minor_pinned_upgrades_are_allowed() {
+        let image = |tag: &str| format!("rancher/k3s:v{tag}@sha256:{}", "a".repeat(64));
+        let current = image("1.37.1-k3s1");
+        assert!(supports_upgrade(&current, &image("1.37.2-k3s1")));
+        assert!(supports_upgrade(&current, &image("1.38.0-k3s1")));
+        assert!(!supports_upgrade(&current, &image("1.39.0-k3s1")));
+        assert!(!supports_upgrade(&current, &image("2.0.0-k3s1")));
+        assert!(!supports_upgrade(&current, &image("1.36.9-k3s1")));
+        assert!(!supports_upgrade(&current, &image("1.37.2-rc.1-k3s1")));
+        assert!(!supports_upgrade(&current, "rancher/k3s:v1.37.2-k3s1"));
+        assert!(!supports_upgrade(&current, &current));
+    }
 }

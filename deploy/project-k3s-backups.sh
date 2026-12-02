@@ -23,7 +23,7 @@ set_backup_status() {
 
 active_volume_prefix() {
   local generation
-  generation=$(cat "$service.volumes" 2>/dev/null || true)
+  generation=$(active_project_generation) || return 1
   if uuid_valid "$generation"; then
     printf '%s-restore-%s\n' "$container_name" "$generation"
   else
@@ -59,7 +59,7 @@ start_project() {
     --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \
     --mount "type=volume,source=$1-data,target=/var/lib/rancher/k3s" \
     --mount "type=volume,source=$1-node,target=/etc/rancher/node" \
-    "$BUNDLED_K3S_IMAGE" server --disable=traefik,servicelb --tls-san="$service"
+    "${2:-$(active_project_image)}" server --disable=traefik,servicelb --tls-san="$service"
 }
 
 external_storage_count() {
@@ -77,7 +77,7 @@ archive_volumes() {
   docker run --rm --network none --read-only --entrypoint /bin/sh \
     --mount "type=volume,source=$1-data,target=/data,readonly" \
     --mount "type=volume,source=$1-node,target=/node,readonly" \
-    "$BUNDLED_K3S_IMAGE" -ec '
+    "$(active_project_image)" -ec '
       test -s /data/server/token
       test -s /data/server/db/state.db
       set -- data/server node
@@ -96,7 +96,7 @@ save_backup() {
   bytes=$(stat -c '%s' "$archive.tmp") || return 1
   digest=$(sha256sum "$archive.tmp") || return 1
   created=$(date -u '+%Y-%m-%dT%H:%M:%SZ') || return 1
-  jq -n --arg id "$id" --arg project_id "$suffix" --arg image "$BUNDLED_K3S_IMAGE" \
+  jq -n --arg id "$id" --arg project_id "$suffix" --arg image "$(active_project_image)" \
     --arg created_at "$created" --arg kind "$kind" --arg sha256 "${digest%% *}" \
     --argjson size "$bytes" --argjson external_volumes "$count" \
     '{format:1,id:$id,project_id:$project_id,image:$image,created_at:$created_at,kind:$kind,
@@ -109,19 +109,19 @@ restore_into_staging() {
   local archive metadata digest expected
   archive="$library/$backup.tar.gz.age"
   metadata="$library/$backup.json"
-  jq -e --arg id "$backup" --arg image "$BUNDLED_K3S_IMAGE" --arg group "$suffix" \
+  jq -e --arg id "$backup" --arg image "$(active_project_image)" --arg group "$suffix" \
     '.format == 1 and .id == $id and .image == $image and .project_id == $group' "$metadata" >/dev/null || return 1
   expected=$(jq -er '.sha256' "$metadata") || return 1
   digest=$(sha256sum "$archive") || return 1
   [ "${digest%% *}" = "$expected" ] || return 1
   # After an interrupted verification there may still be a staged container.
-  if [ "$action" = restore ]; then discard_staged_container || return 1; fi
+  case "$action" in restore|upgrade) discard_staged_container || return 1 ;; esac
   remove_project_volumes "$staging" || return 1
   age -d -i "$BACKUP_KEY" "$archive" | docker run --rm -i --network none --read-only \
     --entrypoint /bin/sh \
     --mount "type=volume,source=$staging-data,target=/data" \
     --mount "type=volume,source=$staging-node,target=/node" \
-    "$BUNDLED_K3S_IMAGE" -ec 'tar -xzf - -C / && test -s /data/server/token && test -s /data/server/db/state.db'
+    "$(active_project_image)" -ec 'tar -xzf - -C / && test -s /data/server/token && test -s /data/server/db/state.db'
 }
 
 verify_restored_api() {
@@ -166,8 +166,7 @@ run_restore() {
     printf 'running\n' > "$service.request.restore"
     mv "$service.request.restore" "$service.request" || return 1
   fi
-  printf '%s\n' "$operation" > "$service.volumes.tmp"
-  mv "$service.volumes.tmp" "$service.volumes" || return 1
+  set_project_active "$operation" "$(active_project_image)" || return 1
   remove_project_volumes "$previous" || true
 }
 
@@ -198,6 +197,16 @@ run_backup_operation() {
       set_backup_status succeeded
     else
       set_backup_status failed "The cluster could not be copied. Check the controller and available disk space."
+    fi
+  elif [ "$action" = upgrade ]; then
+    if run_upgrade; then
+      set_backup_status succeeded "The upgraded Kubernetes API and node passed readiness checks."
+    else
+      if [ -n "${staging:-}" ] && [ "$(active_volume_prefix)" != "$staging" ]; then
+        discard_staged_container || return 1
+        remove_project_volumes "$staging" || true
+      fi
+      set_backup_status failed "${upgrade_failure:-The cluster or approved target changed.} The original volumes were preserved."
     fi
   elif [ "$action" = drill ]; then
     if run_drill; then

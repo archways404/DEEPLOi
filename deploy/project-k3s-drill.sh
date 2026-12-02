@@ -51,7 +51,7 @@ run_drill() {
     --label "io.deplj.bundle=$project" --label "io.deplj.drill=$operation" \
     --mount "type=volume,source=$staging-data,target=/var/lib/rancher/k3s" \
     --mount "type=volume,source=$staging-node,target=/etc/rancher/node" \
-    "$BUNDLED_K3S_IMAGE" -ec '
+    "$(active_project_image)" -ec '
       ip addr add 10.250.0.2/32 dev lo
       exec k3s server --disable-agent --node-ip=10.250.0.2 --advertise-address=10.250.0.2 \
         --disable=traefik,servicelb --egress-selector-mode=disabled
