@@ -66,6 +66,13 @@ pub(crate) fn queue_operation(
     Ok(())
 }
 
+pub(crate) async fn last_drill(service: &str) -> Option<Value> {
+    let bytes = tokio::fs::read(Path::new(CONTROL).join(format!("{service}.drill.verified")))
+        .await
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 pub(crate) async fn operation(service: &str) -> Option<Value> {
     let state = tokio::fs::read(Path::new(CONTROL).join(format!("{service}.backup.state")))
         .await

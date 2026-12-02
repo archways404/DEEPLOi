@@ -336,6 +336,21 @@ try {
     assert.equal(createHash('sha256').update(encrypted).digest('hex'), backup.sha256)
 
     await podReady()
+    if (process.env.DEPLJ_VERIFY_RESTORE_DRILLS === '1') {
+      const currentContainer = dedicatedContainer(first.group)
+      const rejected = await client.post(`/api/project-groups/${second.group}/bundled-k3s/backups/${backup.id}/drill`, { headers })
+      assert.equal(rejected.status(), 404, await rejected.text())
+      await panel.getByRole('button', { name: 'Run restore drill' }).click()
+      await finish('drill')
+      const drill = (await backups()).last_drill
+      assert.equal(drill.backup_id, backup.id)
+      assert.equal(drill.volumes, 1)
+      assert.equal(dedicatedContainer(first.group), currentContainer)
+      assert.equal(projectKubectl('exec', pvc, '--', 'cat', volumePath), 'before')
+      assert.equal(docker('ps', '-aq', '--filter', `label=io.deplj.bundle=${project}`, `--filter=label=io.deplj.drill=${drill.id}`), '')
+      assert.ok(docker('volume', 'ls', '-q').split('\n').every((name) => !name.includes(`-drill-${drill.id}`)))
+      console.log('The isolated restore drill booted the restored API, checked a local volume, and cleaned up without restarting the live cluster.')
+    }
     projectKubectl('exec', pvc, '--', 'sh', '-ec', 'printf after > "$1"', 'sh', volumePath)
     await panel.getByRole('button', { name: 'Restore', exact: true }).click()
     await first.page.getByRole('dialog', { name: 'Restore dedicated k3s cluster?' })

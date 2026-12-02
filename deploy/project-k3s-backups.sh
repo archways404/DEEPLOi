@@ -115,7 +115,7 @@ restore_into_staging() {
   digest=$(sha256sum "$archive") || return 1
   [ "${digest%% *}" = "$expected" ] || return 1
   # After an interrupted verification there may still be a staged container.
-  discard_staged_container || return 1
+  if [ "$action" = restore ]; then discard_staged_container || return 1; fi
   remove_project_volumes "$staging" || return 1
   age -d -i "$BACKUP_KEY" "$archive" | docker run --rm -i --network none --read-only \
     --entrypoint /bin/sh \
@@ -186,7 +186,9 @@ run_backup_operation() {
   fi
   set_backup_status running
   previous_state=$(cat "$service.request" 2>/dev/null || printf absent)
-  external_volumes=$(external_storage_count) || external_volumes=null
+  if [ "$action" != drill ]; then
+    external_volumes=$(external_storage_count) || external_volumes=null
+  fi
   if [ -z "${recipient:-}" ]; then
     set_backup_status failed "The backup encryption key is unavailable."
   elif [ "$action" = backup ] || [ "$action" = scheduled ]; then
@@ -196,6 +198,12 @@ run_backup_operation() {
       set_backup_status succeeded
     else
       set_backup_status failed "The cluster could not be copied. Check the controller and available disk space."
+    fi
+  elif [ "$action" = drill ]; then
+    if run_drill; then
+      set_backup_status succeeded "The isolated Kubernetes API and copied local storage passed verification."
+    else
+      set_backup_status failed "The isolated restore drill did not pass. Check the runtime controller."
     fi
   elif run_restore; then
     set_backup_status succeeded "The restored Kubernetes API passed readiness checks."
