@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [dev]
   pull_request:
   workflow_call:
 
@@ -43,7 +41,7 @@ jobs:
       - run: npm run test:e2e
 
   image:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     steps:
