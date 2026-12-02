@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [dev]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -41,6 +42,7 @@ jobs:
       - run: npm run test:e2e
 
   image:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     steps:
@@ -50,7 +52,8 @@ jobs:
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          push: false
+          load: true
           tags: deplj:test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=deplj-amd64
+          cache-to: type=gha,scope=deplj-amd64,mode=max
+      - run: bash deploy/smoke-connect-image.sh deplj:test

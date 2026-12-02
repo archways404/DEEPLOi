@@ -20,7 +20,7 @@ Open [localhost:8081](http://localhost:8081). You can create and rename projects
 
 ## Self-host Connect
 
-**DEPLj Connect** runs as a Compose or Portainer stack and connects to Docker engines and existing Kubernetes clusters, including k3s. The [self-hosting guide](docs/self-hosting.md) walks through a local image build, stack configuration, owner setup, and backups.
+**DEPLj Connect** runs as a Compose or Portainer stack and connects to Docker engines and existing Kubernetes clusters, including k3s. The [self-hosting guide](docs/self-hosting.md) covers GHCR images, stack variables, owner setup, and backups.
 
 **Release status.** Connect is the candidate for the initial release. The [release checklist](docs/release-checklist.md) tracks verification of the exact build before the stable tag. [DEPLj Full](docs/deplj-full.md), which includes guided installation of local k3s on Linux, is a separate preview.
 

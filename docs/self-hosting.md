@@ -2,9 +2,29 @@
 
 Connect runs on a Docker host and can use the local engine, a configured remote Docker context, or an existing Kubernetes cluster. This guide assumes Docker Engine, the Compose plugin, OpenSSL for generating setup credentials, and a TLS reverse proxy for the control plane.
 
+## Choose an image
+
+The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. After the first successful run on `main`, pick an image for `DEPLJ_IMAGE`.
+
+| Reference | Use |
+| --- | --- |
+| `ghcr.io/archways404/deplj:main` | Follow verified builds from `main`. Pull the image again to update. |
+| `ghcr.io/archways404/deplj:1.0.0` | Install a specific release once its Git tag has been published. |
+| `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
+
+For private packages, authenticate to `ghcr.io` with a GitHub account that has package access and a classic personal access token with `read:packages`. Configure it as a registry credential in Portainer or use `docker login ghcr.io` on the CLI. Public GHCR packages support anonymous pulls. [GitHub Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+
 ## Install with Docker Compose
 
-1. Use the repository’s [Compose stack](../compose.yaml). Set `DEPLJ_PUBLIC_URL` to your HTTPS URL and `DEPLJ_HOST_ADDRESS` to the address reachable by DEPLj and your ingress proxy. Configure the managed workload port range with `DEPLJ_PORT_RANGE`.
+1. Use the repository’s [Compose stack](../compose.yaml). Set the image and installation settings in the shell or your Compose `.env` file.
+
+   ```sh
+   export DEPLJ_IMAGE=ghcr.io/archways404/deplj:main
+   export DEPLJ_PUBLIC_URL=https://deploy.example.com
+   export DEPLJ_HOST_ADDRESS=192.168.1.10
+   ```
+
+   Replace the example URL and address with your own values. For upgrades from an older stack file, move any hardcoded settings into these variables and keep the same Compose project name, volumes, and credentials.
 2. Generate the master key and first-run token from the directory containing `compose.yaml`. This command leaves existing files intact.
 
    ```sh
@@ -16,25 +36,44 @@ Connect runs on a Docker host and can use the local engine, a configured remote 
    )
    ```
 
-3. To install the current checkout, build and start a local image.
+3. Pull and start the published image.
+
+   ```sh
+   docker compose up -d --pull always
+   ```
+
+   To install the current checkout, build and start a local image.
 
    ```sh
    docker build -t deplj:connect-local .
    DEPLJ_IMAGE=deplj:connect-local docker compose up -d --pull never
    ```
 
-   For a published build, set `DEPLJ_IMAGE` to the exact release image tag or digest and run `docker compose up -d`. The version in the stack is the release target. Check [release status](release-checklist.md) before depending on registry availability.
-
-4. Route your HTTPS URL to port 8080 and restrict direct access to that port. If your proxy runs on the same host, the stack can bind it to `127.0.0.1:8080:8080`.
+4. Route your HTTPS URL to the published port and restrict direct access. If your proxy runs directly on the same host, set `DEPLJ_PUBLISH_ADDRESS=127.0.0.1`.
 5. Open the configured URL, enter the setup token, and create the owner account. In **Settings**, review **Readiness and recovery** before promoting a release.
 
 The Docker socket grants root-equivalent authority over its host. Run the control plane inside your administrative trust boundary and restrict the managed workload ports to the ingress hosts that need them. When an advertised address differs from the Docker bind address, set `DEPLJ_DOCKER_BIND_ADDRESS` explicitly and firewall the managed range.
 
 ## Install with Portainer
 
-Use the [Portainer stack](../deploy/portainer/compose.yaml). Set the same public URL and host address and select an exact image tag or digest. If the registry requires sign-in, configure it in Portainer. For a locally built image, load it onto the target engine first.
+1. On a Docker Standalone endpoint, open **Stacks → Add stack → Web editor** and paste the [Portainer stack](../deploy/portainer/compose.yaml). To add DEPLj to an existing stack, copy the `deplj` service under its existing `services` key and add the two named volumes under its existing `volumes` key. A reverse proxy on the same Docker network can use `http://deplj:8080`, which lets you omit the service’s `ports` section.
+2. Under **Environment variables**, enter the values from the [Portainer template](../deploy/portainer/.env.example). Generate a key with `openssl rand -base64 32` and a separate setup token with `openssl rand -hex 32`.
+3. Select your GHCR registry credential if the package is private. Deploy the stack and open your configured URL to create the owner. When updating a stack that uses `:main`, enable the option to pull the image again before redeploying. [Portainer stack documentation](https://docs.portainer.io/user/docker/stacks/add)
 
-Set `DEPLJ_MASTER_KEY` to a base64-encoded 32-byte key and `DEPLJ_SETUP_TOKEN` to a separate random value of at least 24 characters. The root Compose stack supports mounting both as files. The setup token can only claim an unconfigured installation. Keep a valid configured token available for subsequent starts.
+| Variable | Value |
+| --- | --- |
+| `DEPLJ_IMAGE` | Required. Choose a published tag, digest, or image loaded onto the target engine. |
+| `DEPLJ_PUBLIC_URL` | Required. URL used by browsers and webhooks, such as `https://deploy.example.com`. |
+| `DEPLJ_HOST_ADDRESS` | Required. Docker host IPv4 reachable by DEPLj and by the workload ingress proxy. |
+| `DEPLJ_DOCKER_BIND_ADDRESS` | Defaults to `DEPLJ_HOST_ADDRESS`. Set it when Docker must bind workload ports to a different address. |
+| `DEPLJ_PORT_RANGE` | Defaults to `22000-22999`. Range allocated to workloads managed by DEPLj. |
+| `DEPLJ_PUBLISH_ADDRESS` | Defaults to `0.0.0.0`. Host interface that exposes the DEPLj console. |
+| `DEPLJ_PUBLISH_PORT` | Defaults to `8080`. Host port for the DEPLj console. |
+| `DEPLJ_MASTER_KEY` | Required by the Portainer stack. Base64 for exactly 32 bytes. Keep the same key across upgrades and back it up separately. |
+| `DEPLJ_SETUP_TOKEN` | Required by the Portainer stack. A random value of 24–256 characters. It can only claim an unconfigured installation. Keep a valid token configured for subsequent starts. |
+| `RUST_LOG` | Defaults to `deplj=info,tower_http=info`. |
+
+The file-backed Compose stack reads credentials from `deplj_master_key` and `deplj_setup_token`. Portainer passes the corresponding variables to the container, where Docker administrators can inspect them.
 
 ## Connect a remote Docker engine
 

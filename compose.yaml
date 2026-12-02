@@ -1,15 +1,18 @@
 services:
   deplj:
-    image: "${DEPLJ_IMAGE:-ghcr.io/archways404/deplj:1.0.0}"
+    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
     container_name: deplj
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - target: 8080
+        published: "${DEPLJ_PUBLISH_PORT:-8080}"
+        host_ip: "${DEPLJ_PUBLISH_ADDRESS:-0.0.0.0}"
     environment:
-      DEPLJ_PUBLIC_URL: "https://deploy.example.com"
-      DEPLJ_HOST_ADDRESS: "192.168.1.10"
-      DEPLJ_PORT_RANGE: "22000-22999"
-      RUST_LOG: "deplj=info,tower_http=info"
+      DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:?Set the public DEPLj URL}"
+      DEPLJ_HOST_ADDRESS: "${DEPLJ_HOST_ADDRESS:?Set the Docker host IPv4 address}"
+      DEPLJ_DOCKER_BIND_ADDRESS: "${DEPLJ_DOCKER_BIND_ADDRESS:-${DEPLJ_HOST_ADDRESS}}"
+      DEPLJ_PORT_RANGE: "${DEPLJ_PORT_RANGE:-22000-22999}"
+      RUST_LOG: "${RUST_LOG:-deplj=info,tower_http=info}"
     volumes:
       - deplj_data:/var/lib/deplj
       # Secret-bearing: Docker copies context TLS keys here and may store registry auth.
