@@ -143,6 +143,14 @@ pub fn router(state: AppState) -> Router {
             get(list_cluster_applications),
         )
         .route(
+            "/clusters/{id}/applications/{app}/revisions",
+            get(list_kubernetes_revisions),
+        )
+        .route(
+            "/clusters/{id}/applications/{app}/revisions/{revision}/rollback",
+            post(rollback_kubernetes_revision),
+        )
+        .route(
             "/clusters/{id}/applications/apply",
             post(apply_cluster_application),
         )
@@ -2298,6 +2306,183 @@ async fn list_cluster_applications(
         })
         .collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
+}
+
+async fn list_kubernetes_revisions(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((cluster, app)): Path<(String, String)>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let current = sqlx::query("SELECT * FROM kubernetes_applications WHERE id=? AND cluster_id=?")
+        .bind(&app)
+        .bind(&cluster)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Application not found"))?;
+    let rows = sqlx::query("SELECT * FROM kubernetes_revisions WHERE application_id=? ORDER BY ready_at DESC,id DESC LIMIT 20")
+        .bind(&app).fetch_all(&state.db).await?;
+    let items = rows
+        .iter()
+        .map(|revision| {
+            json!({
+                "id":revision.get::<String,_>("id"),
+                "ready_at":revision.get::<String,_>("ready_at"),
+                "manifest_hash":revision.get::<String,_>("manifest_hash"),
+                "commit_sha":revision.get::<Option<String>,_>("commit_sha"),
+                "blocked":rollback_blocker(&current, revision),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
+}
+
+fn rollback_blocker(
+    current: &sqlx::sqlite::SqliteRow,
+    revision: &sqlx::sqlite::SqliteRow,
+) -> Option<&'static str> {
+    if current.get::<Option<String>, _>("environment_id")
+        != revision.get::<Option<String>, _>("environment_id")
+    {
+        return Some("This revision belongs to a different environment assignment");
+    }
+    if current.get::<String, _>("status") == "ready"
+        && current.get::<String, _>("manifest_hash") == revision.get::<String, _>("manifest_hash")
+    {
+        return Some("This revision is already active");
+    }
+    fn stateless(row: &sqlx::sqlite::SqliteRow) -> bool {
+        let migration_free =
+            serde_json::from_str::<Vec<String>>(&row.get::<String, _>("migrations_json"))
+                .is_ok_and(|items| items.is_empty());
+        let ephemeral = serde_json::from_str::<Vec<Value>>(
+            &row.get::<String, _>("components_json"),
+        )
+        .is_ok_and(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item["workload"] == "Deployment" && item["persistent"] == false)
+        });
+        migration_free && ephemeral
+    }
+    if !stateless(current) || !stateless(revision) {
+        return Some(
+            "Review and recover persistent data or migrations separately before redeploying this revision",
+        );
+    }
+    fn resource_set(row: &sqlx::sqlite::SqliteRow) -> Option<BTreeMap<String, usize>> {
+        let plan: Value = serde_json::from_str(&row.get::<String, _>("desired_state_json")).ok()?;
+        let resources = plan["resources"].as_array()?;
+        let mut keys = BTreeMap::new();
+        for resource in resources {
+            let key = serde_json::to_string(&json!([
+                resource["api_version"].as_str()?,
+                resource["kind"].as_str()?,
+                resource["namespace"],
+                resource["name"].as_str()?
+            ]))
+            .ok()?;
+            *keys.entry(key).or_insert(0) += 1;
+        }
+        (!keys.is_empty()).then_some(keys)
+    }
+    let previous = resource_set(revision);
+    if previous.is_none() || previous != resource_set(current) {
+        return Some("Review this topology change in a new application plan");
+    }
+    None
+}
+
+#[derive(Deserialize)]
+struct RollbackRevisionInput {
+    confirm: String,
+}
+
+async fn rollback_kubernetes_revision(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((cluster, app, revision)): Path<(String, String, String)>,
+    axum::Json(input): axum::Json<RollbackRevisionInput>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    if input.confirm != format!("rollback:{revision}") {
+        return Err(ApiError::bad_request(
+            "Confirm the selected Kubernetes revision",
+        ));
+    }
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    if crate::bundled_runtimes::cluster_project(&cluster).is_some() {
+        ensure_project_k3s_not_deleting(&cluster)?;
+    }
+    let current = sqlx::query("SELECT a.*,c.status AS cluster_status,j.status AS job_status FROM kubernetes_applications a JOIN clusters c ON c.id=a.cluster_id LEFT JOIN jobs j ON j.id=a.job_id WHERE a.id=? AND a.cluster_id=?")
+        .bind(&app).bind(&cluster).fetch_optional(&mut *transaction).await?
+        .ok_or_else(|| ApiError::not_found("Application not found"))?;
+    let snapshot =
+        sqlx::query("SELECT * FROM kubernetes_revisions WHERE id=? AND application_id=?")
+            .bind(&revision)
+            .bind(&app)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Revision not found"))?;
+    if let Some(reason) = rollback_blocker(&current, &snapshot) {
+        return Err(ApiError::conflict(reason));
+    }
+    if current.get::<String, _>("cluster_status") != "connected"
+        || matches!(
+            current.get::<Option<String>, _>("job_status").as_deref(),
+            Some("queued" | "running" | "retrying")
+        )
+    {
+        return Err(ApiError::conflict(
+            "Connect the cluster and let any queued deployment finish",
+        ));
+    }
+    let environment = current.get::<Option<String>, _>("environment_id");
+    validate_application_environment_placement(
+        &mut transaction,
+        environment,
+        &cluster,
+        current.get::<&str, _>("application"),
+        current.get::<&str, _>("namespace"),
+    )
+    .await?;
+    let now = Utc::now().to_rfc3339();
+    let job = jobs::enqueue_on(
+        &mut transaction,
+        "cluster.application.apply",
+        json!({"application_id":app,"rollback_from":revision}),
+        &format!(
+            "cluster.application.rollback:{app}:{revision}:{}",
+            Uuid::now_v7()
+        ),
+    )
+    .await?;
+    sqlx::query("UPDATE kubernetes_applications SET manifest_yaml=?,manifest_hash=?,components_json=?,migrations_json=?,desired_state_json=?,drift_state_json='{}',status='queued',job_id=?,last_error=NULL,applied_by=?,updated_at=?,branch_review_id=NULL WHERE id=?")
+        .bind(snapshot.get::<&str,_>("manifest_yaml"))
+        .bind(snapshot.get::<&str,_>("manifest_hash"))
+        .bind(snapshot.get::<&str,_>("components_json"))
+        .bind(snapshot.get::<&str,_>("migrations_json"))
+        .bind(snapshot.get::<&str,_>("desired_state_json"))
+        .bind(&job).bind(&user.user_id).bind(&now).bind(&app)
+        .execute(&mut *transaction).await?;
+    transaction.commit().await?;
+    jobs::announce_queued(&state, &job);
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.application.rollback",
+        "kubernetes_application",
+        Some(&app),
+        "success",
+        json!({"cluster_id":cluster,"revision_id":revision,"job_id":job}),
+    )
+    .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"id":app,"job_id":job,"status":"queued"})),
+    ))
 }
 
 #[derive(Deserialize)]

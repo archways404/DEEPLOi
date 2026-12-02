@@ -14,8 +14,10 @@ COPY backend/Cargo.toml backend/Cargo.toml
 COPY backend/migrations backend/migrations
 COPY backend/src backend/src
 ARG DEPLJ_VERSION
+# Shared target caches can hold a DEPLj binary from a newer checkout.
 RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=deplj-cargo-target,target=/build/target \
+    --mount=type=cache,id=deplj-cargo-target,target=/build/target,sharing=locked \
+    cargo clean --release --package deplj && \
     cargo build --locked --release --package deplj --bin deplj --bin deplj-host-helper && \
     cp /build/target/release/deplj /build/deplj && \
     cp /build/target/release/deplj-host-helper /build/deplj-host-helper
