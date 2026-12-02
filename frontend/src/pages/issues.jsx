@@ -1,15 +1,18 @@
-import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, AlertTriangle, ArrowRight, CheckCircle2, CircleGauge, CloudCog, Container, GitCommit, Route, ShieldCheck, Wrench } from 'lucide-react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { Card, EmptyState, ErrorState, LoadingState } from '../components/ui'
 import { queries } from '../lib/api'
 import { cn, formatTime } from '../lib/utils'
 
-const filters = [
-  ['all', 'All'],
+const severities = [
+  ['all', 'All severities'],
   ['critical', 'Critical'],
   ['warning', 'Warning'],
+]
+
+const categories = [
+  ['all', 'All categories'],
   ['release', 'Releases'],
   ['runtime', 'Runtime'],
   ['route', 'Routes'],
@@ -20,19 +23,24 @@ const filters = [
 const kindIcons = { release: GitCommit, runtime: Container, route: Route, cluster: CloudCog, job: Activity }
 
 export function IssuesPage() {
-  const [filter, setFilter] = useState('all')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const severity = severities.find(([value]) => value === searchParams.get('severity'))?.[0] || 'all'
+  const category = categories.find(([value]) => value === searchParams.get('category'))?.[0] || 'all'
   const query = useQuery({ queryKey: ['issues'], queryFn: queries.issues, refetchInterval: 10_000 })
-  const visible = useMemo(() => {
-    if (!query.data) return []
-    if (filter === 'all') return query.data.items
-    if (filter === 'critical' || filter === 'warning') return query.data.items.filter((item) => item.severity === filter)
-    return query.data.items.filter((item) => item.kind === filter)
-  }, [filter, query.data])
+
+  function setFilter(key, value) {
+    const next = new URLSearchParams(searchParams)
+    if (value === 'all') next.delete(key)
+    else next.set(key, value)
+    setSearchParams(next, { preventScrollReset: true })
+  }
 
   if (query.isLoading) return <LoadingState label="Prioritizing operational issues" />
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
 
-  const { counts, score } = query.data
+  const { counts, items, score } = query.data
+  const visible = items.filter((issue) => (severity === 'all' || issue.severity === severity)
+    && (category === 'all' || issue.kind === category))
   return <div className="space-y-6 signal-in">
     <header className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end">
       <div>
@@ -72,19 +80,27 @@ export function IssuesPage() {
     </section>
 
     <section aria-labelledby="issue-queue-heading">
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
-        <div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Decision queue</p><h2 id="issue-queue-heading" className="mt-2 text-2xl font-semibold tracking-tight">Prioritized recovery work</h2></div>
-        <div className="scroll-cue flex max-w-full gap-1 overflow-x-auto rounded-[var(--radius-sm)] border bg-surface-inset p-1" aria-label="Issue filters">
-          {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)} className={cn('min-h-9 shrink-0 rounded-[calc(var(--radius-sm)-0.125rem)] px-3 text-xs font-semibold text-muted transition-colors hover:text-foreground', filter === value && 'bg-surface-raised text-foreground shadow-sm')}>{label}</button>)}
+      <div className="mb-4 grid gap-3">
+        <div><p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Decision queue</p><h2 id="issue-queue-heading" className="mt-2 text-2xl font-semibold">Prioritized recovery work</h2></div>
+        <div className="flex flex-wrap gap-2">
+          <IssueFilters label="Severity" options={severities} selected={severity} onChange={(value) => setFilter('severity', value)} />
+          <IssueFilters label="Category" options={categories} selected={category} onChange={(value) => setFilter('category', value)} />
         </div>
+        <p className="text-xs text-muted" role="status">Showing {visible.length} of {items.length} listed issues</p>
       </div>
-      {visible.length ? <div className="grid gap-3">{visible.map((issue, index) => <IssueCard key={issue.id} issue={issue} index={index} />)}</div> : <EmptyState icon={CheckCircle2} title={counts.total ? 'No issues match this filter' : 'The decision queue is clear'} description={counts.total ? 'Choose another category to continue triage.' : 'DEPLj has not observed a failed release, unhealthy service, unreconciled route, failed background job, or disconnected cluster.'} />}
+      {visible.length ? <div className="grid gap-3">{visible.map((issue, index) => <IssueCard key={issue.id} issue={issue} index={index} />)}</div> : <EmptyState icon={CheckCircle2} title={counts.total ? 'No issues match these filters' : 'The decision queue is clear'} description={counts.total ? 'Change the severity or category to see more issues.' : 'DEPLj has not observed a failed release, unhealthy service, unreconciled route, failed background job, or disconnected cluster.'} />}
     </section>
 
     <section className="grid gap-4 lg:grid-cols-2">
       <Card tone="inset"><div className="flex items-start gap-3"><CircleGauge className="mt-0.5 size-5 text-accent" aria-hidden="true" /><div><h2 className="font-semibold">Need the raw signal?</h2><p className="mt-2 text-sm leading-6 text-muted">Open live requests, container output, host resources, and database pressure without leaving the control plane.</p><Link className="mt-4 inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-accent hover:text-accent-strong" to="/observability">Open observability <ArrowRight className="size-4" aria-hidden="true" /></Link></div></div></Card>
       <Card tone="inset"><div className="flex items-start gap-3"><Wrench className="mt-0.5 size-5 text-accent" aria-hidden="true" /><div><h2 className="font-semibold">Verify the recovery boundary</h2><p className="mt-2 text-sm leading-6 text-muted">Review runtime dependencies, managed-route readiness, failed work, and the latest control-plane snapshot before calling a release safe.</p><Link className="mt-4 inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-accent hover:text-accent-strong" to="/settings">Open readiness checks <ArrowRight className="size-4" aria-hidden="true" /></Link></div></div></Card>
     </section>
+  </div>
+}
+
+function IssueFilters({ label, options, selected, onChange }) {
+  return <div role="group" aria-label={label} className="flex max-w-full flex-wrap gap-1 rounded-[var(--radius-sm)] border bg-surface-inset p-1">
+    {options.map(([value, optionLabel]) => <button key={value} type="button" aria-pressed={selected === value} onClick={() => onChange(value)} className={cn('min-h-9 shrink-0 rounded-[calc(var(--radius-sm)-0.125rem)] px-3 text-xs font-semibold text-muted transition-colors hover:text-foreground', selected === value && 'bg-surface-raised text-foreground shadow-sm')}>{optionLabel}</button>)}
   </div>
 }
 
