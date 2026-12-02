@@ -109,8 +109,10 @@ test.beforeEach(async ({ page }) => {
 })
 
 for (const route of routes) {
-  test(`${route} meets rendered contrast and target-size gates`, async ({ page }) => {
+  for (const theme of ['light', 'dark']) test(`${route} meets rendered contrast and target-size gates in ${theme} mode`, async ({ page }) => {
+    await page.addInitScript((theme) => localStorage.setItem('deplj-theme', theme), theme)
     await page.goto(route)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
 
     const contrastFailures = await page.locator('body').evaluate((body) => {
       const channel = (value) => {
@@ -211,4 +213,31 @@ test('skip link reaches the main content', async ({ page }) => {
   await expect(skipLink).toBeFocused()
   await skipLink.press('Enter')
   await expect(page.locator('#main-content')).toBeFocused()
+})
+
+test('mobile theme persists and the navigation restores focus on Escape', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/clusters')
+  const light = page.getByRole('button', { name: 'Use light theme' })
+  await light.click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.reload()
+  const dark = page.getByRole('button', { name: 'Use dark theme' })
+  await expect(dark).toBeVisible()
+
+  const nav = page.locator('#primary-navigation')
+  const open = page.getByRole('button', { name: 'Open navigation' })
+  const close = nav.getByRole('button', { name: 'Close navigation' })
+  await expect(nav).toBeHidden()
+  await open.press('Enter')
+  await expect(close).toBeFocused()
+  const lightBackground = await nav.evaluate((element) => getComputedStyle(element).backgroundColor)
+  await page.keyboard.press('Escape')
+  await expect(nav).toBeHidden()
+  await expect(open).toBeFocused()
+
+  await dark.click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await open.click()
+  expect(await nav.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(lightBackground)
 })
