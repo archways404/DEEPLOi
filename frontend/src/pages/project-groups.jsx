@@ -55,6 +55,7 @@ export function ProjectGroupPage() {
   const { groupId } = useParams()
   const auth = useAuth()
   const demo = Boolean(auth.bootstrap?.demo_mode)
+  const publicDemo = Boolean(auth.bootstrap?.public_demo)
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
   const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: !demo })
@@ -104,7 +105,7 @@ export function ProjectGroupPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Status value={source.last_release_status || source.status} />
             <Link className={linkClass} to={`/projects/${source.id}/environments`}>Environments</Link>
-            <Link className={linkClass} to={`/projects/${source.id}/settings`}>Settings</Link>
+            {!publicDemo && <Link className={linkClass} to={`/projects/${source.id}/settings`}>Settings</Link>}
             {!demo && source.status !== 'pending_deletion' && <Button size="sm" variant="ghost" disabled={move.isPending} onClick={() => move.mutate({ id: source.id, destination: null })}>Ungroup<span className="sr-only"> {source.name}</span></Button>}
           </div>
         </article>)}
@@ -125,9 +126,11 @@ export function ProjectGroupPage() {
             <p className="mt-1 break-all font-mono text-xs text-muted">{environment.branch_pattern}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link className={linkClass} to={`/projects/${environment.project_id}/environments?edit=${encodeURIComponent(environment.id)}`}>Branch settings</Link>
-            <Link className={linkClass} to={`/projects/${environment.project_id}/secrets?environment=${encodeURIComponent(environment.id)}`}>Variables</Link>
-            {environment.runtime_engine === 'kubernetes' && <Link className={linkClass} to={`/clusters?plan=true&environment=${encodeURIComponent(environment.id)}`}>Review deployment</Link>}
+            {!publicDemo && <>
+              <Link className={linkClass} to={`/projects/${environment.project_id}/environments?edit=${encodeURIComponent(environment.id)}`}>Branch settings</Link>
+              <Link className={linkClass} to={`/projects/${environment.project_id}/secrets?environment=${encodeURIComponent(environment.id)}`}>Variables</Link>
+            </>}
+            {environment.runtime_engine === 'kubernetes' && <Link className={linkClass} to={`/clusters?plan=true&environment=${encodeURIComponent(environment.id)}`}>{publicDemo ? 'Preview deployment' : 'Review deployment'}</Link>}
           </div>
         </article>)}
       </div>

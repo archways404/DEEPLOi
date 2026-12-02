@@ -2,12 +2,14 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, FileCode2, Gauge, Network, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
+import { useAuth } from '../app/providers'
 import { Button, Dialog, ErrorState, Input, SelectField, Status, Textarea } from '../components/ui'
 import { queries } from '../lib/api'
 import { scalingLabel } from '../lib/kubernetes-application'
 import { formatTime, shortSha } from '../lib/utils'
 
 export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedCluster, environmentId, environment, demo, onClose, onConnect, onQueued }) {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
   const client = useQueryClient()
   const availableClusters = clusters.filter((cluster) => cluster.status === 'connected' && (environmentId || cluster.ownership_class !== 'managed'))
   const [clusterId, setClusterId] = useState(() =>
@@ -15,17 +17,23 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
   )
   const target = availableClusters.find((cluster) => cluster.id === (environmentId ? environment?.cluster_id : clusterId))
   const [mode, setMode] = useState(initialMode)
-  const [imageForm, setImageForm] = useState({ name: '', namespace: '', image: '', port: '' })
+  const [imageForm, setImageForm] = useState(publicDemo
+    ? { name: 'demo-web', namespace: 'demo-web', image: 'nginx:1.27-alpine', port: '80' }
+    : { name: '', namespace: '', image: '', port: '' })
   const [manifest, setManifest] = useState(() => manifestForPlacement(environment?.project_slug, environment?.kubernetes_namespace))
   const [gitReview, setGitReview] = useState(null)
   const plan = useMutation({
     mutationFn: async (manifest) => ({ manifest, plan: await queries.applicationPlan(manifest) }),
   })
   const apply = useMutation({
-    mutationFn: ({ id, document }) => gitReview
-      ? queries.applyBranchReview(id, environmentId, gitReview.id)
-      : queries.applyApplication(id, document, environmentId),
+    mutationFn: async ({ id, document }) => {
+      if (publicDemo) return { simulated: true }
+      return gitReview
+        ? queries.applyBranchReview(id, environmentId, gitReview.id)
+        : queries.applyApplication(id, document, environmentId)
+    },
     onSuccess: (_data, { id }) => {
+      if (publicDemo) return
       onQueued(id)
       void client.invalidateQueries({ queryKey: ['cluster-applications', id] })
     },
@@ -74,13 +82,13 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
   return <Dialog
     open
     onClose={onClose}
-    title="Plan and apply an application"
-    description="Review the resources DEPLj will send to Kubernetes before you apply."
+    title={publicDemo ? 'Preview a Kubernetes application' : 'Plan and apply an application'}
+    description={publicDemo ? 'Render a plan and simulate its rollout to the sample cluster.' : 'Review the resources DEPLj will send to Kubernetes before you apply.'}
     size="lg"
     actions={<>
       <Button variant="secondary" onClick={onClose}>Close</Button>
       {!gitReview && <Button variant={currentPlan ? 'secondary' : 'primary'} type="submit" form="kubernetes-app-plan" loading={plan.isPending} disabled={!canValidate || busy}>Validate and render</Button>}
-      <Button loading={apply.isPending} disabled={!canApply} onClick={() => apply.mutate({ id: target.id, document })}>Apply to cluster</Button>
+      <Button loading={apply.isPending} disabled={!canApply} onClick={() => apply.mutate({ id: target.id, document })}>{publicDemo ? 'Simulate rollout' : 'Apply to cluster'}</Button>
     </>}
   >
     <div className="grid gap-5">
@@ -139,7 +147,8 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
         <PlanResult plan={currentPlan} />
         {!gitReview && <ScalingEditor plan={currentPlan} mutation={scaling} disabled={busy} />}
       </>}
-      {apply.data && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">
+      {apply.data?.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">Simulated rollout complete on {target?.name}.</div>}
+      {apply.data && !apply.data.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">
         <p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p>
         <p className="mt-1 text-xs">{apply.data.idempotent ? 'No rollout required' : `Follow rollout status under Managed applications on ${target?.name}.`}</p>
         {apply.data.job_id && <p className="mt-1 font-mono text-xs">job {apply.data.job_id}</p>}

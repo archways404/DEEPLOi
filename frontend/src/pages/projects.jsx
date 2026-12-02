@@ -847,10 +847,11 @@ function RepositoryWebhook({ projectId }) {
 }
 
 export function EnvironmentsPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const { project } = useOutletContext();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const editedId = params.get("edit");
+  const editedId = publicDemo ? null : params.get("edit");
   const closeBranch = useCallback(() => setParams((current) => {
     const next = new URLSearchParams(current);
     next.delete("edit");
@@ -970,10 +971,10 @@ export function EnvironmentsPage() {
             Branches, variables, and runtime placement for this source.
           </p>
         </div>
-        <Button onClick={openNewEnvironment}>
+        {!publicDemo && <Button onClick={openNewEnvironment}>
           <Plus className="size-4" />
           Add environment
-        </Button>
+        </Button>}
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         {query.data.items.map((item) => (
@@ -1030,9 +1031,9 @@ export function EnvironmentsPage() {
               {item.runtime_engine === "kubernetes" && <div className="col-span-2 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><dt className="text-xs text-muted">Dedicated namespace</dt><dd className="mt-1 font-mono text-xs font-semibold">{item.kubernetes_namespace}</dd></div>}
             </dl>
             <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
-              <Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
+              {!publicDemo && <><Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
               <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
-              <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
+              <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
       </div>
@@ -1169,6 +1170,7 @@ function NamespaceGrantReview({ clusterId, namespace, onReady }) {
 }
 
 export function ReleasesPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const { project } = useOutletContext();
   const imageDigest = project.source_strategy?.kind === "image"
     ? project.source_strategy.image.split("@sha256:")[1] || ""
@@ -1210,7 +1212,7 @@ export function ReleasesPage() {
               : "Every build pins a full commit and source configuration version."}
           </p>
         </div>
-        <Button
+        {!publicDemo && <Button
           disabled={!dockerEnvironments.length}
           onClick={() => {
             setForm({ environment_id: dockerEnvironments[0]?.id || "", commit_sha: imageDigest });
@@ -1219,7 +1221,7 @@ export function ReleasesPage() {
         >
           <Rocket className="size-4" />
           Queue release
-        </Button>
+        </Button>}
       </div>
       {kubernetesEnvironments.length > 0 && (
         <div className="mb-5 rounded-[var(--radius-md)] border border-accent/30 bg-accent-soft p-4">
@@ -1341,6 +1343,7 @@ export function ReleasesPage() {
 }
 
 export function ReleaseDetailPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const { releaseId } = useParams();
   const client = useQueryClient();
   const [selectedStage, setSelectedStage] = useState("all");
@@ -1404,7 +1407,7 @@ export function ReleaseDetailPage() {
         </div>
         <div className="flex items-center gap-2">
           <Status value={pipeline.status || release.status} />
-          {release.status === "ready" && (
+          {!publicDemo && release.status === "ready" && (
             <Button
               loading={promote.isPending}
               onClick={() => promote.mutate()}
@@ -1413,7 +1416,7 @@ export function ReleaseDetailPage() {
               Promote
             </Button>
           )}
-          {["retired", "rolled_back"].includes(release.status) && (
+          {!publicDemo && ["retired", "rolled_back"].includes(release.status) && (
             <Button
               variant="secondary"
               loading={rollback.isPending}

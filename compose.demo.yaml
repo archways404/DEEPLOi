@@ -1,21 +1,20 @@
 services:
   deplj-demo:
-    build:
-      context: .
-    image: deplj:1.0.0-demo
-    container_name: deplj-demo
+    image: "${DEPLJ_DEMO_IMAGE:-ghcr.io/archways404/deplj:main}"
     restart: unless-stopped
     ports:
-      - "8081:8080"
+      - target: 8080
+        published: "${DEPLJ_DEMO_PORT:-8081}"
+        host_ip: "${DEPLJ_DEMO_BIND_ADDRESS:-127.0.0.1}"
     environment:
-      DEPLJ_DEMO_MODE: "true"
-      DEPLJ_PUBLIC_URL: "http://localhost:8081"
-      DEPLJ_HOST_ADDRESS: "127.0.0.1"
-      RUST_LOG: "deplj=info,tower_http=info"
-    volumes:
-      - deplj_demo_data:/var/lib/deplj
+      DEPLJ_PUBLIC_DEMO: "true"
+      DEPLJ_PUBLIC_URL: "${DEPLJ_DEMO_PUBLIC_URL:-http://localhost:8081}"
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /var/lib/deplj:size=1m
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
-
-volumes:
-  deplj_demo_data:

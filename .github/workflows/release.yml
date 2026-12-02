@@ -69,7 +69,9 @@ jobs:
         env:
           IMAGE: ${{ steps.registry.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: bash deploy/smoke-connect-image.sh "$IMAGE@$DIGEST"
+        run: |
+          bash deploy/smoke-connect-image.sh "$IMAGE@$DIGEST"
+          bash deploy/smoke-public-demo.sh "$IMAGE@$DIGEST"
       - name: Save tested platform digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}

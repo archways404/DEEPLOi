@@ -22,21 +22,22 @@ const commands = [
   { label: 'Readiness and recovery', description: 'Diagnostics, backups, and control-plane settings', href: '/settings', group: 'Configure', icon: Settings, keywords: 'settings backup restore diagnostics' },
 ]
 
-export function CommandPalette({ open, onClose }) {
+export function CommandPalette({ open, onClose, publicDemo }) {
   if (!open) return null
-  return <CommandPaletteDialog onClose={onClose} />
+  return <CommandPaletteDialog onClose={onClose} publicDemo={publicDemo} />
 }
 
-function CommandPaletteDialog({ onClose }) {
+function CommandPaletteDialog({ onClose, publicDemo }) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef(null)
   const navigate = useNavigate()
   const results = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    if (!needle) return commands
-    return commands.filter((command) => `${command.label} ${command.description} ${command.group} ${command.keywords || ''}`.toLowerCase().includes(needle))
-  }, [query])
+    const available = publicDemo ? commands.filter(({ group }) => !['Create', 'Configure'].includes(group)) : commands
+    if (!needle) return available
+    return available.filter((command) => `${command.label} ${command.description} ${command.group} ${command.keywords || ''}`.toLowerCase().includes(needle))
+  }, [publicDemo, query])
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => inputRef.current?.focus())
@@ -64,7 +65,7 @@ function CommandPaletteDialog({ onClose }) {
     }
   }
 
-  return <Dialog open onClose={onClose} title="Command center" description="Move directly to a workspace or start a deployment." size="lg" bodyClassName="mt-4">
+  return <Dialog open onClose={onClose} title="Command center" description={publicDemo ? 'Open a sample workspace.' : 'Move directly to a workspace or start a deployment.'} size="lg" bodyClassName="mt-4">
     <div className="relative">
       <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" aria-hidden="true" />
       <input

@@ -42,6 +42,9 @@ use crate::{
 };
 
 pub fn router(state: AppState) -> Router {
+    if state.config.public_demo {
+        return public_demo_router(state);
+    }
     Router::new()
         .route("/bootstrap", get(bootstrap))
         .route("/setup", post(setup))
@@ -187,6 +190,72 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+fn public_demo_router(state: AppState) -> Router {
+    // Expose sample reads and pure planning. Operational endpoints are never
+    // registered, including setup, webhooks, credential writes and apply.
+    Router::new()
+        .route("/bootstrap", get(bootstrap))
+        .route("/demo/session", post(demo_session))
+        .route("/dashboard", get(dashboard))
+        .route("/issues", get(issues))
+        .route("/diagnostics", get(diagnostics))
+        .route("/docker-destinations", get(list_docker_destinations))
+        .route("/docker-capacity", get(docker_capacity))
+        .route("/clusters", get(list_clusters))
+        .route("/clusters/{id}/overview", get(cluster_overview))
+        .route(
+            "/clusters/{id}/applications",
+            get(list_cluster_applications),
+        )
+        .route(
+            "/clusters/{id}/metrics-server/plan",
+            get(metrics_server_plan),
+        )
+        .route(
+            "/clusters/{id}/pods/{namespace}/{pod}/logs",
+            get(cluster_pod_logs),
+        )
+        .route(
+            "/clusters/{id}/pods/{namespace}/{pod}/logs/events",
+            get(cluster_pod_log_events),
+        )
+        .route("/applications/plan", post(plan_application))
+        .route("/applications/scaling", post(update_application_scaling))
+        .route("/observability", get(observability_snapshot))
+        .route("/traffic", get(traffic_snapshot))
+        .route("/console", get(project_console))
+        .route("/console/events", get(project_console_events))
+        .route("/project-groups", get(list_project_groups))
+        .route("/project-groups/{id}", get(get_project_group))
+        .route("/projects", get(list_projects))
+        .route("/projects/{id}", get(get_project))
+        .route("/projects/{id}/xray", get(project_xray))
+        .route("/projects/{id}/kubernetes", get(project_kubernetes))
+        .route("/projects/{id}/environments", get(list_environments))
+        .route("/projects/{id}/releases", get(list_releases))
+        .route("/environments", get(list_all_environments))
+        .route(
+            "/environments/{id}/branch-reviews",
+            get(list_branch_reviews),
+        )
+        .route("/releases/{id}", get(get_release))
+        .route("/routes", get(list_routes))
+        .route("/deployments", get(list_deployments))
+        .route("/deployments/{id}", get(get_deployment))
+        .route("/deployments/{id}/logs", get(deployment_logs))
+        .route("/deployments/{id}/logs/events", get(deployment_log_events))
+        .route("/jobs", get(list_jobs))
+        .route("/audit", get(list_audit))
+        .fallback(|| async {
+            ApiError::not_found("This endpoint is unavailable in the public demo")
+        })
+        .method_not_allowed_fallback(|| async {
+            ApiError::forbidden("This action is unavailable in the public demo")
+        })
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+        .with_state(state)
+}
+
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
@@ -301,6 +370,19 @@ async fn require_auth_with_demo_policy(
     mutation: bool,
     allow_demo_mutation: bool,
 ) -> ApiResult<UserSession> {
+    if state.config.public_demo {
+        if mutation {
+            return Err(ApiError::forbidden(
+                "This action is unavailable in the public demo",
+            ));
+        }
+        return Ok(UserSession {
+            user_id: "public-demo".into(),
+            username: "Guest".into(),
+            role: "visitor".into(),
+            csrf_token: String::new(),
+        });
+    }
     let token = cookie_value(headers, "deplj_session")
         .ok_or_else(|| ApiError::unauthorized("Sign in is required"))?;
     let hash = token_hash(&token);
@@ -366,6 +448,7 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
         "product": "DEPLj",
         "version": env!("CARGO_PKG_VERSION"),
         "demo_mode": state.config.demo_mode,
+        "public_demo": state.config.public_demo,
         "public_url": public_url,
         "defaults": {"host_address":host_address,"port_start":state.config.port_start,"port_end":state.config.port_end}
     })))
@@ -374,6 +457,15 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
 async fn demo_session(State(state): State<AppState>) -> ApiResult<Response> {
     if !state.config.demo_mode {
         return Err(ApiError::not_found("Demo mode is not enabled"));
+    }
+    if state.config.public_demo {
+        let visitor = require_auth(&HeaderMap::new(), &state, false).await?;
+        return Ok(axum::Json(json!({
+            "user":{"id":visitor.user_id,"username":visitor.username,"role":visitor.role},
+            "csrf_token":null,
+            "demo_mode":true
+        }))
+        .into_response());
     }
     let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username='demo'")
         .fetch_optional(&state.db)
@@ -1158,6 +1250,13 @@ async fn diagnostics(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
+    if state.config.public_demo {
+        return Ok(axum::Json(json!({
+            "ready":true,"release_ready":false,"demo_mode":true,
+            "dependencies":[{"name":"docker","available":true,"detail":"Simulated Docker Engine"}],
+            "port_range":{"start":state.config.port_start,"end":state.config.port_end}
+        })));
+    }
     let dependencies = adapters::local_dependencies().await;
     let db_ok = sqlx::query_scalar::<_, i64>("SELECT 1")
         .fetch_one(&state.db)
@@ -2885,6 +2984,11 @@ async fn load_cluster_overview(state: &AppState, id: &str, namespace: &str) -> A
     if state.config.demo_mode && id == "demo-cluster-edge" {
         return Ok(demo_cluster_overview(namespace));
     }
+    if state.config.public_demo {
+        return Err(ApiError::conflict(
+            "Sample data is unavailable for this cluster",
+        ));
+    }
     let _observation_permit = KUBERNETES_OBSERVATION_LIMIT
         .acquire()
         .await
@@ -4046,6 +4150,9 @@ async fn observability_snapshot(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
+    if state.config.public_demo {
+        return Ok(axum::Json(observability::demo_snapshot()));
+    }
     Ok(axum::Json(observability::snapshot(&state).await?))
 }
 
@@ -4126,6 +4233,9 @@ async fn traffic_snapshot(
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
+    if state.config.public_demo {
+        return Ok(axum::Json(observability::demo_traffic_snapshot()));
+    }
     let limit = query
         .get("limit")
         .and_then(|value| value.parse::<usize>().ok())
@@ -7242,6 +7352,9 @@ async fn collect_cluster_pod_logs(
         }));
     }
 
+    if state.config.public_demo {
+        return Err(ApiError::not_found("Sample pod logs are unavailable"));
+    }
     let inspected = kubernetes::run_kubectl(
         state,
         cluster_id,

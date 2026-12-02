@@ -3,6 +3,7 @@ import { useQueries, useQuery } from '@tanstack/react-query'
 import { Activity, AlertTriangle, ArrowRight, Box, Boxes, CloudCog, Container, FileCode2, GitBranch, Layers3, Network, Package, Plus, Radio, Route, Search, Server, Workflow } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
 import { queries } from '../lib/api'
+import { useAuth } from '../app/providers'
 import { buildApplicationInventory, filterApplications, summarizeApplications } from '../lib/applications-model'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status } from '../components/ui'
 import { cn, formatTime, titleCase } from '../lib/utils'
@@ -14,12 +15,13 @@ const runtimeOptions = [
 ]
 
 export function ApplicationsPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
   const [searchParams, setSearchParams] = useSearchParams()
   const [search, setSearch] = useState('')
   const [runtime, setRuntime] = useState('all')
   const [selectedId, setSelectedId] = useState(null)
   const [deployRequested, setDeployRequested] = useState(false)
-  const deployOpen = deployRequested || searchParams.get('deploy') === 'true'
+  const deployOpen = !publicDemo && (deployRequested || searchParams.get('deploy') === 'true')
   function closeDeploy() {
     setDeployRequested(false)
     if (searchParams.has('deploy')) {
@@ -77,7 +79,7 @@ export function ApplicationsPage() {
   return <div className="space-y-7 signal-in">
     <header className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end">
       <h1 className="text-4xl font-semibold tracking-tight">Applications</h1>
-      <div className="flex flex-wrap gap-2"><Link to="/projects" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><GitBranch className="size-4" aria-hidden="true" />Projects</Link><Button onClick={() => setDeployRequested(true)}><Plus className="size-4" aria-hidden="true" />Deploy application</Button></div>
+      <div className="flex flex-wrap gap-2"><Link to="/projects" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><GitBranch className="size-4" aria-hidden="true" />Projects</Link>{publicDemo ? <Link to="/dashboard" className="inline-flex min-h-[var(--control-md)] items-center rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Open release simulator</Link> : <Button onClick={() => setDeployRequested(true)}><Plus className="size-4" aria-hidden="true" />Deploy application</Button>}</div>
     </header>
 
     {unavailableInventories > 0 && <div className="flex items-start gap-3 rounded-[var(--radius-md)] border border-warning/40 bg-warning-soft p-4 text-warning" role="status"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><div><p className="text-sm font-semibold">Some Kubernetes inventory is temporarily unavailable</p><p className="mt-1 text-xs leading-5">{unavailableInventories} connected cluster{unavailableInventories === 1 ? '' : 's'} could not be observed. Docker applications and available clusters remain usable.</p></div><Link to="/clusters" className="ml-auto shrink-0 text-xs font-semibold underline-offset-4 hover:underline">Review clusters</Link></div>}

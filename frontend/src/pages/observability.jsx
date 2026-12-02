@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Box, Boxes, CircleGauge, Database, HardDrive, MemoryStick, Network, Radio, Route } from 'lucide-react'
 import { queries } from '../lib/api'
+import { useAuth } from '../app/providers'
 import { Card, ErrorState, LoadingState, SelectField, Status } from '../components/ui'
 import { formatTime } from '../lib/utils'
 import { LiveTerminal } from '../components/live-terminal'
 
 export function ObservabilityPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
   const metrics = useQuery({ queryKey: ['observability'], queryFn: queries.observability, refetchInterval: 5_000 })
   const routes = useQuery({ queryKey: ['routes'], queryFn: queries.routes })
   const deployments = useQuery({ queryKey: ['deployments'], queryFn: queries.deployments, refetchInterval: 5_000 })
@@ -15,12 +17,13 @@ export function ObservabilityPage() {
   const consoleOutput = useQuery({ queryKey: ['console', projectId], queryFn: () => queries.console(projectId === 'all' ? null : projectId) })
   const [liveTraffic, setLiveTraffic] = useState([])
   useEffect(() => {
+    if (publicDemo) return
     const stream = new EventSource('/api/traffic/events')
     stream.onmessage = (event) => {
       try { const item = JSON.parse(event.data); setLiveTraffic((current) => [item, ...current.filter((entry) => entry.id !== item.id)].slice(0, 100)) } catch { /* malformed telemetry is ignored */ }
     }
     return () => stream.close()
-  }, [])
+  }, [publicDemo])
   if (metrics.isLoading || routes.isLoading || deployments.isLoading || projects.isLoading) return <LoadingState label="Starting observability" />
   if (metrics.error || routes.error || deployments.error || projects.error) return <ErrorState error={metrics.error || routes.error || deployments.error || projects.error} />
   const data = metrics.data
@@ -31,7 +34,7 @@ export function ObservabilityPage() {
     <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><MetricCard icon={CircleGauge} label="Host CPU" value={formatPercent(data.host.cpu_percent)} meter={data.host.cpu_percent} detail={`DEPLj process ${formatPercent(data.host.process.cpu_percent)}`} /><MetricCard icon={MemoryStick} label="Host memory" value={formatBytes(data.host.memory_used_bytes)} meter={percent(data.host.memory_used_bytes, data.host.memory_total_bytes)} detail={`${formatBytes(data.host.memory_total_bytes)} available to host`} /><MetricCard icon={HardDrive} label="Process disk writes" value={formatBytes(data.host.process.disk_written_bytes)} detail={`${formatBytes(data.host.process.disk_read_bytes)} read since start`} /><MetricCard icon={Database} label="SQLite latency" value={`${Number(data.database.query_latency_ms).toFixed(2)} ms`} detail={`${data.database.pool_size - data.database.pool_idle}/${data.database.pool_size} pooled connections busy`} /></section>
 
     <section className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(22rem,0.8fr)]">
-      <Card className="overflow-hidden p-0"><div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Radio className="size-4 text-success" /><h2 className="font-semibold">Live request stream</h2></div><p className="mt-1 text-xs text-muted">Metadata only. Bodies, headers, cookies, and credentials are never captured.</p></div><div className="flex gap-4 font-mono text-xs text-muted"><span>{data.traffic.in_flight} in flight</span><span>{data.traffic.total_requests} observed</span></div></div><div className="scroll-cue max-h-[28rem] overflow-auto"><table className="w-full min-w-[42rem] text-left"><thead className="sticky top-0 bg-surface-muted font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted"><tr><th className="px-4 py-3">Time</th><th className="px-4 py-3">Method</th><th className="px-4 py-3">Path</th><th className="px-4 py-3">Status</th><th className="px-4 py-3 text-right">Duration</th></tr></thead><tbody className="divide-y">{traffic.map((event) => <tr key={event.id} className="font-mono text-xs"><td className="whitespace-nowrap px-4 py-3 text-muted">{formatTime(event.occurred_at)}</td><td className="px-4 py-3 font-semibold">{event.method}</td><td className="max-w-md truncate px-4 py-3 text-muted">{event.path}</td><td className={`px-4 py-3 font-semibold ${event.status >= 500 ? 'text-danger' : event.status >= 400 ? 'text-warning' : 'text-success'}`}>{event.status}</td><td className="px-4 py-3 text-right text-muted">{Number(event.duration_ms).toFixed(1)} ms</td></tr>)}</tbody></table></div></Card>
+      <Card className="overflow-hidden p-0"><div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"><div><div className="flex items-center gap-2"><Radio className="size-4 text-success" /><h2 className="font-semibold">{publicDemo ? 'Sample request stream' : 'Live request stream'}</h2></div><p className="mt-1 text-xs text-muted">Metadata only. Bodies, headers, cookies, and credentials are never captured.</p></div><div className="flex gap-4 font-mono text-xs text-muted"><span>{data.traffic.in_flight} in flight</span><span>{data.traffic.total_requests} observed</span></div></div><div className="scroll-cue max-h-[28rem] overflow-auto"><table className="w-full min-w-[42rem] text-left"><thead className="sticky top-0 bg-surface-muted font-mono text-[0.625rem] uppercase tracking-[0.1em] text-muted"><tr><th className="px-4 py-3">Time</th><th className="px-4 py-3">Method</th><th className="px-4 py-3">Path</th><th className="px-4 py-3">Status</th><th className="px-4 py-3 text-right">Duration</th></tr></thead><tbody className="divide-y">{traffic.map((event) => <tr key={event.id} className="font-mono text-xs"><td className="whitespace-nowrap px-4 py-3 text-muted">{formatTime(event.occurred_at)}</td><td className="px-4 py-3 font-semibold">{event.method}</td><td className="max-w-md truncate px-4 py-3 text-muted">{event.path}</td><td className={`px-4 py-3 font-semibold ${event.status >= 500 ? 'text-danger' : event.status >= 400 ? 'text-warning' : 'text-success'}`}>{event.status}</td><td className="px-4 py-3 text-right text-muted">{Number(event.duration_ms).toFixed(1)} ms</td></tr>)}</tbody></table></div></Card>
       <Card tone="inset"><div className="flex items-center gap-2"><Database className="size-4 text-accent" /><h2 className="font-semibold">Database pressure</h2></div><div className="mt-5 grid gap-4"><DataRow label="Engine" value={`${data.database.engine} / ${data.database.journal_mode}`} /><DataRow label="Database" value={formatBytes(data.database.database_bytes)} /><DataRow label="Write-ahead log" value={formatBytes(data.database.wal_bytes)} /><DataRow label="Allocated pages" value={data.database.page_count.toLocaleString()} /><DataRow label="Free pages" value={data.database.free_pages.toLocaleString()} /></div><p className="mt-6 text-xs leading-5 text-muted">SQLite has no server-side query scheduler. Pool occupancy, probe latency, page counts, and WAL growth are the available control-plane load signals.</p></Card>
     </section>
 

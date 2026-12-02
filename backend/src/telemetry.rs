@@ -101,6 +101,9 @@ pub async fn record_request(
     request: Request,
     next: Next,
 ) -> Response {
+    if state.config.public_demo {
+        return next.run(request).await;
+    }
     let method = request.method().to_string();
     let path = request.uri().path().to_owned();
     let started = Instant::now();

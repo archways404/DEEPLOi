@@ -57,3 +57,4 @@ jobs:
           cache-from: type=gha,scope=deplj-amd64
           cache-to: type=gha,scope=deplj-amd64,mode=max
       - run: bash deploy/smoke-connect-image.sh deplj:test
+      - run: bash deploy/smoke-public-demo.sh deplj:test
