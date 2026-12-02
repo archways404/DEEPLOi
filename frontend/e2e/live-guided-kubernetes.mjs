@@ -84,7 +84,24 @@ try {
 
     kubectl('create', 'namespace', namespace)
     namespaceCreated = true
-    await validate.click()
+    kubectl('create', 'secret', 'generic', 'app-runtime', '-n', namespace, '--from-literal=api-token=acceptance-fixture')
+    await planner.getByRole('button', { name: 'Edit variables for app' }).click()
+    const variables = planner.getByRole('form', { name: 'Variables for app' })
+    await variables.getByRole('button', { name: 'Add plain value' }).click()
+    const plainValue = variables.getByRole('group', { name: 'Plain value 1' })
+    await plainValue.getByRole('textbox', { name: 'Variable name' }).fill('APP_MODE')
+    await plainValue.getByRole('textbox', { name: 'Value', exact: true }).fill('false')
+    await variables.getByRole('button', { name: 'Add Secret reference' }).click()
+    const reference = variables.getByRole('group', { name: 'Secret reference 2' })
+    await reference.getByRole('textbox', { name: 'Variable name' }).fill('API_TOKEN')
+    await reference.getByRole('textbox', { name: 'Secret name' }).fill('app-runtime')
+    await reference.getByRole('textbox', { name: 'Secret key' }).fill('api-token')
+    await expect(apply).toBeDisabled()
+    await variables.getByRole('button', { name: 'Update plan' }).click()
+    await expect(planner.getByText('Variables updated in the plan.', { exact: false })).toBeVisible()
+    await planner.getByRole('button', { name: 'Edit variables for app' }).click()
+    await expect(planner.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue('false')
+    await planner.getByRole('button', { name: 'Cancel edits' }).click()
     const retry = page.waitForResponse((response) => response.url().endsWith(`/${connectionId}/applications/apply`))
     await apply.click()
     const result = await retry
@@ -99,6 +116,10 @@ try {
     assert.equal(deployed.drift_state.status, 'clear')
     assert.ok(deployed.drift_state.resources.every((resource) => resource.managed_by_deplj))
     assert.equal(kubectl('get', '-n', namespace, 'service/home-status-app', '-o', 'jsonpath={.spec.type}'), 'ClusterIP')
+    const [pod] = JSON.parse(kubectl('get', 'pods', '-n', namespace, '-l', 'app.kubernetes.io/component=app', '-o', 'json')).items
+    assert.equal(kubectl('exec', '-n', namespace, pod.metadata.name, '--', 'printenv', 'APP_MODE').trim(), 'false')
+    assert.equal(kubectl('exec', '-n', namespace, pod.metadata.name, '--', 'sh', '-c', 'test "$API_TOKEN" = acceptance-fixture'), '')
+    console.log('The running Kubernetes pod received the plain value and resolved the namespaced Secret reference.')
 
     await planner.getByRole('button', { name: /app scaling mode Single instance/ }).click()
     await planner.getByRole('option', { name: /^Fixed replicas/ }).getByRole('button').click()

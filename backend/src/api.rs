@@ -111,6 +111,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/applications/plan", post(plan_application))
         .route("/applications/scaling", post(update_application_scaling))
+        .route(
+            "/applications/variables",
+            post(update_application_variables),
+        )
         .route("/observability", get(observability_snapshot))
         .route("/traffic", get(traffic_snapshot))
         .route("/traffic/events", get(traffic_events))
@@ -235,6 +239,10 @@ fn public_demo_router(state: AppState) -> Router {
         )
         .route("/applications/plan", post(plan_application))
         .route("/applications/scaling", post(update_application_scaling))
+        .route(
+            "/applications/variables",
+            post(update_application_variables),
+        )
         .route("/observability", get(observability_snapshot))
         .route("/traffic", get(traffic_snapshot))
         .route("/console", get(project_console))
@@ -2129,6 +2137,13 @@ struct ApplicationScalingInput {
     resources: Option<application_manifest::ResourceSpec>,
 }
 
+#[derive(Deserialize)]
+struct ApplicationVariablesInput {
+    manifest: String,
+    service: String,
+    variables: application_manifest::ComponentVariables,
+}
+
 async fn plan_application(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -2153,6 +2168,21 @@ async fn update_application_scaling(
         &input.service,
         input.scaling,
         input.resources,
+    )
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(axum::Json(json!({"manifest":manifest,"plan":plan})))
+}
+
+async fn update_application_variables(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<ApplicationVariablesInput>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let (manifest, plan) = application_manifest::update_service_variables(
+        &input.manifest,
+        &input.service,
+        input.variables,
     )
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(axum::Json(json!({"manifest":manifest,"plan":plan})))

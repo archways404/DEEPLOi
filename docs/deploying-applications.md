@@ -48,7 +48,9 @@ Connect an existing cluster in **Kubernetes** or open the local k3s preview from
 - **Start from a branch.** Add a Kubernetes repository source and place `deplj.yaml` at the root of its deployment branch. The import review gives the application name and namespace to use. Open **Review deployment → Prepare branch**, inspect the generated plan, and select **Apply to cluster**.
 - **Start from a manifest.** Open **Kubernetes → Managed applications → Plan application**. Paste a `deplj.io/v1alpha1` Application and review the generated YAML. The schema supports stateless Deployment components, singleton StatefulSets with persistent storage, and one-shot migration Jobs.
 
-Define Kubernetes environment values in the manifest and reference existing Kubernetes Secret names and keys for sensitive data. Keep Secret values in the destination namespace. Each environment follows its own branch, so Development and Production can use different manifests and Secret references.
+After **Validate and render**, open **Environment variables → Edit variables** for a component. Add plain settings or reference an existing Kubernetes Secret by name and key in the application’s namespace. **Update plan** refreshes the generated YAML and secret prerequisites. **Apply to cluster** deploys the reviewed changes. Plain values appear in the generated YAML.
+
+For deployments driven by a Git branch, define each component’s `environment` and `secrets` in that branch’s `deplj.yaml`. The branch review shows the variable names as committed. Use **Edit as draft** for a manual override. Migration jobs take their settings from the manifest.
 
 DEPLj asks the cluster for a server-side dry run before applying with a dedicated field manager. Ownership conflicts prevent application. Review the app’s ServiceAccount, quotas, resource defaults, network policy, and Secret prerequisites in the plan. See [namespace isolation](kubernetes-isolation.md) and [component scaling](kubernetes-scaling.md).
 

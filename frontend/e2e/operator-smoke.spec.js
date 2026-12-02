@@ -140,7 +140,8 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await expect(page).not.toHaveURL(/application=cluster/)
 })
 
-test('a Kubernetes image can be planned without YAML and applied to the reviewed target', async ({ page }) => {
+for (const theme of ['light', 'dark']) test(`a Kubernetes image and its variables can be reviewed and applied in ${theme} mode`, async ({ page }) => {
+  await page.addInitScript((theme) => localStorage.setItem('deplj-theme', theme), theme)
   await mockDashboard(page)
   for (const resource of ['projects', 'deployments', 'routes']) {
     await page.route(`**/api/${resource}`, (route) => route.fulfill({ json: { items: [] } }))
@@ -162,14 +163,27 @@ test('a Kubernetes image can be planned without YAML and applied to the reviewed
 
   const image = `ghcr.io/example/status@sha256:${'a'.repeat(64)}`
   const reviewedDocuments = []
+  const component = { name: 'app', role: 'stateless', workload: 'Deployment', replicas: 1, scaling: { mode: 'single', desired_replicas: 1 } }
   await page.route('**/api/applications/plan', (route) => {
     const { manifest } = route.request().postDataJSON()
     reviewedDocuments.push(manifest)
     return route.fulfill({ json: {
       application: 'home-status', namespace: 'home-status',
       production_ready: manifest.includes('@sha256:'),
-      components: [{ name: 'app', role: 'stateless', workload: 'Deployment', replicas: 1, scaling: { mode: 'single', desired_replicas: 1 } }],
+      components: [component],
       migrations: [], warnings: [], manifest_yaml: 'kind: Deployment',
+    } })
+  })
+  await page.route('**/api/applications/variables', (route) => {
+    const { manifest, service, variables } = route.request().postDataJSON()
+    expect(service).toBe('app')
+    expect(variables).toEqual({ environment: { LOG_LEVEL: 'info' }, secrets: [{ env: 'API_TOKEN', secret: 'app-runtime', key: 'token' }] })
+    const updated = manifest + '      environment: { LOG_LEVEL: info }\n'
+    reviewedDocuments.push(updated)
+    return route.fulfill({ json: {
+      manifest: updated,
+      plan: { application: 'home-status', namespace: 'home-status', production_ready: true, components: [component],
+        component_variables: { app: variables }, migrations: [], warnings: [], manifest_yaml: 'kind: Deployment' },
     } })
   })
   let appliedDocument
@@ -179,6 +193,7 @@ test('a Kubernetes image can be planned without YAML and applied to the reviewed
   })
 
   await page.goto('/applications?deploy=true')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
   await page.getByRole('link', { name: /Image on Kubernetes/ }).click()
   const planner = page.getByRole('dialog', { name: 'Plan and apply an application' })
   const apply = planner.getByRole('button', { name: 'Apply to cluster' })
@@ -207,6 +222,25 @@ test('a Kubernetes image can be planned without YAML and applied to the reviewed
   await editor.fill(reviewedDocuments.at(-1).replace('8080', '8081'))
   await expect(apply).toBeDisabled()
   await validate.click()
+  await planner.getByRole('button', { name: 'Edit variables for app' }).click()
+  const variables = planner.getByRole('form', { name: 'Variables for app' })
+  await expect(variables).toBeFocused()
+  await variables.getByRole('button', { name: 'Add plain value' }).click()
+  await variables.getByRole('group', { name: 'Plain value 1' }).getByRole('textbox', { name: 'Variable name' }).fill('LOG_LEVEL')
+  await variables.getByRole('textbox', { name: 'Value', exact: true }).fill('info')
+  await variables.getByRole('button', { name: 'Add Secret reference' }).click()
+  const secret = variables.getByRole('group', { name: 'Secret reference 2' })
+  const secretVariable = secret.getByRole('textbox', { name: 'Variable name' })
+  await secretVariable.fill('LOG_LEVEL')
+  const update = variables.getByRole('button', { name: 'Update plan' })
+  await expect(update).toBeDisabled()
+  await secretVariable.fill('API_TOKEN')
+  await secret.getByRole('textbox', { name: 'Secret name' }).fill('app-runtime')
+  await secret.getByRole('textbox', { name: 'Secret key' }).fill('token')
+  await expect(apply).toBeDisabled()
+  await update.click()
+  await expect(planner.getByRole('button', { name: 'Edit variables for app' })).toBeFocused()
+  await expect(planner.getByText('LOG_LEVEL, API_TOKEN')).toBeVisible()
   await apply.click()
   await expect(planner.getByRole('status')).toContainText('Application queued')
   await expect(planner.getByRole('status')).toContainText('Home cluster')
