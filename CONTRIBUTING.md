@@ -21,4 +21,8 @@ Do not commit credentials, master keys, `.env` files, databases, runtime workspa
 
 ## Release process
 
-Complete [docs/release-checklist.md](docs/release-checklist.md), update `CHANGELOG.md`, and create an annotated `vMAJOR.MINOR.PATCH` tag. CI publishes only tagged images and emits registry provenance plus an SBOM through BuildKit attestations.
+Open feature pull requests into `dev` and promote tested work with a pull request from `dev` to `main`. Use a merge commit for promotion so both branches share the released history. Pull requests and pushes to `dev` run CI, including a container smoke test.
+
+After a push to `main`, GitHub Actions verifies the code and publishes an image tagged `sha-<full commit SHA>`. It advances the `main` image tag after verifying both architectures for the current branch head. The image digest is in the workflow run summary.
+
+Complete the [release checklist](docs/release-checklist.md) before creating an annotated `vMAJOR.MINOR.PATCH` tag from the selected commit on `main`. For a release candidate, use `vMAJOR.MINOR.PATCH-rc.N`. The workflow publishes the exact version and also updates the major/minor alias for stable versions. BuildKit includes provenance and an SBOM for each platform.

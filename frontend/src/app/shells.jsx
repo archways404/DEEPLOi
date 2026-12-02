@@ -16,6 +16,9 @@ export function AppGate() {
   if (auth.configured === false && location.pathname !== '/setup') return <Navigate to="/setup" replace />
   if (auth.configured === true && !auth.user && location.pathname !== '/login') return <Navigate to="/login" replace />
   if (auth.user && ['/login', '/setup'].includes(location.pathname)) return <Navigate to="/dashboard" replace />
+  if (auth.bootstrap?.public_demo && /^\/(?:settings|integrations|projects\/import|projects\/[^/]+\/(?:secrets|settings))\/?$/i.test(location.pathname)) {
+    return <Navigate to="/dashboard" replace />
+  }
   return <Outlet />
 }
 
@@ -35,6 +38,7 @@ export function AppLayout() {
   const location = useLocation()
   const queryClient = useQueryClient()
   const demo = Boolean(auth.bootstrap?.demo_mode)
+  const publicDemo = Boolean(auth.bootstrap?.public_demo)
   const rootRoute = location.pathname.split('/').filter(Boolean)[0] || 'dashboard'
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
@@ -57,12 +61,13 @@ export function AppLayout() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
   useEffect(() => {
+    if (publicDemo) return
     const stream = new EventSource('/api/events')
     stream.onmessage = () => {
       for (const key of ['dashboard', 'issues', 'jobs', 'releases', 'audit', 'clusters', 'project-xray']) queryClient.invalidateQueries({ queryKey: [key] })
     }
     return () => stream.close()
-  }, [queryClient])
+  }, [publicDemo, queryClient])
   function toggleTheme() {
     const next = theme === 'dark' ? 'light' : 'dark'
     setTheme(next)
@@ -74,21 +79,21 @@ export function AppLayout() {
     <aside id="primary-navigation" className={cn('fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-sidebar-raised bg-sidebar text-sidebar-foreground transition-transform duration-[var(--duration-normal)] motion-reduce:transition-none lg:translate-x-0', open ? 'translate-x-0' : '-translate-x-full')} aria-label="Primary navigation">
       <div className="flex h-16 items-center border-b border-sidebar-raised px-5"><Brand inverse /></div>
       <nav className="scroll-cue flex-1 overflow-y-auto px-3 py-5">
-        {navigationGroups.map((group) => <div key={group.label} className="mb-6"><p className="mb-2 px-3 font-mono text-[0.625rem] font-semibold uppercase tracking-[0.16em] text-sidebar-muted">{group.label}</p><div className="grid gap-1">{group.items.map(([to, label, Icon]) => <NavLink key={to} to={to} onClick={() => setOpen(false)} className={({ isActive }) => cn('group flex min-h-10 items-center gap-3 rounded-[var(--radius-sm)] px-3 text-sm font-medium text-sidebar-muted transition-colors duration-[var(--duration-fast)] hover:bg-sidebar-raised hover:text-sidebar-foreground', isActive && 'bg-sidebar-raised text-sidebar-foreground')}><Icon className="size-4.5" aria-hidden="true" /><span className="flex-1">{label}</span><span className="size-1.5 rounded-full bg-accent opacity-0 transition-opacity group-aria-[current=page]:opacity-100" /></NavLink>)}</div></div>)}
+        {navigationGroups.map((group) => <div key={group.label} className="mb-6"><p className="mb-2 px-3 font-mono text-[0.625rem] font-semibold uppercase tracking-[0.16em] text-sidebar-muted">{group.label}</p><div className="grid gap-1">{group.items.filter(([to]) => !publicDemo || !['/integrations', '/settings'].includes(to)).map(([to, label, Icon]) => <NavLink key={to} to={to} onClick={() => setOpen(false)} className={({ isActive }) => cn('group flex min-h-10 items-center gap-3 rounded-[var(--radius-sm)] px-3 text-sm font-medium text-sidebar-muted transition-colors duration-[var(--duration-fast)] hover:bg-sidebar-raised hover:text-sidebar-foreground', isActive && 'bg-sidebar-raised text-sidebar-foreground')}><Icon className="size-4.5" aria-hidden="true" /><span className="flex-1">{label}</span><span className="size-1.5 rounded-full bg-accent opacity-0 transition-opacity group-aria-[current=page]:opacity-100" /></NavLink>)}</div></div>)}
       </nav>
       <div className="border-t border-sidebar-raised p-4">
         {demo && <div className="mb-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-sidebar-raised px-3 py-2 text-xs font-medium text-sidebar-foreground"><FlaskConical className="size-4 text-accent" aria-hidden="true" />Simulated workspace</div>}
-        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">Owner account</p></div><Button variant="ghost" size="sm" className="text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" onClick={toggleTheme} aria-label={`Use ${theme === 'dark' ? 'light' : 'dark'} theme`}>{theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}</Button></div>
+        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">{publicDemo ? 'Public demo' : 'Owner account'}</p></div><Button variant="ghost" size="sm" className="text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" onClick={toggleTheme} aria-label={`Use ${theme === 'dark' ? 'light' : 'dark'} theme`}>{theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}</Button></div>
         {!demo && <Button className="mt-3 w-full border-sidebar-raised bg-transparent text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" variant="secondary" size="sm" onClick={() => auth.signOut()}><LogOut className="size-4" />Sign out</Button>}
       </div>
     </aside>
     {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" aria-label="Close navigation" onClick={() => setOpen(false)} />}
     <div className="lg:pl-72">
       <div className="sticky top-0 z-20 hidden h-16 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}</div></div>
-      {demo && <div className="border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> Actions on the overview change sample state only. No host, registry, or cluster is modified.</div>}
+      {demo && <div className="border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</div>}
       <main id="main-content" tabIndex={-1} className="app-grid min-h-[calc(100vh-4rem)] min-w-0 overflow-x-hidden"><div className="mx-auto min-w-0 max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
     </div>
-    <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
+    <CommandPalette publicDemo={publicDemo} open={commandOpen} onClose={() => setCommandOpen(false)} />
   </div>
 }
 
@@ -100,10 +105,11 @@ const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases
 
 export function ProjectLayout() {
   const { projectId } = useParams()
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
   const query = useQuery({ queryKey: ['project', projectId], queryFn: () => queries.project(projectId) })
   if (query.isLoading) return <LoadingState label="Loading project" />
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
   const project = query.data
   const sourceLabel = project.repository.provider === 'oci' ? project.source_strategy?.image : `${project.repository.owner}/${project.repository.name}`
-  return <div><div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><div className="mb-3 flex items-center gap-2 font-mono text-xs text-muted"><NavLink to="/projects" className="inline-flex min-h-6 items-center hover:text-foreground">Projects</NavLink><ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />{project.group_id && <><NavLink to={`/projects/groups/${project.group_id}`} className="inline-flex min-h-6 items-center break-words hover:text-foreground">{project.group_name}</NavLink><ChevronRight className="size-3.5 shrink-0" aria-hidden="true" /></>}<span className="break-words">{project.name}</span></div><h1 className="text-4xl font-semibold tracking-[-0.04em] sm:text-5xl">{project.name}</h1><p className="mt-3 max-w-[70ch] break-all font-mono text-sm text-muted">{sourceLabel}</p></div><Status value={project.status} /></div><nav className="scroll-cue mb-7 flex gap-1 overflow-x-auto border-b" aria-label="Project sections">{projectTabs.map(([path, label]) => <NavLink key={label} to={`/projects/${projectId}/${path}`} end={path === ''} className={({ isActive }) => cn('min-h-11 shrink-0 border-b-2 border-transparent px-3 text-sm font-medium text-muted transition-colors hover:text-foreground', isActive && 'border-accent text-foreground')}>{label}</NavLink>)}</nav><Outlet context={{ project }} /></div>
+  return <div><div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><div className="mb-3 flex items-center gap-2 font-mono text-xs text-muted"><NavLink to="/projects" className="inline-flex min-h-6 items-center hover:text-foreground">Projects</NavLink><ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />{project.group_id && <><NavLink to={`/projects/groups/${project.group_id}`} className="inline-flex min-h-6 items-center break-words hover:text-foreground">{project.group_name}</NavLink><ChevronRight className="size-3.5 shrink-0" aria-hidden="true" /></>}<span className="break-words">{project.name}</span></div><h1 className="text-4xl font-semibold tracking-[-0.04em] sm:text-5xl">{project.name}</h1><p className="mt-3 max-w-[70ch] break-all font-mono text-sm text-muted">{sourceLabel}</p></div><Status value={project.status} /></div><nav className="scroll-cue mb-7 flex gap-1 overflow-x-auto border-b" aria-label="Project sections">{projectTabs.filter(([path]) => !publicDemo || !['secrets', 'settings'].includes(path)).map(([path, label]) => <NavLink key={label} to={`/projects/${projectId}/${path}`} end={path === ''} className={({ isActive }) => cn('min-h-11 shrink-0 border-b-2 border-transparent px-3 text-sm font-medium text-muted transition-colors hover:text-foreground', isActive && 'border-accent text-foreground')}>{label}</NavLink>)}</nav><Outlet context={{ project }} /></div>
 }

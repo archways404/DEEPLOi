@@ -21,11 +21,13 @@ pub struct Config {
     pub frontend_dist: PathBuf,
     pub setup_token: SecretString,
     pub demo_mode: bool,
+    pub public_demo: bool,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let demo_mode = bool_var("DEPLJ_DEMO_MODE", false)?;
+        let public_demo = bool_var("DEPLJ_PUBLIC_DEMO", false)?;
+        let demo_mode = public_demo || bool_var("DEPLJ_DEMO_MODE", false)?;
         let data_dir = PathBuf::from(var("DEPLJ_DATA_DIR", "./data"));
         let bind = var("DEPLJ_BIND", "0.0.0.0:8080")
             .parse()
@@ -65,6 +67,7 @@ impl Config {
             frontend_dist,
             setup_token: SecretString::from(setup_token),
             demo_mode,
+            public_demo,
         })
     }
 }

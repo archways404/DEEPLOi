@@ -31,9 +31,22 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     init_tracing();
-    let config = Arc::new(Config::from_env()?);
+    let mut config = Config::from_env()?;
+    let demo_directory = config.public_demo.then(tempfile::tempdir).transpose()?;
+    if let Some(directory) = &demo_directory {
+        config.data_dir = directory.path().to_owned();
+        config.database_url = format!(
+            "sqlite://{}?mode=rwc",
+            config.data_dir.join("deplj.db").display()
+        );
+    }
+    let config = Arc::new(config);
     let db = db::connect(&config).await?;
-    let vault = Arc::new(SecretVault::load(&config)?);
+    let vault = Arc::new(if config.public_demo {
+        SecretVault::ephemeral()
+    } else {
+        SecretVault::load(&config)?
+    });
     let (events, _) = tokio::sync::broadcast::channel(512);
     let http = reqwest::Client::builder()
         .user_agent(format!("DEPLj/{}", env!("CARGO_PKG_VERSION")))
@@ -49,7 +62,9 @@ async fn main() -> Result<()> {
         worker_heartbeat: Arc::new(AtomicI64::new(0)),
         telemetry: telemetry::Telemetry::new(),
     };
-    jobs::spawn(state.clone());
+    if !config.public_demo {
+        jobs::spawn(state.clone());
+    }
 
     let index = config.frontend_dist.join("index.html");
     let static_files =
@@ -128,7 +143,8 @@ async fn ready(state: AppState) -> (StatusCode, Json<serde_json::Value>) {
         .await
         .is_ok();
     let worker = state.worker_is_healthy();
-    let status = if database && worker {
+    let ready = database && (worker || state.config.public_demo);
+    let status = if ready {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -136,7 +152,7 @@ async fn ready(state: AppState) -> (StatusCode, Json<serde_json::Value>) {
     (
         status,
         Json(
-            json!({"status":if database && worker{"ready"}else{"not_ready"},"database":database,"worker":worker}),
+            json!({"status":if ready{"ready"}else{"not_ready"},"database":database,"worker":worker}),
         ),
     )
 }

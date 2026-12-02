@@ -7,6 +7,8 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $previousMasterKey = $env:DEPLJ_MASTER_KEY
 $previousSetupToken = $env:DEPLJ_SETUP_TOKEN
 $previousImage = $env:DEPLJ_IMAGE
+$previousPublicUrl = $env:DEPLJ_PUBLIC_URL
+$previousHostAddress = $env:DEPLJ_HOST_ADDRESS
 
 function Assert-ImmutableImageReference {
     param(
@@ -45,11 +47,20 @@ $stacks = @(
 try {
     $env:DEPLJ_MASTER_KEY = 'release-gate-placeholder-master-key'
     $env:DEPLJ_SETUP_TOKEN = 'release-gate-placeholder-setup-token'
-    $env:DEPLJ_IMAGE = $null
+    $env:DEPLJ_IMAGE = 'ghcr.io/archways404/deplj:1.0.0'
+    $env:DEPLJ_PUBLIC_URL = 'https://deploy.example.com'
+    $env:DEPLJ_HOST_ADDRESS = '192.168.1.10'
 
     $evidence = foreach ($stack in $stacks) {
         $composePath = Join-Path $repoRoot $stack.File
-        $images = @(& docker compose --project-directory $repoRoot -f $composePath config --images)
+        $composeArgs = @('compose', '--project-directory', $repoRoot, '-f', $composePath, 'config', '--images')
+        if ($stack.RequireReleaseTag) {
+            $stackYaml = Get-Content -LiteralPath $composePath -Raw
+            if ($stackYaml -notmatch '(?m)^\s+image:\s*"\$\{DEPLJ_IMAGE:\?.+\}"\s*$') {
+                throw "$($stack.Name) must require an explicit DEPLJ_IMAGE"
+            }
+        }
+        $images = @(& docker @composeArgs)
         if ($LASTEXITCODE -ne 0) {
             throw "docker compose config failed for $($stack.Name) with exit code $LASTEXITCODE"
         }
@@ -59,8 +70,8 @@ try {
 
         foreach ($image in $images) {
             Assert-ImmutableImageReference -Image $image -Stack $stack.Name -RequireReleaseTag:$stack.RequireReleaseTag
-            if ($stack.RequireReleaseTag -and $image -notmatch '^ghcr\.io/archways404/deplj[:@]') {
-                throw "$($stack.Name) must point to the DEPLj release workflow's GHCR repository: $image"
+            if ($stack.RequireReleaseTag -and $image -ne $env:DEPLJ_IMAGE) {
+                throw "$($stack.Name) must use the exact DEPLJ_IMAGE supplied by the operator: $image"
             }
             [pscustomobject]@{
                 Stack = $stack.Name
@@ -70,21 +81,23 @@ try {
     }
 
     $releaseWorkflow = Get-Content -LiteralPath (Join-Path $repoRoot '.github/workflows/release.yml') -Raw
-    if ($releaseWorkflow -match '(?m)^\s*type=raw,value=latest\s*$') {
-        throw 'The release workflow publishes the forbidden latest tag'
+    if ($releaseWorkflow -notmatch '(?m)^\s*flavor: latest=false\s*$') {
+        throw 'The release workflow must disable automatic latest tags'
     }
     if ($releaseWorkflow -notmatch 'type=semver,pattern=\{\{version\}\}') {
         throw 'The release workflow must publish the exact semantic version tag'
     }
-    if ($releaseWorkflow -notmatch 'subject-digest:\s*\$\{\{\s*steps\.build\.outputs\.digest\s*\}\}') {
+    if ($releaseWorkflow -notmatch 'subject-digest:\s*\$\{\{\s*steps\.publish\.outputs\.digest\s*\}\}') {
         throw 'The release workflow must attest the immutable build digest'
     }
 
     $evidence | Format-Table -AutoSize
-    Write-Host 'Immutable image gate passed: production stacks use exact version tags or digests, and the release workflow publishes and attests the exact version digest.'
+    Write-Host 'Image gate passed. Installation stacks accept an explicit version pin and the workflow publishes exact tags and supports attestation of the combined digest.'
 }
 finally {
     $env:DEPLJ_MASTER_KEY = $previousMasterKey
     $env:DEPLJ_SETUP_TOKEN = $previousSetupToken
     $env:DEPLJ_IMAGE = $previousImage
+    $env:DEPLJ_PUBLIC_URL = $previousPublicUrl
+    $env:DEPLJ_HOST_ADDRESS = $previousHostAddress
 }

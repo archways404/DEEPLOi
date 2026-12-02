@@ -7,6 +7,35 @@ use sysinfo::{Disks, ProcessesToUpdate, System, get_current_pid};
 
 use crate::{AppState, adapters};
 
+pub fn demo_snapshot() -> Value {
+    let now = chrono::Utc::now();
+    json!({
+        "host":{
+            "cpu_percent":21.4,"memory_used_bytes":2952790016_u64,"memory_total_bytes":8589934592_u64,
+            "process":{"cpu_percent":3.2,"disk_read_bytes":50331648,"disk_written_bytes":12582912}
+        },
+        "database":{
+            "engine":"SQLite","journal_mode":"wal","query_latency_ms":0.42,"pool_size":8,"pool_idle":6,
+            "database_bytes":2097152,"wal_bytes":262144,"page_count":512,"free_pages":12
+        },
+        "containers":{"available":true,"items":[
+            {"name":"launchpad-web","memory":"286 MiB","network_io":"12 MB / 4 MB","block_io":"18 MB / 4 MB"},
+            {"name":"orbit-api","memory":"418 MiB","network_io":"7 MB / 2 MB","block_io":"24 MB / 9 MB"}
+        ]},
+        "traffic":demo_traffic_snapshot(),
+        "observed_at":now
+    })
+}
+
+pub fn demo_traffic_snapshot() -> Value {
+    let now = chrono::Utc::now();
+    json!({"in_flight":1,"total_requests":248,"error_requests":1,"recent":[
+        {"id":"demo-request-3","method":"GET","path":"/api/health","status":200,"duration_ms":4.3,"occurred_at":now},
+        {"id":"demo-request-2","method":"GET","path":"/api/orders","status":503,"duration_ms":68.5,"occurred_at":now - chrono::Duration::seconds(4)},
+        {"id":"demo-request-1","method":"GET","path":"/","status":200,"duration_ms":12.8,"occurred_at":now - chrono::Duration::seconds(8)}
+    ]})
+}
+
 pub async fn snapshot(state: &AppState) -> Result<Value> {
     let host = tokio::task::spawn_blocking(host_snapshot).await??;
     let database = database_snapshot(state).await?;

@@ -22,6 +22,7 @@ import {
   Trash2,
   Waypoints,
 } from "lucide-react";
+import { useAuth } from "../app/providers";
 import { api, downloadApi, queries } from "../lib/api";
 import {
   Button,
@@ -402,6 +403,7 @@ export function IntegrationsPage() {
 }
 
 export function RoutesPage({ embedded = false }) {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const [searchParams] = useSearchParams();
   const focusedRouteId = searchParams.get("focus");
   const routes = useQuery({ queryKey: ["routes"], queryFn: queries.routes });
@@ -463,29 +465,31 @@ export function RoutesPage({ embedded = false }) {
           title={embedded ? "Project routes" : "Routes"}
           description="Desired and observed state remain separate. Only owned resources are reconciled."
         />
-        <Button
-          disabled={!environments.data.items.length}
-          onClick={() => {
-            setForm({
-              ...form,
-              environment_id:
-                form.environment_id || environments.data.items[0]?.id || "",
-              service_name:
-                form.service_name ||
-                environments.data.items[0]?.route_targets?.[0]?.name ||
-                "",
-            });
-            setOpen(true);
-          }}
-        >
-          <Plus className="size-4" />
-          Add route
-        </Button>
+        {!publicDemo && (
+          <Button
+            disabled={!environments.data.items.length}
+            onClick={() => {
+              setForm({
+                ...form,
+                environment_id:
+                  form.environment_id || environments.data.items[0]?.id || "",
+                service_name:
+                  form.service_name ||
+                  environments.data.items[0]?.route_targets?.[0]?.name ||
+                  "",
+              });
+              setOpen(true);
+            }}
+          >
+            <Plus className="size-4" />
+            Add route
+          </Button>
+        )}
       </div>
       <div className="mt-6 grid gap-4">
         {routes.data.items.length ? (
           routes.data.items.map((route) => (
-            <ManagedRouteCard key={route.id} route={route} focused={route.id === focusedRouteId} />
+            <ManagedRouteCard key={route.id} route={route} publicDemo={publicDemo} focused={route.id === focusedRouteId} />
           ))
         ) : (
           <EmptyState
@@ -638,7 +642,7 @@ export function RoutesPage({ embedded = false }) {
   );
 }
 
-function ManagedRouteCard({ route, focused = false }) {
+function ManagedRouteCard({ route, focused = false, publicDemo }) {
   const client = useQueryClient();
   const [preview, setPreview] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -728,26 +732,28 @@ function ManagedRouteCard({ route, focused = false }) {
           </div>
         </details>
       </div>
-      <div className="flex flex-wrap gap-2 lg:justify-end">
-        <Button variant="secondary" size="sm" disabled={manual} loading={previewRoute.isPending} onClick={() => previewRoute.mutate()}>
-          <FileSearch className="size-4" aria-hidden="true" />Preview
-        </Button>
-        <Button size="sm" disabled={manual} loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
-          <RefreshCw className="size-4" aria-hidden="true" />Reconcile
-        </Button>
-        {!manual && <a
-          className="inline-flex min-h-[var(--control-sm)] items-center justify-center rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted"
-          href={`${route.tls_mode === "none" ? "http" : "https"}://${route.domain}${route.path}`}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={`Open ${route.domain}`}
-        >
-          <ExternalLink className="size-4" aria-hidden="true" />
-        </a>}
-        <Button variant="danger" size="sm" onClick={() => setConfirmDelete(true)}>
-          <Trash2 className="size-4" aria-hidden="true" />Remove
-        </Button>
-      </div>
+      {!publicDemo && (
+        <div className="flex flex-wrap gap-2 lg:justify-end">
+          <Button variant="secondary" size="sm" disabled={manual} loading={previewRoute.isPending} onClick={() => previewRoute.mutate()}>
+            <FileSearch className="size-4" aria-hidden="true" />Preview
+          </Button>
+          <Button size="sm" disabled={manual} loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
+            <RefreshCw className="size-4" aria-hidden="true" />Reconcile
+          </Button>
+          {!manual && <a
+            className="inline-flex min-h-[var(--control-sm)] items-center justify-center rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted"
+            href={`${route.tls_mode === "none" ? "http" : "https"}://${route.domain}${route.path}`}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open ${route.domain}`}
+          >
+            <ExternalLink className="size-4" aria-hidden="true" />
+          </a>}
+          <Button variant="danger" size="sm" onClick={() => setConfirmDelete(true)}>
+            <Trash2 className="size-4" aria-hidden="true" />Remove
+          </Button>
+        </div>
+      )}
       <Dialog
         open={Boolean(preview)}
         onClose={() => setPreview(null)}

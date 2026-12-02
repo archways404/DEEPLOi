@@ -29,6 +29,41 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
+test('public demo visitors can simulate a release without a deployment request', async ({ page }) => {
+  await mockDashboard(page, true, true)
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, demo_mode: true, public_demo: true } }))
+  await page.route('**/api/dashboard', (route) => route.fulfill({ json: {
+    demo_mode: true,
+    counts: { projects: 1, active_deployments: 1, failed_jobs: 0, running_jobs: 0, connected_clusters: 0 },
+    recent_releases: [{
+      id: 'demo-release-candidate', project_id: 'demo-project-web', project_name: 'Launchpad',
+      environment_name: 'Production', status: 'ready', commit_sha: '8f4c2e93', created_at: '2026-01-01T10:00:00Z',
+    }],
+  } }))
+  const mutations = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/api/') && request.method() !== 'GET' && path !== '/api/demo/session') {
+      mutations.push(path)
+    }
+  })
+
+  await page.goto('/dashboard')
+  const simulator = page.getByRole('region', { name: 'Release simulator' })
+  const candidate = page.getByRole('link', { name: /Launchpad.*Production/ })
+  await expect(simulator.getByRole('status')).toContainText('Candidate ready')
+  await simulator.getByRole('button', { name: 'Simulate promotion' }).click()
+  await expect(simulator.getByRole('status')).toContainText('Candidate promoted')
+  await expect(candidate).toContainText(/active/i)
+  await simulator.getByRole('button', { name: 'Simulate build failure' }).click()
+  await expect(simulator.getByRole('status')).toContainText('Build failed')
+  await expect(candidate).toContainText(/failed/i)
+  await simulator.getByRole('button', { name: 'Reset scenario' }).click()
+  await expect(simulator.getByRole('status')).toContainText('Candidate ready')
+  await expect(candidate).toContainText(/ready/i)
+  expect(mutations).toEqual([])
+})
+
 test('the command center navigates and starts real workflows from the keyboard', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [] } }))

@@ -4,15 +4,15 @@ This checklist governs the initial DEPLj Connect release. The planned public can
 
 ## Release candidate status
 
-Historical checks below record evidence from earlier candidates. The Linux AMD64 and ARM64 Kubernetes acceptance noted below ran on `36a0665`. The current changes include a new SQLite migration, project and branch variable scopes, and console updates. Before tagging stable, capture fresh evidence on one clean release commit.
+Historical checks below record evidence from earlier candidates. The Linux AMD64 and ARM64 Kubernetes acceptance noted below ran on `36a0665`. Before tagging stable, capture fresh evidence on one clean release commit.
 
 - [ ] Build the final Linux AMD64 and ARM64 images from that commit. Record the commit and each image digest.
 - [ ] Run the required live acceptance on the final images, including fresh owner setup, an upgrade from pre-variable-scope data, and a clean-volume restore with the matching master key.
 - [ ] Deploy a real Docker or Compose workload on the final build and verify project defaults, branch values, environment overrides, and preservation of prior release snapshots.
 - [ ] Repeat the dependency and repository checks on the exact build and align the changelog, install documentation, image references, and release notes.
-- [ ] Verify the registry platform list. The current GitHub release workflow builds on Ubuntu without a platform matrix. Configure and verify ARM64 publication before advertising ARM64 registry support.
+- [ ] Record the registry platform list from a successful run. The workflow builds and smoke-tests Linux AMD64 and ARM64 separately before publishing the combined manifest.
 
-The [release workflow](../.github/workflows/release.yml) currently publishes stable version tags. A public candidate needs its own versioned artifacts or a prerelease workflow. Only mark the stable release ready when the required checks pass on the exact commit being tagged.
+The [release workflow](../.github/workflows/release.yml) publishes main-branch builds and supports versioned release candidates such as `v1.0.0-rc.1`. Mark the stable release ready when the required checks pass on the exact commit being tagged.
 
 ## Automated gates
 
@@ -89,7 +89,7 @@ The [release workflow](../.github/workflows/release.yml) currently publishes sta
 - [x] Backup includes a consistent SQLite snapshot, the exact master key, and stack configuration; a clean-volume restore recovers the owner and decrypts a test integration credential.
 - [x] The persistent Docker configuration volume is classified as secret-bearing, including copied mTLS client keys and possible registry authentication; backup guidance requires encryption, restricted access, and exclusion from support bundles.
 - [x] `/health/live`, `/health/ready`, Settings diagnostics, leased-job recovery, active remote release recovery, log access and redaction, and remote capacity recovery are verified after restart by the disposable lab.
-- [x] Image is pulled by an exact version tag or digest; `latest` is not used. `deploy/Verify-ImmutableImages.ps1` resolves the production, demo, and Portainer stacks, rejects untagged and `latest` references, requires exact semantic versions for production, and verifies that the release workflow publishes the exact version and attests its digest. CI and the tag workflow run the same gate.
+- [x] The installation stacks require an explicit image reference and support exact version tags and digests. `deploy/Verify-ImmutableImages.ps1` checks Compose resolution with a pinned version and verifies that the release workflow disables automatic `latest` tags and publishes exact version tags. CI and the release workflow run the same gate.
 - [x] `CHANGELOG.md`, version fields, Compose image tags, and release notes agree.
 
 Record the Linux distribution, Docker Engine and Compose versions, Nginx UI version, VoidAuth version, commit SHA, image digest, test date, and operator with the release evidence.

@@ -34,4 +34,8 @@ npm --prefix frontend run build
 (cd frontend && npx playwright install chromium && npm run test:e2e)
 ```
 
-The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [release checklist](release-checklist.md) records the evidence required for a release candidate. Maintainers can run `pwsh -File deploy/Verify-ImmutableImages.ps1` to verify the versioned Compose references and release workflow.
+Run `bash deploy/smoke-connect-image.sh IMAGE` to check a local or published image through the Portainer stack. It creates a disposable installation, claims the owner, recreates the container, and verifies that the owner still exists. Maintainers can run `pwsh -File deploy/Verify-ImmutableImages.ps1` to check the Compose image inputs and release settings.
+
+Run `bash deploy/smoke-public-demo.sh IMAGE` to verify guest access, sample data, and rejection of deployment and credential requests in the public demo.
+
+The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [release checklist](release-checklist.md) records the evidence required for a release candidate.

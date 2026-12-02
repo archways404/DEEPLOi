@@ -1357,13 +1357,11 @@ fn bounded(value: &str) -> String {
 }
 
 fn require_inside(root: &Path, relative: &str) -> Result<PathBuf> {
-    let path = root.join(relative);
     let root = root.canonicalize()?;
-    let candidate = if path.exists() {
-        path.canonicalize()?
-    } else {
-        path
-    };
+    let candidate = root
+        .join(relative)
+        .canonicalize()
+        .with_context(|| format!("could not resolve checkout path {relative}"))?;
     if !candidate.starts_with(&root) {
         bail!("path escapes the release workspace");
     }
@@ -1523,10 +1521,15 @@ mod tests {
 
     #[test]
     fn workspace_paths_cannot_escape_the_release_checkout() {
-        let root = tempdir().unwrap();
-        std::fs::write(root.path().join("Dockerfile"), "FROM scratch").unwrap();
-        assert!(require_inside(root.path(), "Dockerfile").is_ok());
-        assert!(require_inside(root.path(), "../outside").is_err());
+        let fixture = tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap().join("checkout");
+        std::fs::create_dir(&root).unwrap();
+        let dockerfile = root.join("Dockerfile");
+        std::fs::write(&dockerfile, "FROM scratch").unwrap();
+        assert_eq!(require_inside(&root, "Dockerfile").unwrap(), dockerfile);
+        assert_eq!(require_inside(&root, ".").unwrap(), root);
+        assert!(require_inside(&root, "missing").is_err());
+        assert!(require_inside(&root, "../outside").is_err());
     }
 
     #[test]

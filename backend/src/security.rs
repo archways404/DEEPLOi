@@ -21,6 +21,12 @@ pub struct SecretVault {
 }
 
 impl SecretVault {
+    pub fn ephemeral() -> Self {
+        Self {
+            cipher: XChaCha20Poly1305::new(&XChaCha20Poly1305::generate_key(&mut OsRng)),
+        }
+    }
+
     pub fn load(config: &Config) -> Result<Self> {
         let key = load_master_key(&config.master_key_file, &config.data_dir)?;
         let cipher = XChaCha20Poly1305::new_from_slice(&key[..]).expect("32-byte key");
