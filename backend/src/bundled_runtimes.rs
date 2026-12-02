@@ -51,20 +51,34 @@ pub(crate) fn service_status(service: &str) -> ServiceStatus {
         Some("stopped") => "stopped",
         Some("failed") => "failed",
         Some("provisioning") => "provisioning",
+        Some("delete_failed") => "delete_failed",
         _ => "unavailable",
     };
     let requested = match read_marker(directory, service, "request").as_deref() {
         Some("running") => Some("running"),
         Some("stopped") => Some("stopped"),
+        Some("deleted") => Some("deleted"),
         _ => None,
     };
     ServiceStatus { state, requested }
 }
 
 pub(crate) fn request_state(service: &str, requested: DesiredState) -> Result<()> {
+    write_request(service, requested.as_str())
+}
+
+pub(crate) fn project_deletion_requested(service: &str) -> bool {
+    read_marker(Path::new(CONTROL_DIR), service, "request").as_deref() == Some("deleted")
+}
+
+pub(crate) fn request_project_deletion(service: &str) -> Result<()> {
+    write_request(service, "deleted")
+}
+
+fn write_request(service: &str, requested: &str) -> Result<()> {
     let directory = Path::new(CONTROL_DIR);
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    writeln!(file, "{}", requested.as_str())?;
+    writeln!(file, "{requested}")?;
     file.persist(directory.join(format!("{service}.request")))?;
     Ok(())
 }

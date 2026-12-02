@@ -91,7 +91,7 @@ try {
     await projectPage.goto(`/projects/groups/${group}`)
     const controls = projectPage.getByRole('region', { name: 'Dedicated k3s cluster' })
     await controls.getByRole('button', { name: 'Create k3s cluster' }).click()
-    return { controls, group, id: `project-k3s-${group}` }
+    return { page: projectPage, controls, group, id: `project-k3s-${group}` }
   }
   const dedicatedContainer = (group) => docker('ps', '-aq', '--filter', `label=io.deplj.bundle=${project}`, '--filter', `label=io.deplj.project-k3s=${group}`)
   async function connectDedicatedCluster({ controls, group, id }) {
@@ -152,7 +152,6 @@ try {
   assert.equal(kubectl(firstContainer, 'get', deployment, '--namespace=deplj-project', '-o', 'name'), deployment)
   assert.equal(kubectl(secondContainer, 'get', deployment, '--namespace=deplj-project', '--ignore-not-found'), '')
 
-
   await first.controls.getByRole('button', { name: 'Stop cluster' }).click()
   await expect.poll(() => dedicatedContainer(first.group), { timeout: 50_000 }).toBe('')
   assert.equal(running(secondContainer), 'true')
@@ -163,6 +162,68 @@ try {
     } catch { return '' }
   }, { timeout: 90_000 }).toBe(deployment)
   console.log('Two project k3s clusters ran independently. An application deployed to its assigned cluster and survived a stop and start.')
+
+  const volumes = (target) => docker('volume', 'ls', '-q').split('\n')
+    .filter((name) => [`${project}-${target.id}-data`, `${project}-${target.id}-node`].includes(name))
+  async function confirmDeletion(target) {
+    await target.controls.getByRole('button', { name: 'Delete cluster', exact: true }).click()
+    const dialog = target.page.getByRole('dialog', { name: 'Delete dedicated k3s cluster?' })
+    await expect(dialog.getByText('This permanently deletes', { exact: false })).toBeVisible()
+    return dialog
+  }
+  async function assertDeleted(target) {
+    await expect(target.controls.getByRole('button', { name: 'Create k3s cluster' })).toBeVisible({ timeout: 60_000 })
+    assert.deepEqual(volumes(target), [])
+    assert.equal(dedicatedContainer(target.group), '')
+    const { items } = await (await client.get('/api/clusters')).json()
+    assert.ok(items.every((cluster) => cluster.id !== target.id))
+  }
+
+  const cancel = await confirmDeletion(first)
+  await cancel.getByRole('button', { name: 'Cancel' }).click()
+  await expect(cancel).toBeHidden()
+  assert.equal(volumes(first).length, 2)
+
+  const assigned = await confirmDeletion(first)
+  await assigned.getByRole('button', { name: 'Delete cluster', exact: true }).click()
+  await expect(assigned.getByText('Reassign every environment using this cluster before removing it', { exact: true })).toBeVisible()
+  await assigned.getByRole('button', { name: 'Cancel' }).click()
+  assert.equal(volumes(first).length, 2)
+
+  const reassign = await client.put(`/api/environments/${environmentId}`, {
+    headers,
+    data: { ...source.initial_environment, cluster_id: 'bundled-local-k3s', kubernetes_namespace: 'deplj-bundled-check' },
+  })
+  assert.ok(reassign.ok(), await reassign.text())
+  const deletable = await confirmDeletion(first)
+  await deletable.getByRole('button', { name: 'Delete cluster', exact: true }).click()
+  await assertDeleted(first)
+  assert.equal(running(secondContainer), 'true')
+  assert.equal(volumes(second).length, 2)
+
+  await second.controls.getByRole('button', { name: 'Stop cluster' }).click()
+  await expect(second.controls.getByRole('button', { name: 'Start cluster' })).toBeVisible({ timeout: 60_000 })
+  assert.equal(volumes(second).length, 2)
+  const holder = docker('create', '--mount', `type=volume,source=${project}-${second.id}-node,target=/held-volume`,
+    docker('inspect', '--format', '{{.Config.Image}}', plane))
+  try {
+    const stopped = await confirmDeletion(second)
+    await stopped.getByRole('button', { name: 'Delete cluster', exact: true }).click()
+    await expect(second.controls.getByText('The controller could not finish deleting', { exact: false })).toBeVisible()
+    const blockedRestart = await client.put(`/api/project-groups/${second.group}/bundled-k3s`, {
+      headers, data: { state: 'running' },
+    })
+    assert.equal(blockedRestart.status(), 409, await blockedRestart.text())
+  } finally {
+    docker('rm', holder)
+  }
+  await assertDeleted(second)
+  assert.equal(running(cluster), 'true')
+
+  await first.controls.getByRole('button', { name: 'Create k3s cluster' }).click()
+  const freshContainer = await connectDedicatedCluster(first)
+  assert.equal(kubectl(freshContainer, 'get', deployment, '--namespace=deplj-project', '--ignore-not-found'), '')
+  console.log('UI deletion blocked assigned clusters, removed running and stopped clusters, retried a busy volume, and permitted clean recreation.')
 } finally {
   await browser.close()
 }
