@@ -426,6 +426,31 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
+test('a source can save a Docker variable on an exact branch scope', async ({ page }) => {
+  await mockDashboard(page)
+  let saved
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/variable-scopes/project/project-1', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/variable-scopes/project/project-1?branch=feature%2Fapi', (route) => route.fulfill({ json: { items: saved ? [{ runtime_name: 'API_URL', use_at_build: false }] : [] } }))
+  await page.route('**/api/variable-scopes/project/project-1/API_URL?branch=feature%2Fapi', (route) => {
+    expect(route.request().method()).toBe('PUT')
+    saved = route.request().postDataJSON()
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/projects/project-1/secrets')
+  await page.getByRole('button', { name: 'Source and branch variables' }).click()
+  await page.getByLabel('Variable branch').fill('feature/api')
+  await page.getByRole('button', { name: 'Open variable scope' }).click()
+  await expect(page.getByRole('heading', { name: 'Branch feature/api' })).toBeVisible()
+  await page.getByLabel('Scoped variable name').fill('API_URL')
+  await page.getByLabel('Scoped variable value').fill('fixture-only')
+  await page.getByRole('button', { name: 'Save scoped variable' }).click()
+  await expect(page.getByText('Variable saved.')).toBeVisible()
+  await expect(page.getByLabel('Scoped variable value')).toHaveValue('')
+  expect(saved).toEqual({ value: 'fixture-only', use_at_build: false })
+})
+
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
@@ -459,8 +484,8 @@ test('a Docker release reviews the selected environment before queueing', async 
     { id: 'dev-env', name: 'Development', auto_deploy: true },
     { id: 'prod-env', name: 'Production', approval_required: true, docker_destination_name: 'Edge Docker', health_path: '/ready', readiness_timeout_seconds: 45 },
   ] } }))
-  await page.route('**/api/environments/dev-env/secrets', (route) => route.fulfill({ json: { items: [{ runtime_name: 'DEV_ONLY' }] } }))
-  await page.route('**/api/environments/prod-env/secrets', (route) => route.fulfill({ json: { items: [{ runtime_name: 'API_TOKEN', use_at_build: false }, { runtime_name: 'BUILD_TOKEN', use_at_build: true }] } }))
+  await page.route('**/api/environments/dev-env/effective-variables', (route) => route.fulfill({ json: { items: [{ runtime_name: 'DEV_ONLY' }] } }))
+  await page.route('**/api/environments/prod-env/effective-variables', (route) => route.fulfill({ json: { items: [{ runtime_name: 'API_TOKEN', use_at_build: false, origin: 'project_branch' }, { runtime_name: 'BUILD_TOKEN', use_at_build: true }] } }))
   await page.route('**/api/projects/project-1/releases', (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { items: [] } })
     queued = route.request().postDataJSON()
@@ -478,6 +503,7 @@ test('a Docker release reviews the selected environment before queueing', async 
   await expect(dialog.getByText('Edge Docker')).toBeVisible()
   await expect(dialog.getByText('/ready (45s timeout)')).toBeVisible()
   await expect(dialog.getByText('API_TOKEN')).toBeVisible()
+  await expect(dialog.getByText(/Runtime \/ Source branch/)).toBeVisible()
   await expect(dialog.getByText('BUILD_TOKEN')).toBeVisible()
   await expect(dialog.getByText('DEV_ONLY')).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: 'Queue release' })).toBeDisabled()

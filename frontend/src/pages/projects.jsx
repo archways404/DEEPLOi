@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useOutletContext, useParams, useSearchParams, Link } from "react-router";
 import { parseEnvironmentImport } from "../lib/environment-import";
+import { ScopedVariables } from "../components/scoped-variables";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1386,20 +1387,22 @@ export function ReleasesPage() {
 }
 
 function ReleaseEnvironmentReview({ environment, projectId }) {
+  const originLabels = { environment: "Environment override", project_branch: "Source branch", group_branch: "Project branch", project_default: "Source default", group_default: "Project default" };
   const variables = useQuery({
-    queryKey: ["environment-secrets", environment.id],
-    queryFn: () => queries.environmentSecrets(environment.id),
+    queryKey: ["effective-variables", environment.id],
+    queryFn: () => queries.effectiveVariables(environment.id),
   });
   return <section className="space-y-3 rounded-[var(--radius-md)] border bg-surface-inset p-4" aria-label="Release configuration">
     <dl className="grid gap-3 text-sm sm:grid-cols-2">
       <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{environment.docker_destination_name || "This DEPLj host"}</dd></div>
       <div><dt className="text-xs text-muted">Readiness check</dt><dd className="mt-1 break-all font-mono text-xs">{environment.health_path || "/health"} ({environment.readiness_timeout_seconds ?? 120}s timeout)</dd></div>
       <div><dt className="text-xs text-muted">Promotion</dt><dd className="mt-1 font-medium">{environment.approval_required || !environment.auto_deploy ? "Manual approval" : "Automatic after readiness checks"}</dd></div>
+      {environment.branch_pattern && <div><dt className="text-xs text-muted">Branch variables</dt><dd className="mt-1 break-all font-mono text-xs">{environment.branch_pattern}</dd></div>}
     </dl>
     <div className="border-t pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Deployment variables</h3><Link to={`/projects/${projectId}/secrets?environment=${encodeURIComponent(environment.id)}`} className="text-xs font-semibold text-accent hover:underline">Manage variables</Link></div>
       {variables.isLoading ? <p className="mt-2 text-xs text-muted" role="status">Loading variable names</p> : variables.error ? <p className="mt-2 text-xs text-warning" role="status">Variable names are unavailable. The release will use the saved configuration.</p> : variables.data.items.length ? (
-        <ul className="mt-2 flex flex-wrap gap-2">{variables.data.items.map((item) => <li key={item.runtime_name} className="break-all rounded border px-2 py-1 text-xs"><code>{item.runtime_name}</code> <span className="text-muted">{item.use_at_build ? "BuildKit secret" : "Runtime"}</span></li>)}</ul>
+        <ul className="mt-2 flex flex-wrap gap-2">{variables.data.items.map((item) => <li key={item.runtime_name} className="break-all rounded border px-2 py-1 text-xs"><code>{item.runtime_name}</code> <span className="text-muted">{item.use_at_build ? "BuildKit secret" : "Runtime"}{originLabels[item.origin] && ` / ${originLabels[item.origin]}`}</span></li>)}</ul>
       ) : <p className="mt-2 text-xs text-muted">No variables configured for this environment.</p>}
     </div>
   </section>;
@@ -1696,6 +1699,7 @@ function releaseElapsed(release) {
 
 export function ProjectSecretsPage() {
   const { project } = useOutletContext();
+  const [showScopes, setShowScopes] = useState(false);
   const [params, setParams] = useSearchParams();
   const environments = useQuery({
     queryKey: ["environments", project.id],
@@ -1712,6 +1716,10 @@ export function ProjectSecretsPage() {
         options={items.map((item) => ({ value: item.id, label: item.name }))}
         onChange={(id) => setParams({ environment: id }, { replace: true })} /></div>}
     </div>
+    {(items.length === 0 || items.some((item) => item.runtime_engine !== "kubernetes")) && <>
+      <Button variant="secondary" size="sm" aria-expanded={showScopes} onClick={() => setShowScopes(!showScopes)}>Source and branch variables</Button>
+      {showScopes && <ScopedVariables scope="project" ownerId={project.id} title="Source and branch variables" />}
+    </>}
     {!selected ? <EmptyState icon={KeyRound} title="Add an environment first"
       action={<Link to={`/projects/${project.id}/environments`} className="inline-flex min-h-9 items-center text-sm font-semibold text-accent">Open environments</Link>} />
       : selected.runtime_engine === "kubernetes" ? <Card>
@@ -1736,6 +1744,7 @@ function EnvironmentVariables({ environment, project }) {
   });
   async function refresh() {
     await client.invalidateQueries({ queryKey: ["environment-secrets", environment.id] });
+    void client.invalidateQueries({ queryKey: ["effective-variables", environment.id] });
     void client.invalidateQueries({ queryKey: ["project-xray", project.id] });
   }
   const save = useMutation({

@@ -28,6 +28,10 @@ An import saves all supplied keys together. New keys are runtime variables, and 
 
 DEPLj encrypts saved values and versions the bindings used by new releases. Use **Shared vault values** to store a project secret and link it to specific environments.
 
+Use **Project variables** on the project page to share defaults across its sources. To set a value for one source, open its **Variables → Source and branch variables**. In either editor, leave **Branch** empty for a default or enter an exact branch name such as `feature/api`. A GitHub push uses the pushed branch, and a manual release from the UI uses the environment’s configured branch. The release review lists the effective variable names and where each comes from.
+
+When a name appears in several scopes, DEPLj uses the environment value first, followed by the source’s branch value, the project’s branch value, the source default, and the project default. Removing a value lets the next matching scope supply it. Existing releases retain their original values. Saved values are write-only in the editors. These scopes apply to Docker and Compose releases.
+
 ### Connect GitHub push events
 
 In source **Settings → GitHub push webhook**, copy the payload URL and set a shared secret in DEPLj and GitHub. Configure GitHub to send push events as `application/json`. A matching Docker or Compose branch can queue a release when the environment uses the push trigger. For Kubernetes, a matching push prepares a review for the exact commit. You apply that review explicitly.

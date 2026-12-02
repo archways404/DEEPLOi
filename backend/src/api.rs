@@ -169,6 +169,15 @@ pub fn router(state: AppState) -> Router {
             "/environments/{id}/variables/{runtime_name}",
             put(store_environment_variable),
         )
+        .route("/variable-scopes/{scope}/{id}", get(list_scoped_variables))
+        .route(
+            "/variable-scopes/{scope}/{id}/{runtime_name}",
+            put(store_scoped_variable).delete(remove_scoped_variable),
+        )
+        .route(
+            "/environments/{id}/effective-variables",
+            get(list_effective_environment_variables),
+        )
         .route("/releases/{id}", get(get_release))
         .route("/releases/{id}/promote", post(promote_release))
         .route("/releases/{id}/rollback", post(rollback_release))
@@ -6111,7 +6120,11 @@ async fn create_release(
     }
     let id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
-    let secret_snapshot = secret_snapshot(&state, &i.environment_id).await?;
+    let branch = i
+        .ref_name
+        .as_deref()
+        .filter(|name| !name.is_empty() && *name != "manual");
+    let secret_snapshot = secret_snapshot(&state, &i.environment_id, branch).await?;
     let result=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await;
     if let Err(error) = result {
@@ -6147,9 +6160,12 @@ async fn create_release(
     ))
 }
 
-async fn secret_snapshot(state: &AppState, environment_id: &str) -> ApiResult<String> {
-    let rows = sqlx::query("SELECT secret_id,runtime_name,use_at_build FROM environment_secret_links WHERE environment_id=? ORDER BY runtime_name")
-        .bind(environment_id).fetch_all(&state.db).await?;
+async fn secret_snapshot(
+    state: &AppState,
+    environment_id: &str,
+    branch: Option<&str>,
+) -> ApiResult<String> {
+    let rows = effective_variable_rows(&state.db, environment_id, branch).await?;
     let snapshot = rows
         .into_iter()
         .map(|row| {
@@ -6439,9 +6455,9 @@ async fn list_secrets(
     require_auth(&headers, &state, false).await?;
     let scope = q.get("scope_id").cloned();
     let rows = if let Some(scope) = scope {
-        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_id=? AND scope_type!='environment_variable' ORDER BY name").bind(scope).fetch_all(&state.db).await?
+        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_id=? AND scope_type NOT IN ('environment_variable','project_variable','group_variable') ORDER BY name").bind(scope).fetch_all(&state.db).await?
     } else {
-        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_type!='environment_variable' ORDER BY scope_type,name").fetch_all(&state.db).await?
+        sqlx::query("SELECT id,scope_type,scope_id,name,key_version,created_at,updated_at,last_used_at FROM secrets WHERE scope_type NOT IN ('environment_variable','project_variable','group_variable') ORDER BY scope_type,name").fetch_all(&state.db).await?
     };
     let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"scope_type":r.get::<String,_>("scope_type"),"scope_id":r.get::<Option<String>,_>("scope_id"),"name":r.get::<String,_>("name"),"key_version":r.get::<i64,_>("key_version"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at"),"last_used_at":r.get::<Option<String>,_>("last_used_at"),"value":"[stored]"})).collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
@@ -6453,9 +6469,12 @@ async fn create_secret(
     axum::Json(i): axum::Json<SecretInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
-    if i.scope_type == "environment_variable" {
+    if matches!(
+        i.scope_type.as_str(),
+        "environment_variable" | "project_variable" | "group_variable"
+    ) {
         return Err(ApiError::bad_request(
-            "Save variables through their environment",
+            "Save deployment variables through their scope",
         ));
     }
     if i.name.trim().is_empty() || i.value.is_empty() {
@@ -6489,7 +6508,7 @@ async fn delete_secret(
 ) -> ApiResult<StatusCode> {
     let user = require_auth(&headers, &state, true).await?;
     let changed =
-        sqlx::query("DELETE FROM secrets WHERE id=? AND scope_type!='environment_variable'")
+        sqlx::query("DELETE FROM secrets WHERE id=? AND scope_type NOT IN ('environment_variable','project_variable','group_variable')")
             .bind(&id)
             .execute(&state.db)
             .await?
@@ -6524,6 +6543,253 @@ fn valid_environment_name(value: &str) -> bool {
     matches!(chars.next(), Some(first) if first == '_' || first.is_ascii_alphabetic())
         && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
         && value.len() <= 128
+}
+
+async fn effective_variable_rows(
+    pool: &sqlx::SqlitePool,
+    environment_id: &str,
+    release_branch: Option<&str>,
+) -> Result<Vec<sqlx::sqlite::SqliteRow>, sqlx::Error> {
+    sqlx::query(
+        "WITH target AS (
+            SELECT e.id, e.project_id, p.group_id,
+                   CASE WHEN substr(COALESCE(?1, e.branch_pattern), 1, 11) = 'refs/heads/'
+                        THEN substr(COALESCE(?1, e.branch_pattern), 12) ELSE COALESCE(?1, e.branch_pattern) END branch
+            FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.id=?2 AND e.runtime_engine='docker'
+        ), candidates AS (
+            SELECT l.secret_id, l.runtime_name, l.use_at_build, 'environment' origin, 5 priority
+            FROM target t JOIN environment_secret_links l ON l.environment_id=t.id
+            UNION ALL
+            SELECT l.secret_id, l.runtime_name, l.use_at_build,
+                   CASE WHEN l.project_id IS NULL THEN 'group' ELSE 'project' END ||
+                   CASE WHEN l.branch='' THEN '_default' ELSE '_branch' END,
+                   CASE WHEN l.branch='' THEN 0 ELSE 2 END +
+                   CASE WHEN l.project_id IS NULL THEN 1 ELSE 2 END
+            FROM target t JOIN deployment_variable_links l
+              ON (l.project_id=t.project_id OR l.group_id=t.group_id) AND (l.branch='' OR l.branch=t.branch)
+        ), ranked AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY runtime_name ORDER BY priority DESC) rank
+            FROM candidates
+        )
+        SELECT r.secret_id,r.runtime_name,r.use_at_build,r.origin,s.updated_at
+        FROM ranked r JOIN secrets s ON s.id=r.secret_id WHERE r.rank=1 ORDER BY r.runtime_name",
+    )
+    .bind(release_branch)
+    .bind(environment_id)
+    .fetch_all(pool)
+    .await
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum VariableScope {
+    Project,
+    ProjectGroup,
+}
+
+impl VariableScope {
+    fn owner_ids(self, id: &str) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::Project => (Some(id), None),
+            Self::ProjectGroup => (None, Some(id)),
+        }
+    }
+
+    fn secret_scope(self) -> &'static str {
+        match self {
+            Self::Project => "project_variable",
+            Self::ProjectGroup => "group_variable",
+        }
+    }
+
+    async fn require_owner(self, db: &mut sqlx::SqliteConnection, id: &str) -> ApiResult<()> {
+        let query = match self {
+            Self::Project => "SELECT 1 FROM projects WHERE id=? AND status!='pending_deletion'",
+            Self::ProjectGroup => "SELECT 1 FROM project_groups WHERE id=?",
+        };
+        let found = sqlx::query_scalar::<_, i64>(query)
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+        if found.is_none() {
+            return Err(ApiError::not_found("Variable scope not found"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct VariableBranch {
+    #[serde(default)]
+    branch: String,
+}
+
+impl VariableBranch {
+    fn normalized(&self) -> ApiResult<&str> {
+        let input = self.branch.trim();
+        let branch = input.strip_prefix("refs/heads/").unwrap_or(input);
+        if (branch.is_empty() && !input.is_empty())
+            || branch.len() > 256
+            || branch
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return Err(ApiError::bad_request("Enter a valid branch name"));
+        }
+        Ok(branch)
+    }
+}
+
+async fn list_scoped_variables(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id)): Path<(VariableScope, String)>,
+    Query(query): Query<VariableBranch>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let branch = query.normalized()?;
+    let mut connection = state.db.acquire().await?;
+    scope.require_owner(&mut connection, &id).await?;
+    let (project_id, group_id) = scope.owner_ids(&id);
+    let rows = sqlx::query(
+        "SELECT l.runtime_name,l.use_at_build,s.updated_at
+         FROM deployment_variable_links l JOIN secrets s ON s.id=l.secret_id
+         WHERE (l.project_id=? OR l.group_id=?) AND l.branch=? ORDER BY l.runtime_name",
+    )
+    .bind(project_id)
+    .bind(group_id)
+    .bind(branch)
+    .fetch_all(&mut *connection)
+    .await?;
+    let items = rows
+        .into_iter()
+        .map(|row| variable_summary(&row))
+        .collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items": items})))
+}
+
+fn variable_summary(row: &sqlx::sqlite::SqliteRow) -> Value {
+    json!({
+        "runtime_name": row.get::<String, _>("runtime_name"),
+        "use_at_build": row.get::<i64, _>("use_at_build") != 0,
+        "updated_at": row.get::<String, _>("updated_at"),
+    })
+}
+
+async fn store_scoped_variable(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id, runtime_name)): Path<(VariableScope, String, String)>,
+    Query(query): Query<VariableBranch>,
+    axum::Json(input): axum::Json<EnvironmentVariableInput>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = query.normalized()?;
+    let use_at_build = input.use_at_build;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    scope.require_owner(&mut transaction, &id).await?;
+    write_scoped_variable(
+        &state,
+        &mut transaction,
+        scope,
+        &id,
+        branch,
+        &runtime_name,
+        input,
+    )
+    .await?;
+    transaction.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "deployment.variable.store",
+        scope.secret_scope(),
+        Some(&id),
+        "success",
+        json!({"runtime_name":runtime_name,"branch":branch,"use_at_build":use_at_build}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn write_scoped_variable(
+    state: &AppState,
+    transaction: &mut sqlx::SqliteConnection,
+    scope: VariableScope,
+    id: &str,
+    branch: &str,
+    runtime_name: &str,
+    input: EnvironmentVariableInput,
+) -> ApiResult<()> {
+    let use_at_build = input.use_at_build;
+    let (nonce, ciphertext) =
+        encrypt_deployment_variable(state, runtime_name, input.value, use_at_build)?;
+    let (project_id, group_id) = scope.owner_ids(id);
+    let secret_id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(&secret_id).bind(scope.secret_scope()).bind(id).bind(&secret_id)
+        .bind(nonce).bind(ciphertext).bind(&now).bind(&now).execute(&mut *transaction).await?;
+    sqlx::query(
+        "INSERT INTO deployment_variable_links(project_id,group_id,branch,runtime_name,secret_id,use_at_build)
+         VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET secret_id=excluded.secret_id,use_at_build=excluded.use_at_build",
+    )
+    .bind(project_id).bind(group_id).bind(branch).bind(runtime_name).bind(&secret_id).bind(use_at_build)
+    .execute(&mut *transaction).await?;
+    Ok(())
+}
+
+async fn remove_scoped_variable(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id, runtime_name)): Path<(VariableScope, String, String)>,
+    Query(query): Query<VariableBranch>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = query.normalized()?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    scope.require_owner(&mut transaction, &id).await?;
+    let (project_id, group_id) = scope.owner_ids(&id);
+    let changed = sqlx::query(
+        "DELETE FROM deployment_variable_links WHERE (project_id=? OR group_id=?) AND branch=? AND runtime_name=?",
+    )
+    .bind(project_id).bind(group_id).bind(branch).bind(&runtime_name)
+    .execute(&mut *transaction).await?.rows_affected();
+    if changed == 0 {
+        return Err(ApiError::not_found("Variable not found"));
+    }
+    transaction.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "deployment.variable.remove",
+        scope.secret_scope(),
+        Some(&id),
+        "success",
+        json!({"runtime_name":runtime_name,"branch":branch}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_effective_environment_variables(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let rows = effective_variable_rows(&state.db, &id, None).await?;
+    let items = rows
+        .iter()
+        .map(|row| {
+            let mut summary = variable_summary(row);
+            summary["origin"] = json!(row.get::<String, _>("origin"));
+            summary
+        })
+        .collect::<Vec<_>>();
+    Ok(axum::Json(json!({"items":items})))
 }
 
 async fn list_environment_secrets(
@@ -6640,6 +6906,29 @@ async fn import_environment_variables(
     Ok(axum::Json(json!({"count":count})))
 }
 
+fn encrypt_deployment_variable(
+    state: &AppState,
+    name: &str,
+    value: String,
+    use_at_build: bool,
+) -> ApiResult<(Vec<u8>, Vec<u8>)> {
+    let value = zeroize::Zeroizing::new(value);
+    if !valid_environment_name(name) {
+        return Err(ApiError::bad_request(
+            "Enter a valid environment variable name",
+        ));
+    }
+    if value.len() > 64 * 1024
+        || value.contains('\0')
+        || (!use_at_build && value.contains(['\n', '\r']))
+    {
+        return Err(ApiError::bad_request(
+            "Use a single-line runtime value up to 64 KiB or an encrypted BuildKit value",
+        ));
+    }
+    Ok(state.vault.encrypt(value.as_bytes())?)
+}
+
 async fn save_environment_variables(
     state: &AppState,
     id: &str,
@@ -6653,26 +6942,13 @@ async fn save_environment_variables(
         use_at_build,
     } in variables
     {
-        let value = zeroize::Zeroizing::new(value);
-        if !valid_environment_name(&name) {
-            return Err(ApiError::bad_request(
-                "Enter a valid environment variable name",
-            ));
-        }
+        let (nonce, ciphertext) =
+            encrypt_deployment_variable(state, &name, value, use_at_build == Some(true))?;
         if !names.insert(name.clone()) {
             return Err(ApiError::bad_request(
                 "Variable names must be unique within an import",
             ));
         }
-        if value.len() > 64 * 1024
-            || value.contains('\0')
-            || (use_at_build != Some(true) && value.contains(['\n', '\r']))
-        {
-            return Err(ApiError::bad_request(
-                "Use a single-line runtime value up to 64 KiB or an encrypted BuildKit value",
-            ));
-        }
-        let (nonce, ciphertext) = state.vault.encrypt(value.as_bytes())?;
         encrypted.push((name, use_at_build, nonce, ciphertext));
     }
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -7951,7 +8227,7 @@ async fn github_webhook(
             ApiError::conflict("Select and validate a source strategy before accepting webhooks")
         })?;
         let source_config_version = project.get::<i64, _>("source_strategy_version");
-        let secret_snapshot = secret_snapshot(&state, &environment_id).await?;
+        let secret_snapshot = secret_snapshot(&state, &environment_id, Some(ref_name)).await?;
         let rid = Uuid::now_v7().to_string();
         let now = Utc::now().to_rfc3339();
         let inserted=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?,?) ON CONFLICT(environment_id,commit_sha,source_config_version) DO NOTHING").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(source_config_version).bind(source_config).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await?;
@@ -8101,6 +8377,93 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn deployment_variables_resolve_from_environment_branch_source_and_group() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO project_groups(id,name,created_at,updated_at) VALUES
+               ('group','Group','now','now'),('private','Other group','now','now');
+             INSERT INTO projects(id,slug,name,group_id,created_at,updated_at) VALUES
+               ('web','web','Web','group','now','now'),
+               ('worker','worker','Worker','group','now','now'),
+               ('other','other','Other','private','now','now');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at) VALUES
+               ('web-dev','web','Development','dev','refs/heads/dev','now','now'),
+               ('web-prod','web','Production','prod','main','now','now'),
+               ('worker-dev','worker','Development','dev','dev','now','now'),
+               ('other-dev','other','Development','dev','dev','now','now');
+             INSERT INTO secrets(id,scope_type,name,nonce,ciphertext,created_at,updated_at) VALUES
+               ('shared','group_variable','shared',X'00',X'01','now','now'),
+               ('branch','group_variable','branch',X'00',X'02','now','now'),
+               ('source','project_variable','source',X'00',X'03','now','now'),
+               ('override','project_variable','override',X'00',X'04','now','now'),
+               ('local','environment_variable','local',X'00',X'05','now','now');
+             INSERT INTO deployment_variable_links(project_id,group_id,branch,runtime_name,secret_id,use_at_build) VALUES
+               (NULL,'group','','API_URL','shared',0),
+               (NULL,'group','dev','API_URL','branch',1),
+               ('web',NULL,'','API_URL','source',0),
+               ('web',NULL,'dev','API_URL','override',0);
+             INSERT INTO environment_secret_links(environment_id,runtime_name,secret_id,use_at_build)
+               VALUES ('web-dev','API_URL','local',0);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (environment, expected, origin, build) in [
+            ("web-dev", "local", "environment", 0),
+            ("web-prod", "source", "project_default", 0),
+            ("worker-dev", "branch", "group_branch", 1),
+        ] {
+            let rows = effective_variable_rows(&pool, environment, None)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].get::<String, _>("secret_id"), expected);
+            assert_eq!(rows[0].get::<String, _>("origin"), origin);
+            assert_eq!(rows[0].get::<i64, _>("use_at_build"), build);
+        }
+        assert!(
+            effective_variable_rows(&pool, "other-dev", None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            effective_variable_rows(&pool, "web-prod", Some("refs/heads/dev"))
+                .await
+                .unwrap()[0]
+                .get::<String, _>("secret_id"),
+            "override"
+        );
+        sqlx::query("DELETE FROM environment_secret_links WHERE environment_id='web-dev'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_variable_rows(&pool, "web-dev", None)
+                .await
+                .unwrap()[0]
+                .get::<String, _>("secret_id"),
+            "override"
+        );
+        sqlx::query("DELETE FROM deployment_variable_links WHERE secret_id='override'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_variable_rows(&pool, "web-dev", None)
+                .await
+                .unwrap()[0]
+                .get::<String, _>("secret_id"),
+            "branch"
+        );
+    }
 
     #[test]
     fn release_pipeline_reports_named_stage_outcomes_and_durations() {

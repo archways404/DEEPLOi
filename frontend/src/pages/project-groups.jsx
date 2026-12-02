@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
+import { ScopedVariables } from '../components/scoped-variables'
 import { formatTime, shortSha } from '../lib/utils'
 
 const linkClass = 'inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted'
@@ -60,6 +61,7 @@ export function ProjectGroupPage() {
   const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
   const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: !demo })
   const [editing, setEditing] = useState(false)
+  const [showVariables, setShowVariables] = useState(false)
   const closeSettings = useCallback(() => setEditing(false), [])
   const [selectedSource, setSelectedSource] = useState('')
   const move = useMutation({
@@ -89,10 +91,12 @@ export function ProjectGroupPage() {
         </div>
         {!demo && <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
+          <Button variant="secondary" aria-expanded={showVariables} onClick={() => setShowVariables(!showVariables)}>Project variables</Button>
           <Link to={importUrl} className={`${linkClass} border-accent bg-accent text-accent-ink hover:bg-accent-strong`}><Plus className="size-4" aria-hidden="true" />Add repository</Link>
         </div>}
       </div>
     </header>
+    {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
 
     <section className="space-y-3" aria-labelledby="project-sources">
       <h2 id="project-sources" className="text-lg font-semibold">Repositories and images</h2>
