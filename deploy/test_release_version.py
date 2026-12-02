@@ -4,6 +4,12 @@ import release_version
 
 
 class ReleaseVersionTest(unittest.TestCase):
+    def test_numbers_development_builds_from_the_source_version(self):
+        self.assertEqual(release_version.development_version("1.0.0", "42"), "1.0.0-dev.42")
+        self.assertEqual(release_version.development_version("2.0.0-rc.1", "43"), "2.0.0-dev.43")
+        with self.assertRaises(ValueError):
+            release_version.development_version("1.0.0", "01")
+
     def test_reads_stable_and_candidate_versions(self):
         for version in ("1.2.3", "2.0.0-rc.1"):
             with self.subTest(version=version):

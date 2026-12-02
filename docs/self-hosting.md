@@ -8,9 +8,12 @@ The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 a
 
 | Reference | Use |
 | --- | --- |
-| `ghcr.io/archways404/deplj:main` | Follow releases promoted from `dev` to `main`. Pull the image again to update. |
-| `ghcr.io/archways404/deplj:<version>` | Install a specific published release. Replace `<version>` with the image tag. |
+| `ghcr.io/archways404/deplj:latest` | Follow stable releases promoted to `main`. The existing `:main` alias follows the same channel. |
+| `ghcr.io/archways404/deplj:dev` | Follow preview builds from `dev`. Use a separate stack and data volumes to try them. |
+| `ghcr.io/archways404/deplj:<version>` | Install a specific published build, such as `1.0.0`, `1.1.0-rc.1`, or `1.0.0-dev.42`. |
 | `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
+
+Find the current stable version in [GitHub Releases](https://github.com/archways404/DEPLj/releases/latest). Find numbered development tags under [GHCR package versions](https://github.com/archways404/DEPLj/pkgs/container/deplj/versions) or in the image workflow summary.
 
 For private packages, authenticate to `ghcr.io` with a GitHub account that has package access and a classic personal access token with `read:packages`. Configure it as a registry credential in Portainer or use `docker login ghcr.io` on the CLI. Public GHCR packages support anonymous pulls. [GitHub Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
@@ -19,7 +22,7 @@ For private packages, authenticate to `ghcr.io` with a GitHub account that has p
 1. Use the repository’s [Compose stack](../compose.yaml). Set the image and installation settings in the shell or your Compose `.env` file.
 
    ```sh
-   export DEPLJ_IMAGE=ghcr.io/archways404/deplj:main
+   export DEPLJ_IMAGE=ghcr.io/archways404/deplj:latest
    export DEPLJ_PUBLIC_URL=https://deploy.example.com
    export DEPLJ_HOST_ADDRESS=192.168.1.10
    ```
@@ -58,7 +61,7 @@ The Docker socket grants root-equivalent authority over its host. Run the contro
 
 1. On a Docker Standalone endpoint, open **Stacks → Add stack → Web editor** and paste the [Portainer stack](../deploy/portainer/compose.yaml). To add DEPLj to an existing stack, copy the `deplj` service under its existing `services` key and add the two named volumes under its existing `volumes` key. A reverse proxy on the same Docker network can use `http://deplj:8080`, which lets you omit the service’s `ports` section.
 2. Under **Environment variables**, enter the values from the [Portainer template](../deploy/portainer/.env.example). Generate a key with `openssl rand -base64 32` and a separate setup token with `openssl rand -hex 32`.
-3. Select your GHCR registry credential if the package is private. Deploy the stack and open your configured URL to create the owner. When updating a stack that uses `:main`, enable the option to pull the image again before redeploying. [Portainer stack documentation](https://docs.portainer.io/user/docker/stacks/add)
+3. Select your GHCR registry credential if the package is private. Deploy the stack and open your configured URL to create the owner. When updating a stack that uses `:latest`, `:main`, or `:dev`, enable the option to pull the image again before redeploying. [Portainer stack documentation](https://docs.portainer.io/user/docker/stacks/add)
 
 | Variable | Value |
 | --- | --- |

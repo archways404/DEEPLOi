@@ -3,6 +3,8 @@ import argparse
 import json
 import re
 import sys
+import tomllib
+from pathlib import Path
 
 NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-rc\.{NUMBER})?")
@@ -13,6 +15,13 @@ def validate_version(value):
     if not VERSION.fullmatch(value):
         raise ValueError("Use a version such as 1.1.0 or 1.1.0-rc.1.")
     return value
+
+
+def development_version(version, run_number):
+    base = validate_version(version).partition("-")[0]
+    if not re.fullmatch(r"[1-9][0-9]*", run_number):
+        raise ValueError("The development build requires a positive workflow run number.")
+    return f"{base}-dev.{run_number}"
 
 
 def pull_request_version(body):
@@ -48,6 +57,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_subparsers(dest="source", required=True)
     source.add_parser("pr")
+    dev = source.add_parser("dev")
+    dev.add_argument("manifest", type=Path)
+    dev.add_argument("run_number")
     tag = source.add_parser("tag")
     tag.add_argument("ref")
     merge = source.add_parser("merge")
@@ -57,6 +69,9 @@ def main():
     try:
         if args.source == "pr":
             version = pull_request_version(json.load(sys.stdin)["pull_request"]["body"])
+        elif args.source == "dev":
+            with args.manifest.open("rb") as manifest:
+                version = development_version(tomllib.load(manifest)["package"]["version"], args.run_number)
         elif args.source == "tag":
             version = validate_version(args.ref.removeprefix("v"))
         else:

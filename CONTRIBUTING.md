@@ -25,6 +25,8 @@ Open feature pull requests into `dev` and promote tested work with a pull reques
 
 On a `dev` → `main` release PR, fill in the template’s `Release version:` line, for example `Release version: 1.1.0`. Use a new version for each release revision. A lightweight check validates the field whenever the PR description changes. Complete the [release checklist](docs/release-checklist.md) before merging.
 
-After the merge, GitHub Actions reads the version from the PR associated with that merge commit. The resulting build reports that version in the console and publishes the exact version, `sha-<full commit SHA>`, and `main` tags. The digest is in the workflow run summary. Other pushes to `main` leave the published image channel alone.
+After the merge, GitHub Actions reads the version from the PR associated with that merge commit. It stamps the console version and publishes the exact version and `sha-<full commit SHA>` tags. For stable releases it also advances `latest` and `main`, and publishes GitHub release notes for the README version badge. The digest is in the workflow run summary. Other pushes to `main` leave the published image channels alone.
 
-Use `1.1.0-rc.1` for a release candidate. An annotated `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-rc.N` Git tag is also a release entry point. Stable releases update the major/minor image alias. BuildKit includes provenance and an SBOM for each platform.
+A push to `dev` builds a preview tagged with the version in `backend/Cargo.toml` and the workflow run number, such as `1.0.0-dev.42`. The `dev` tag follows successful builds at the tip of `dev`. Bump the Cargo version when the development target changes.
+
+Use `1.1.0-rc.1` for a release candidate. An annotated `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-rc.N` Git tag is also an entry point for publishing a versioned image. Stable builds update the major/minor image alias. BuildKit includes provenance and an SBOM for each platform.

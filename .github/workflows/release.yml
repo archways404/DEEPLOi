@@ -2,7 +2,7 @@ name: Release image
 
 on:
   push:
-    branches: [main]
+    branches: [dev, main]
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
@@ -32,7 +32,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/dev ]]; then
+            version=$(python3 deploy/release_version.py dev backend/Cargo.toml "$GITHUB_RUN_NUMBER")
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version=$(python3 deploy/release_version.py tag "$GITHUB_REF_NAME")
           else
             version=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
@@ -100,7 +102,7 @@ jobs:
           bash deploy/smoke-connect-image.sh "$IMAGE@$DIGEST" "$VERSION"
           bash deploy/smoke-public-demo.sh "$IMAGE@$DIGEST"
       - name: Export the Linux AMD64 Full preview bundle
-        if: matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64' && github.ref != 'refs/heads/dev'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -109,14 +111,14 @@ jobs:
           build-args: DEPLJ_VERSION=${{ needs.prepare.outputs.version }}
           outputs: type=local,dest=${{ runner.temp }}/deplj-full
       - name: Archive the Full bundle with executable modes
-        if: matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64' && github.ref != 'refs/heads/dev'
         run: |
           cd "$RUNNER_TEMP/deplj-full"
           sha256sum -c deploy/full/bundle.sha256
           test -x deploy/full/install.sh
           tar -czf "$RUNNER_TEMP/deplj-full-linux-amd64.tar.gz" .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64' && github.ref != 'refs/heads/dev'
         with:
           name: deplj-full-${{ needs.prepare.outputs.version }}-linux-amd64
           path: ${{ runner.temp }}/deplj-full-linux-amd64.tar.gz
@@ -140,6 +142,10 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    outputs:
+      stable: ${{ steps.channels.outputs.stable }}
+      image: ${{ steps.registry.outputs.image }}
+      digest: ${{ steps.publish.outputs.digest }}
     concurrency:
       group: ghcr-version-${{ needs.prepare.outputs.version }}
       cancel-in-progress: false
@@ -151,6 +157,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
       - id: registry
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -205,6 +213,7 @@ jobs:
             [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]
           '
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          printf 'Versioned image: `%s:%s`\n\n' "$IMAGE" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
           printf 'Image for both Linux architectures: `%s@%s`\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
         # GitHub artifact attestations on private repositories require GitHub Enterprise Cloud.
@@ -213,15 +222,64 @@ jobs:
           subject-name: ${{ steps.registry.outputs.image }}
           subject-digest: ${{ steps.publish.outputs.digest }}
           push-to-registry: true
-      - name: Advance the main image channel
-        if: github.ref == 'refs/heads/main'
+      - id: channels
+        name: Advance the image channel
+        if: github.ref_type == 'branch'
         env:
           IMAGE: ${{ steps.registry.outputs.image }}
           DIGEST: ${{ steps.publish.outputs.digest }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
-          if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
-            docker buildx imagetools create --tag "$IMAGE:main" "$IMAGE@$DIGEST"
+          if [[ "$GITHUB_REF_NAME" == dev ]]; then
+            dev_sha=$(git ls-remote --exit-code origin refs/heads/dev | cut -f1)
+            if [[ "$dev_sha" == "$GITHUB_SHA" ]]; then
+              docker buildx imagetools create --tag "$IMAGE:dev" "$IMAGE@$DIGEST"
+            fi
+            exit 0
+          fi
+          if [[ "$VERSION" == *-* ]]; then
+            exit 0
+          fi
+          if docker buildx imagetools inspect --raw "$IMAGE:latest" > channel.json 2> registry-error.log; then
+            previous=$(jq -er '.annotations["org.opencontainers.image.revision"]' channel.json)
+            if ! git merge-base --is-ancestor "$previous" HEAD; then
+              echo 'Latest already points to a newer or unrelated release. The exact version tag is available.'
+              exit 0
+            fi
+          elif ! grep -qiE 'not found|manifest unknown' registry-error.log; then
+            cat registry-error.log >&2
+            exit 1
+          fi
+          docker buildx imagetools create --tag "$IMAGE:latest" --tag "$IMAGE:main" "$IMAGE@$DIGEST"
+          echo 'stable=true' >> "$GITHUB_OUTPUT"
+
+  github-release:
+    needs: [prepare, publish]
+    if: needs.publish.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Publish stable release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.prepare.outputs.version }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          refs=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          if [[ -n "$refs" ]]; then
+            target=$(awk -v ref="refs/tags/$TAG" '$2 == ref { direct = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : direct) }' <<< "$refs")
+            if [[ "$target" != "$GITHUB_SHA" ]]; then
+              echo "Git tag $TAG already points to a different commit." >&2
+              exit 1
+            fi
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest
           else
-            echo 'A newer commit is on main. The commit-specific image is available.'
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$TAG" --latest --generate-notes \
+              --notes "Container image: \`$IMAGE@$DIGEST\`"
           fi

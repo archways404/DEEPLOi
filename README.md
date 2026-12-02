@@ -3,6 +3,7 @@
   <h1>DEPLj</h1>
   <p><strong>A deployment engine for simpler self-hosting.</strong></p>
   <p>Deploy from Git or container images to your own Docker hosts and Kubernetes clusters. Manage environments, check release health, and roll back from one place.</p>
+  <p><a href="https://github.com/archways404/DEPLj/releases/latest"><img src="https://img.shields.io/github/v/release/archways404/DEPLj?label=latest%20stable&amp;color=2563EB" alt="Latest stable release"></a></p>
   <p>
     <a href="#quick-start"><img src="https://img.shields.io/badge/Quick%20start-2563EB?style=for-the-badge" alt="Quick start"></a>
     <a href="https://deplj-demo.k14net.org"><img src="https://img.shields.io/badge/Live%20demo-334155?style=for-the-badge" alt="Live demo"></a>
@@ -57,7 +58,7 @@ volumes:
 Under **Environment variables**, enter these values or save them to a private `.env` file and choose **Load variables from .env file**. Replace the example URL and IPv4 with the console URL and Docker host address you actually use. [Download the environment template](deploy/portainer/.env.example).
 
 ```dotenv
-DEPLJ_IMAGE=ghcr.io/archways404/deplj:main
+DEPLJ_IMAGE=ghcr.io/archways404/deplj:latest
 DEPLJ_PUBLIC_URL=https://deploy.example.com
 DEPLJ_HOST_ADDRESS=192.168.1.10
 DEPLJ_MASTER_KEY=
@@ -74,7 +75,7 @@ Fill in `DEPLJ_MASTER_KEY` with the output of `openssl rand -base64 32` and `DEP
 
 Deploy the stack and route your HTTPS reverse proxy to the published host port, which defaults to `8080`. Set `DEPLJ_PUBLISH_PORT` to change it. Open your configured URL and enter the setup token to create the owner account.
 
-The image supports Linux AMD64 and ARM64. For pinned releases, file-backed credentials, or adding DEPLj to an existing stack, see the [self-hosting guide](docs/self-hosting.md).
+The image supports Linux AMD64 and ARM64. Use `:latest` for stable releases or `:dev` for development builds. Each build also has an exact tag, such as `:1.0.0` or `:1.0.0-dev.42`. To update a floating tag in Portainer, enable image re-pulling when redeploying. [Image tags and installation options](docs/self-hosting.md#choose-an-image).
 
 ## Screenshots
 
