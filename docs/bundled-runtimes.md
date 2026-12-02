@@ -47,6 +47,27 @@ Keep both **Download** and **Manifest** off the host alongside your separate DEP
 
 **Restore** validates the archive checksum and requires the original bundled k3s image and project. DEPLj saves an encrypted copy of the current data, stages the restored volumes, and switches to them after the restored Kubernetes API reports readiness. A stopped cluster is left stopped after verification. Restoring to a project after its cluster was deleted starts the restored cluster. Use **Connect cluster** or **Reconnect cluster** to check DEPLj’s credentials after the restore. A cluster backup does not restore DEPLj environment assignments or external storage.
 
+### Schedule off-host backups
+
+Create a private S3-compatible bucket and give DEPLj a credential that can list, upload, read, and delete objects under the bucket’s `deplj/` prefix. Keep the bucket and age key on separate failure domains from the cluster host. Configure the bundled stack with the existing `DEPLJ_PROJECT_BACKUP_AGE_KEY` and these values.
+
+```dotenv
+DEPLJ_PROJECT_BACKUP_BUCKET=example-deplj-backups
+DEPLJ_PROJECT_BACKUP_S3_PROVIDER=Other
+DEPLJ_PROJECT_BACKUP_S3_ENDPOINT=https://object-storage.example.com
+DEPLJ_PROJECT_BACKUP_S3_REGION=
+DEPLJ_PROJECT_BACKUP_S3_ACCESS_KEY_ID=
+DEPLJ_PROJECT_BACKUP_S3_SECRET_ACCESS_KEY=
+```
+
+For AWS S3 set the provider to `AWS` and set the bucket’s region. Keep these values in a private environment file or in Portainer stack variables.
+
+Go to **Dedicated k3s cluster → Backups → Configure schedule**. Choose a daily start hour in UTC and how many successful scheduled copies to keep. DEPLj starts within the following hour. It waits for active application deployments to finish and skips the window if they or an unavailable cluster prevent a safe start. **Run scheduled backup now** lets you verify the configuration once before relying on the schedule.
+
+DEPLj uploads the encrypted archive first and the manifest second to `deplj/<project-id>/scheduled/`. If an upload fails, DEPLj keeps the encrypted local copy and retries it without stopping the cluster again. It removes older scheduled copies from the configured destination and then from local storage after newer uploads succeed. Manual backups and pre-restore copies stay in the local library. A bucket policy or object lock can prevent deletion, and bucket versioning may retain older object versions.
+
+Check the latest successful upload in **Backups**. Failed, missed, or blocked runs appear under **Issues → Backups** while DEPLj is available.
+
 ## Host access
 
 Use the stack on a Docker host you administer. The engines run in privileged service containers. The runtime controller mounts the outer Docker socket and uses it to control the two bundled Compose services and provision labeled k3s containers for projects. Dedicated Kubernetes APIs stay on the stack network. The clusters share the Docker host and its resources. DEPLj itself connects to the bundled Docker socket and the private k3s endpoint. The standard [Connect stack](self-hosting.md) remains available for an existing engine or cluster.

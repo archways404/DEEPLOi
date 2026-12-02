@@ -109,6 +109,7 @@ while true; do
       uuid_valid "$operation" || continue
       case "$action" in
         backup) [ -z "$backup" ] || continue ;;
+        scheduled) printf '%s' "$backup" | grep -Eq '^[0-9]{1,12}$' || continue ;;
         restore) uuid_valid "$backup" || continue ;;
         *) continue ;;
       esac
@@ -118,6 +119,20 @@ while true; do
       break
     done
   fi
+
+  for marker in project-k3s-*.backup.prune; do
+    [ -f "$marker" ] || continue
+    scope=${marker%.backup.prune}
+    old_id=${scope##*.}
+    service=${scope%.*}
+    group=${service#project-k3s-}
+    uuid_valid "$group" && uuid_valid "$old_id" || continue
+    [ ! -f "$service.backup.request" ] || continue
+    archived="$BACKUP_ROOT/$group/$old_id"
+    if [ ! -f "$archived.json" ] || jq -e --arg id "$old_id" --arg group "$group"       '.kind == "scheduled" and .id == $id and .project_id == $group' "$archived.json" >/dev/null; then
+      rm -f "$archived.tar.gz.age" "$archived.json" "$marker"
+    fi
+  done
 
   for request in project-k3s-*.request; do
     [ -f "$request" ] || continue

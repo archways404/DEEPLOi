@@ -172,6 +172,11 @@ run_restore() {
 }
 
 run_backup_operation() {
+  if [ "$action" = scheduled ] && [ "$(date +%s)" -ge "$backup" ]; then
+    set_backup_status failed "The backup missed its maintenance window."
+    rm -f "$job"
+    return
+  fi
   set -o pipefail
   library="$BACKUP_ROOT/$suffix"
   if ! mkdir -p "$library"; then
@@ -184,8 +189,10 @@ run_backup_operation() {
   external_volumes=$(external_storage_count) || external_volumes=null
   if [ -z "${recipient:-}" ]; then
     set_backup_status failed "The backup encryption key is unavailable."
-  elif [ "$action" = backup ]; then
-    if quiesce_project && save_backup "$operation" "$(active_volume_prefix)" "$external_volumes" manual; then
+  elif [ "$action" = backup ] || [ "$action" = scheduled ]; then
+    kind=manual
+    if [ "$action" = scheduled ]; then kind=scheduled; fi
+    if quiesce_project && save_backup "$operation" "$(active_volume_prefix)" "$external_volumes" "$kind"; then
       set_backup_status succeeded
     else
       set_backup_status failed "The cluster could not be copied. Check the controller and available disk space."

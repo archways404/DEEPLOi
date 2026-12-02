@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { formatTime } from '../lib/utils'
+import { ProjectBackupSchedule } from './project-backup-schedule'
 import { Button, Dialog, ErrorState, Status } from './ui'
 
 const downloadStyle = 'inline-flex min-h-9 items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-muted'
@@ -52,7 +53,7 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
     {items.length > 0 ? <ul className="divide-y rounded-[var(--radius-sm)] border">
       {items.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
         <div className="min-w-0">
-          <p className="text-sm font-semibold">{formatTime(item.created_at)}{item.kind === 'recovery' && ' (pre-restore copy)'}</p>
+          <p className="text-sm font-semibold">{formatTime(item.created_at)}{item.kind === 'recovery' && ' (pre-restore copy)'}{item.kind === 'scheduled' && ' (scheduled)'}</p>
           <p className="break-all text-xs text-muted">{item.image.split('@')[0]} / {new Intl.NumberFormat(undefined, { style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 }).format(item.size / 1_000_000)}</p>
           {item.external_volumes !== 0 && <p className="mt-1 text-xs text-muted">
             {item.external_volumes == null ? 'External storage could not be checked. Back it up separately.' : `${item.external_volumes} volume(s) outside default local-path storage need separate backups.`}
@@ -67,6 +68,7 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
         </div>
       </li>)}
     </ul> : data?.image && <p className="text-sm text-muted">No backups yet. Creating one briefly stops this cluster.</p>}
+    <ProjectBackupSchedule path={path} data={data} created={created} onChange={onChange} />
     <Dialog open={Boolean(backup)} onClose={close} title="Restore dedicated k3s cluster?"
       description="Restore replaces the cluster’s Kubernetes state and default local-path data with this backup."
       destructive actions={<>

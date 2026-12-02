@@ -57,6 +57,7 @@ pub(crate) fn announce_queued(state: &AppState, id: &str) {
 }
 
 pub fn spawn(state: AppState) {
+    crate::project_backup_scheduler::spawn(state.clone());
     tokio::spawn(async move {
         let worker_id = format!("worker-{}", Uuid::new_v4());
         loop {

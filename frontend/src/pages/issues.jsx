@@ -18,6 +18,7 @@ const categories = [
   ['route', 'Routes'],
   ['cluster', 'Clusters'],
   ['job', 'Jobs'],
+  ['backup', 'Backups'],
 ]
 
 const kindIcons = { release: GitCommit, runtime: Container, route: Route, cluster: CloudCog, job: Activity }
