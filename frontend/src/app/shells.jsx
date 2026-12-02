@@ -69,12 +69,13 @@ export function AppLayout() {
     const onKeyDown = (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        if (!commandOpen && document.querySelector('.workspace-dialog:modal')) return
         setCommandOpen((value) => !value)
       }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [commandOpen])
   useEffect(() => {
     if (publicDemo) return
     const stream = new EventSource('/api/events')

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useId, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Unplug, Workflow } from 'lucide-react'
@@ -354,13 +354,38 @@ function ManagedHostDialog({ open, initialAddress, onClose, onRegistered }) {
 }
 
 function ConnectClusterDialog({ open, onClose, method, setMethod, form, setForm, save }) {
-  return <Dialog open={open} onClose={onClose} title="Connect a Kubernetes control plane" description="Connect external infrastructure with an embedded token or client certificate. DEPLj encrypts the credential and never returns it through the API." size="lg" actions={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={save.isPending} disabled={!form.name || !form.kubeconfig} onClick={() => save.mutate()}>Validate and connect</Button></>}>
-    <div className="grid gap-5"><div role="radiogroup" aria-label="Cluster connection method" className="grid grid-cols-2 gap-2">{[['k3s','Connect k3s'],['generic','Existing cluster']].map(([value,label]) => <button key={value} type="button" role="radio" aria-checked={method === value} onClick={() => { setMethod(value); setForm((current) => ({ ...current, provider: 'kubernetes', distribution: value })) }} className={cn('flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm font-semibold transition-colors', method === value ? 'border-accent bg-accent-soft text-accent-strong' : 'bg-surface hover:bg-surface-muted')}>{label}{method === value && <Check className="size-4" aria-hidden="true" />}</button>)}</div>
-      {method === 'k3s' && <K3sGuide />}
-      <div className="grid items-start gap-4 sm:grid-cols-2"><Input label="Cluster name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /><Input label="Kubeconfig context" placeholder="Use current-context" value={form.context_name} onChange={(event) => setForm({ ...form, context_name: event.target.value })} hint="Leave blank to use current-context." /><Input label="Default namespace" value={form.default_namespace} onChange={(event) => setForm({ ...form, default_namespace: event.target.value })} /><div className="rounded-[var(--radius-sm)] border bg-surface-inset px-3 py-3"><p className="text-xs font-semibold">Endpoint detected automatically</p><p className="mt-1 text-[0.6875rem] leading-5 text-muted">The selected context supplies the HTTPS API server and authentication mode.</p></div></div>
-      <Textarea label="Kubeconfig" className="min-h-44" value={form.kubeconfig} onChange={(event) => setForm({ ...form, kubeconfig: event.target.value })} placeholder={'apiVersion: v1\nclusters:\n  - cluster: ...'} hint="Embedded token or client-certificate-data/client-key-data only. Exec plugins, auth-provider plugins, file references, proxy URLs, and insecure TLS are rejected." />
-      {save.error && <ErrorState error={save.error} />}
-    </div>
+  const formId = useId()
+  const canConnect = Boolean(form.name.trim() && form.kubeconfig.trim()) && !save.isPending
+  const dismiss = () => { if (!save.isPending) onClose() }
+  return <Dialog open={open} onClose={dismiss} title="Connect a Kubernetes control plane" description="Connect a running cluster using its kubeconfig. DEPLj encrypts the connection credential." size="lg" actions={<><Button type="button" variant="secondary" onClick={dismiss} disabled={save.isPending}>Cancel</Button><Button type="submit" form={formId} loading={save.isPending} disabled={!canConnect}>Validate and connect</Button></>}>
+    <form id={formId} onSubmit={(event) => { event.preventDefault(); if (canConnect) save.mutate() }}>
+      <fieldset disabled={save.isPending} className="grid min-w-0 gap-4">
+        <fieldset className="grid min-w-0 grid-cols-2 gap-2">
+          <legend className="sr-only">Cluster connection method</legend>
+          {[['k3s', 'Connect k3s'], ['generic', 'Existing cluster']].map(([value, label]) => (
+            <label key={value} className={cn('relative flex min-h-11 items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-3 text-sm font-semibold has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--focus)]', method === value ? 'border-accent bg-accent-soft text-accent-strong' : 'bg-surface hover:bg-surface-muted')}>
+              <input type="radio" name="cluster-method" value={value} checked={method === value}
+                className="absolute inset-0 size-full cursor-pointer opacity-0" onChange={() => {
+                  setMethod(value)
+                  setForm((current) => ({ ...current, provider: 'kubernetes', distribution: value }))
+                }} />
+              {label}{method === value && <Check className="size-4 shrink-0" aria-hidden="true" />}
+            </label>
+          ))}
+        </fieldset>
+        {method === 'k3s' && <details className="rounded-[var(--radius-sm)] border bg-surface-inset">
+          <summary className="cursor-pointer rounded-[var(--radius-sm)] px-3 py-2.5 text-sm font-semibold">Need to install k3s first?</summary>
+          <K3sGuide />
+        </details>}
+        <div className="grid items-start gap-4 sm:grid-cols-2">
+          <Input label="Cluster name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          <Input label="Kubeconfig context" placeholder="Use current-context" value={form.context_name} onChange={(event) => setForm({ ...form, context_name: event.target.value })} hint="Leave blank to use current-context." />
+          <Input label="Default namespace" value={form.default_namespace} onChange={(event) => setForm({ ...form, default_namespace: event.target.value })} />
+        </div>
+        <Textarea label="Kubeconfig" className="min-h-44" value={form.kubeconfig} onChange={(event) => setForm({ ...form, kubeconfig: event.target.value })} placeholder={'apiVersion: v1\nclusters:\n  - cluster: ...'} hint="Embedded token or client certificate and key required. Exec plugins and credential file references are unsupported." />
+        {save.error && <ErrorState error={save.error} />}
+      </fieldset>
+    </form>
   </Dialog>
 }
 
@@ -372,5 +397,5 @@ function K3sGuide() {
     { label: 'Read the kubeconfig', value: "sudo sed 's/127.0.0.1/SERVER_IP/' /etc/rancher/k3s/k3s.yaml" },
   ]
   async function copy(index, value) { await navigator.clipboard.writeText(value); setCopied(index); window.setTimeout(() => setCopied(null), 1600) }
-  return <div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><TerminalSquare className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><p className="text-sm font-semibold">Three reviewed host steps</p><p className="mt-1 text-xs leading-5 text-muted">Run these on the Linux server over SSH. DEPLj does not execute them remotely.</p></div></div><ol className="mt-4 grid gap-3">{commands.map((command, index) => <li key={command.label}><p className="mb-1.5 text-xs font-medium text-muted">{index + 1}. {command.label}</p><div className="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised p-2"><code className="scroll-cue min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-1 font-mono text-[0.6875rem]">{command.value}</code><Button variant="ghost" size="sm" aria-label={`Copy ${command.label}`} onClick={() => copy(index, command.value)}>{copied === index ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}</Button></div></li>)}</ol></div>
+  return <div className="border-t p-3"><p className="text-xs leading-5 text-muted">Run these commands on the Linux server over SSH.</p><ol className="mt-3 grid gap-3">{commands.map((command, index) => <li key={command.label}><p className="mb-1.5 text-xs font-medium text-muted">{index + 1}. {command.label}</p><div className="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised p-2"><code className="scroll-cue min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-1 font-mono text-[0.6875rem]">{command.value}</code><Button type="button" variant="ghost" size="sm" aria-label={`Copy ${command.label}`} onClick={() => copy(index, command.value)}>{copied === index ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}</Button></div></li>)}</ol></div>
 }
