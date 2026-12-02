@@ -99,6 +99,45 @@ try {
     assert.equal(deployed.drift_state.status, 'clear')
     assert.ok(deployed.drift_state.resources.every((resource) => resource.managed_by_deplj))
     assert.equal(kubectl('get', '-n', namespace, 'service/home-status-app', '-o', 'jsonpath={.spec.type}'), 'ClusterIP')
+
+    await planner.getByRole('button', { name: /app scaling mode Single instance/ }).click()
+    await planner.getByRole('option', { name: /^Fixed replicas/ }).getByRole('button').click()
+    await planner.getByRole('spinbutton', { name: 'Replicas', exact: true }).fill('2')
+    await planner.getByRole('button', { name: 'Update app' }).click()
+    await expect(planner.getByText('Fixed · 2')).toBeVisible()
+    const scaled = page.waitForResponse((response) => response.url().endsWith(`/${connectionId}/applications/apply`))
+    await apply.click()
+    const scaleResult = await scaled
+    assert.ok(scaleResult.ok(), `Queue reviewed scaling change (HTTP ${scaleResult.status()})`)
+    const { job_id: scaleJob } = await scaleResult.json()
+    await expect.poll(async () => {
+      const item = await application()
+      return item?.job_id === scaleJob && item.status
+    }, { timeout: 135_000, intervals: [500, 1000, 2500] }).toBe('ready')
+    assert.equal(kubectl('get', '-n', namespace, 'deployment/home-status-app', '-o', 'jsonpath={.status.readyReplicas}'), '2')
+
+    let expectedReplicas = '2'
+    if (process.env.DEPLJ_GUIDED_HPA === '1') {
+      await planner.getByRole('button', { name: /app scaling mode Fixed replicas/ }).click()
+      await planner.getByRole('option', { name: /^Automatic scaling/ }).getByRole('button').click()
+      await planner.getByRole('spinbutton', { name: 'Minimum replicas', exact: true }).fill('2')
+      await planner.getByRole('spinbutton', { name: 'Maximum replicas', exact: true }).fill('3')
+      await expect(planner.getByRole('spinbutton', { name: 'CPU target (%)', exact: true })).toHaveValue('')
+      await planner.getByRole('spinbutton', { name: 'Memory target (%)', exact: true }).fill('1')
+      await planner.getByRole('textbox', { name: 'Memory request', exact: true }).fill('64Mi')
+      await planner.getByRole('button', { name: 'Update app' }).click()
+      await expect(planner.getByText('Automatic · 2 to 3')).toBeVisible()
+      const autoQueued = page.waitForResponse((response) => response.url().endsWith(`/${connectionId}/applications/apply`))
+      await apply.click()
+      assert.ok((await autoQueued).ok(), 'Queue the memory-only autoscaling policy')
+      await expect.poll(() => kubectl('get', '-n', namespace, 'hpa/home-status-app', '--ignore-not-found', '-o', 'jsonpath={.spec.metrics[*].resource.name}'),
+        { timeout: 60_000, intervals: [1000, 2500] }).toBe('memory')
+      await expect.poll(() => kubectl('get', '-n', namespace, 'deployment/home-status-app', '-o', 'jsonpath={.status.readyReplicas}'),
+        { timeout: 150_000, intervals: [1000, 3000] }).toBe('3')
+      expectedReplicas = '3'
+      console.log('The memory-only HPA raised the deployment to three ready replicas.')
+    }
+
     await planner.getByRole('button', { name: 'Close', exact: true }).click()
     const row = page.locator('article').filter({ has: page.getByRole('heading', { name: appName, exact: true }) })
     await expect(row.getByText('Ready', { exact: true })).toBeVisible()
@@ -106,8 +145,8 @@ try {
     const disconnect = await api.delete(`/api/clusters/${connectionId}`, { headers })
     assert.ok(disconnect.ok(), 'Disconnect the temporary connection after rollout')
     connectionId = null
-    assert.equal(kubectl('get', '-n', namespace, 'deployment/home-status-app', '-o', 'jsonpath={.status.readyReplicas}'), '1')
-    console.log('Guided k3s deployment reached Ready with verified field ownership. Disconnect preserved the workload.')
+    assert.equal(kubectl('get', '-n', namespace, 'deployment/home-status-app', '-o', 'jsonpath={.status.readyReplicas}'), expectedReplicas)
+    console.log('Guided k3s fixed scaling reached two ready replicas. Disconnect preserved the workload.')
   } finally {
     if (connectionId) await api.delete(`/api/clusters/${connectionId}`, { headers })
   }

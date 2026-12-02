@@ -40,6 +40,8 @@ npm run test:acceptance:kubernetes-ui
 
 Run the guided deployment gate from the same directory with `npm run test:acceptance:guided-kubernetes`. It adds a temporary Connect connection to the lab, proves the missing-namespace error, deploys a digest-pinned non-root HTTP container, and checks Kubernetes field ownership. It disconnects the temporary connection and verifies that the workload still runs before removing its own namespace. For a native loopback control plane, set `DEPLJ_GUIDED_K3S_ADDRESS` to the lab's published k3s address.
 
+The guided gate also changes the running component from one to two fixed replicas through the planner. With Metrics Server healthy, set `DEPLJ_GUIDED_HPA=1` to exercise a memory-only autoscaler and verify it raises the workload to three ready replicas.
+
 To prove the public Git/Dockerfile path against the separate Linux daemon, run from the repository root:
 
 ```powershell
