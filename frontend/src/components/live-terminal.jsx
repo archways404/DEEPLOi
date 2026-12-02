@@ -49,6 +49,11 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
     if (follow && viewportRef.current) viewportRef.current.scrollTop = viewportRef.current.scrollHeight
   }, [follow, lines])
 
+  function stopFollowingWhenScrolledUp(event) {
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+    if (scrollHeight - scrollTop - clientHeight > 8) setFollow(false)
+  }
+
   async function copyOutput() {
     await navigator.clipboard.writeText(lines.map((line) => line.text).join('\n'))
     setCopied(true)
@@ -108,7 +113,7 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
       </div>
     </div>
 
-    <div ref={viewportRef} role="log" aria-live={follow ? 'polite' : 'off'} aria-relevant="additions text" className={cn('scroll-cue overflow-auto overscroll-contain bg-sidebar py-2 font-mono text-xs leading-5', compact ? 'h-[var(--terminal-height-compact)]' : 'h-[var(--terminal-height)]')}>
+    <div ref={viewportRef} role="log" aria-label="Log output" tabIndex={0} onScroll={follow ? stopFollowingWhenScrolledUp : undefined} aria-live={follow ? 'polite' : 'off'} aria-relevant="additions text" className={cn('scroll-cue overflow-auto overscroll-contain bg-sidebar py-2 font-mono text-xs leading-5 focus-visible:outline-offset-[-2px]', compact ? 'h-[var(--terminal-height-compact)]' : 'h-[var(--terminal-height)]')}>
       {lines.length ? lines.map((line, index) => <div key={line.key} className={cn('group grid min-w-max grid-cols-[3.5rem_minmax(0,1fr)] px-3 hover:bg-sidebar-raised/70', line.header && 'mt-2 bg-sidebar-raised/45 py-1')}>
         <span className="select-none pr-3 text-right text-sidebar-muted/60" aria-hidden="true">{line.header ? '' : index + 1}</span>
         <code className={cn('whitespace-pre pr-6', line.unavailable && 'text-warning')}>{line.header ? <span className="font-semibold text-accent">{line.text}</span> : highlightLine(line.text, search)}</code>
