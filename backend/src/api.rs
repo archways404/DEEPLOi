@@ -19,7 +19,7 @@ use hmac::{Hmac, Mac};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use sqlx::{Row, SqlitePool};
 use tokio::sync::Semaphore;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
@@ -174,6 +174,14 @@ pub fn router(state: AppState) -> Router {
             put(store_environment_variable),
         )
         .route("/variable-scopes/{scope}/{id}", get(list_scoped_variables))
+        .route(
+            "/kubernetes-variable-scopes/{scope}/{id}",
+            get(list_kubernetes_scope),
+        )
+        .route(
+            "/kubernetes-variable-scopes/{scope}/{id}/{runtime_name}",
+            put(store_kubernetes_scope_variable).delete(remove_kubernetes_scope_variable),
+        )
         .route(
             "/variable-scopes/{scope}/{id}/{runtime_name}",
             put(store_scoped_variable).delete(remove_scoped_variable),
@@ -334,6 +342,7 @@ impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
         if error.is::<crate::host_acceptance::ServiceNotReady>()
             || error.is::<crate::host_protocol::HostOperationInProgress>()
+            || error.is::<crate::kubernetes_variables::ScopeLimitExceeded>()
         {
             return Self::conflict(error.to_string());
         }
@@ -2127,11 +2136,13 @@ fn kubernetes_minor_version(version: &str) -> Option<u16> {
 #[derive(Deserialize)]
 struct ApplicationPlanInput {
     manifest: String,
+    environment_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ApplicationScalingInput {
     manifest: String,
+    environment_id: Option<String>,
     service: String,
     scaling: application_manifest::ScalingSpec,
     resources: Option<application_manifest::ResourceSpec>,
@@ -2140,6 +2151,7 @@ struct ApplicationScalingInput {
 #[derive(Deserialize)]
 struct ApplicationVariablesInput {
     manifest: String,
+    environment_id: Option<String>,
     service: String,
     variables: application_manifest::ComponentVariables,
 }
@@ -2150,7 +2162,8 @@ async fn plan_application(
     axum::Json(input): axum::Json<ApplicationPlanInput>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let plan = application_manifest::parse_and_plan(&input.manifest)
+    let defaults = scoped_kubernetes_variables(&state, input.environment_id.as_deref()).await?;
+    let plan = application_manifest::plan_with_variables(&input.manifest, &defaults)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(axum::Json(
         serde_json::to_value(plan).map_err(anyhow::Error::from)?,
@@ -2163,11 +2176,13 @@ async fn update_application_scaling(
     axum::Json(input): axum::Json<ApplicationScalingInput>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
+    let defaults = scoped_kubernetes_variables(&state, input.environment_id.as_deref()).await?;
     let (manifest, plan) = application_manifest::update_service_scaling(
         &input.manifest,
         &input.service,
         input.scaling,
         input.resources,
+        &defaults,
     )
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(axum::Json(json!({"manifest":manifest,"plan":plan})))
@@ -2179,13 +2194,23 @@ async fn update_application_variables(
     axum::Json(input): axum::Json<ApplicationVariablesInput>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
+    let defaults = scoped_kubernetes_variables(&state, input.environment_id.as_deref()).await?;
     let (manifest, plan) = application_manifest::update_service_variables(
         &input.manifest,
         &input.service,
         input.variables,
+        &defaults,
     )
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(axum::Json(json!({"manifest":manifest,"plan":plan})))
+}
+
+async fn scoped_kubernetes_variables(
+    state: &AppState,
+    environment_id: Option<&str>,
+) -> ApiResult<crate::kubernetes_variables::ScopedVariables> {
+    let mut connection = state.db.acquire().await?;
+    Ok(crate::kubernetes_variables::resolve(&mut connection, environment_id, None).await?)
 }
 
 async fn list_cluster_applications(
@@ -2240,6 +2265,7 @@ struct ApplyApplicationInput {
     manifest: Option<String>,
     environment_id: Option<String>,
     branch_review_id: Option<String>,
+    plan_hash: Option<String>,
 }
 
 async fn list_branch_reviews(
@@ -2297,11 +2323,11 @@ async fn ready_branch_review(
     connection: &mut sqlx::SqliteConnection,
     environment_id: &str,
     review_id: &str,
-) -> ApiResult<(String, String, String)> {
+) -> ApiResult<(String, String, String, String)> {
     let source = kubernetes_source::current_source(connection, environment_id)
         .await?
         .ok_or_else(|| ApiError::not_found("GitHub Kubernetes environment not found"))?;
-    sqlx::query_as("SELECT r.cluster_id,r.resolved_sha,r.manifest_yaml
+    sqlx::query_as("SELECT r.cluster_id,r.resolved_sha,r.manifest_yaml,r.scoped_variables_json
                     FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id
                     WHERE r.id=? AND r.environment_id=? AND r.branch=? AND r.cluster_id=? AND r.namespace=? AND r.application=? AND r.clone_url=?
                     AND j.status='succeeded' AND r.manifest_yaml IS NOT NULL")
@@ -2317,9 +2343,10 @@ async fn get_branch_review(
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
     let mut connection = state.db.acquire().await?;
-    let (_, sha, manifest) =
+    let (_, sha, manifest, defaults) =
         ready_branch_review(&mut connection, &environment_id, &review_id).await?;
-    let plan = application_manifest::parse_and_plan(&manifest)
+    let defaults = serde_json::from_str(&defaults).map_err(anyhow::Error::from)?;
+    let plan = application_manifest::plan_with_variables(&manifest, &defaults)
         .map_err(|_| ApiError::conflict("The Git manifest needs a new review"))?;
     Ok(axum::Json(
         json!({"id":review_id,"commit_sha":sha,"manifest":manifest,"plan":plan}),
@@ -2412,28 +2439,40 @@ async fn apply_cluster_application(
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let environment_id = optional_nonempty(input.environment_id);
     let branch_review_id = optional_nonempty(input.branch_review_id);
-    let (manifest, commit_sha) = match (&branch_review_id, input.manifest) {
+    let (manifest, commit_sha, defaults) = match (&branch_review_id, input.manifest) {
         (Some(review_id), None) => {
             let id = environment_id.as_deref().ok_or_else(|| {
                 ApiError::bad_request("Choose the environment for this Git review")
             })?;
-            let (review_cluster_id, sha, manifest) =
+            let (review_cluster_id, sha, manifest, defaults) =
                 ready_branch_review(&mut transaction, id, review_id).await?;
             if review_cluster_id != cluster_id {
                 return Err(ApiError::conflict(
                     "Apply through the cluster assigned to this Git review",
                 ));
             }
-            (manifest, Some(sha))
+            (
+                manifest,
+                Some(sha),
+                serde_json::from_str(&defaults).map_err(anyhow::Error::from)?,
+            )
         }
-        (None, Some(manifest)) => (manifest, None),
+        (None, Some(manifest)) => {
+            let defaults = crate::kubernetes_variables::resolve(
+                &mut transaction,
+                environment_id.as_deref(),
+                None,
+            )
+            .await?;
+            (manifest, None, defaults)
+        }
         _ => {
             return Err(ApiError::bad_request(
                 "Provide a manifest or a Git review ID",
             ));
         }
     };
-    let plan = application_manifest::parse_and_plan(&manifest)
+    let plan = application_manifest::plan_with_variables(&manifest, &defaults)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     if is_system_namespace(&plan.namespace) {
         return Err(ApiError::bad_request(
@@ -2445,7 +2484,17 @@ async fn apply_cluster_application(
             "Pin every container image by sha256 digest before applying to a real cluster",
         ));
     }
-    let hash = hex::encode(Sha256::digest(plan.manifest_yaml.as_bytes()));
+    let hash = &plan.manifest_hash;
+    if input
+        .plan_hash
+        .as_ref()
+        .is_some_and(|expected| expected != hash)
+        || (branch_review_id.is_none() && !defaults.is_empty() && input.plan_hash.is_none())
+    {
+        return Err(ApiError::conflict(
+            "Validate and render the application again before applying its current variables",
+        ));
+    }
     let cluster = sqlx::query("SELECT status FROM clusters WHERE id=?")
         .bind(&cluster_id)
         .fetch_optional(&mut *transaction)
@@ -2471,6 +2520,15 @@ async fn apply_cluster_application(
         .fetch_optional(&mut *transaction)
         .await?;
     if let Some(existing) = &existing {
+        if environment_id.is_none()
+            && existing
+                .get::<Option<String>, _>("environment_id")
+                .is_some()
+        {
+            return Err(ApiError::conflict(
+                "Open the assigned project environment to apply this Kubernetes application",
+            ));
+        }
         let status: String = existing.get("status");
         let job_status: Option<String> = existing.get("job_status");
         if matches!(
@@ -2481,7 +2539,7 @@ async fn apply_cluster_application(
                 "This application already has an apply job in progress",
             ));
         }
-        if status == "ready" && existing.get::<String, _>("manifest_hash") == hash {
+        if status == "ready" && existing.get::<String, _>("manifest_hash") == *hash {
             if branch_review_id.is_some()
                 || (environment_id.is_some()
                     && existing.get::<Option<String>, _>("environment_id") != environment_id)
@@ -2540,7 +2598,7 @@ async fn apply_cluster_application(
         .bind(&plan.application)
         .bind(&plan.namespace)
         .bind(&plan.manifest_yaml)
-        .bind(&hash)
+        .bind(hash)
         .bind(components)
         .bind(migrations)
         .bind(desired_state.to_string())
@@ -6668,6 +6726,139 @@ impl VariableBranch {
         }
         Ok(branch)
     }
+}
+
+async fn list_kubernetes_scope(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id)): Path<(VariableScope, String)>,
+    Query(query): Query<VariableBranch>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let branch = query.normalized()?;
+    let mut connection = state.db.acquire().await?;
+    scope.require_owner(&mut connection, &id).await?;
+    let (project_id, group_id) = scope.owner_ids(&id);
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT runtime_name,binding_json FROM kubernetes_variable_links
+         WHERE (project_id=? OR group_id=?) AND branch=? ORDER BY runtime_name",
+    )
+    .bind(project_id)
+    .bind(group_id)
+    .bind(branch)
+    .fetch_all(&mut *connection)
+    .await?;
+    let items = rows
+        .into_iter()
+        .map(|(name, binding)| {
+            let binding = serde_json::from_str::<crate::kubernetes_variables::Binding>(&binding)?;
+            Ok(json!({"runtime_name":name,"binding":binding}))
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()
+        .map_err(anyhow::Error::from)?;
+    Ok(axum::Json(json!({"items":items})))
+}
+
+async fn store_kubernetes_scope_variable(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id, runtime_name)): Path<(VariableScope, String, String)>,
+    Query(query): Query<VariableBranch>,
+    axum::Json(binding): axum::Json<crate::kubernetes_variables::Binding>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = query.normalized()?;
+    if !valid_environment_name(&runtime_name)
+        || runtime_name.bytes().any(|byte| byte.is_ascii_lowercase())
+    {
+        return Err(ApiError::bad_request(
+            "Use uppercase letters, digits and underscores for Kubernetes variable names",
+        ));
+    }
+    match &binding {
+        crate::kubernetes_variables::Binding::Plain { value } => {
+            if value.len() > 4096 || value.contains('\0') {
+                return Err(ApiError::bad_request(
+                    "Plain variables must be at most 4 KiB and contain no NUL bytes",
+                ));
+            }
+        }
+        crate::kubernetes_variables::Binding::Secret { secret, key } => {
+            if secret.len() > 253 {
+                return Err(ApiError::bad_request(
+                    "Secret name must be a valid Kubernetes DNS name",
+                ));
+            }
+            for label in secret.split('.') {
+                validate_kubernetes_path_name(label, "Secret name", false)?;
+            }
+            if key.is_empty()
+                || key.len() > 253
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            {
+                return Err(ApiError::bad_request("Enter a valid Kubernetes Secret key"));
+            }
+        }
+    }
+    let (project_id, group_id) = scope.owner_ids(&id);
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    scope.require_owner(&mut transaction, &id).await?;
+    sqlx::query(
+        "INSERT INTO kubernetes_variable_links(project_id,group_id,branch,runtime_name,binding_json)
+         VALUES (?,?,?,?,?) ON CONFLICT DO UPDATE SET binding_json=excluded.binding_json",
+    )
+    .bind(project_id).bind(group_id).bind(branch).bind(&runtime_name)
+    .bind(serde_json::to_string(&binding).map_err(anyhow::Error::from)?)
+    .execute(&mut *transaction).await?;
+    transaction.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.variable.store",
+        scope.secret_scope(),
+        Some(&id),
+        "success",
+        json!({"runtime_name":runtime_name,"branch":branch}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_kubernetes_scope_variable(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id, runtime_name)): Path<(VariableScope, String, String)>,
+    Query(query): Query<VariableBranch>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = query.normalized()?;
+    let (project_id, group_id) = scope.owner_ids(&id);
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    scope.require_owner(&mut transaction, &id).await?;
+    let result = sqlx::query(
+        "DELETE FROM kubernetes_variable_links WHERE (project_id=? OR group_id=?) AND branch=? AND runtime_name=?",
+    )
+    .bind(project_id).bind(group_id).bind(branch).bind(&runtime_name)
+    .execute(&mut *transaction).await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found("Variable not found"));
+    }
+    transaction.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.variable.remove",
+        scope.secret_scope(),
+        Some(&id),
+        "success",
+        json!({"runtime_name":runtime_name,"branch":branch}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_scoped_variables(

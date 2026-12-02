@@ -1716,15 +1716,13 @@ export function ProjectSecretsPage() {
         options={items.map((item) => ({ value: item.id, label: item.name }))}
         onChange={(id) => setParams({ environment: id }, { replace: true })} /></div>}
     </div>
-    {(items.length === 0 || items.some((item) => item.runtime_engine !== "kubernetes")) && <>
-      <Button variant="secondary" size="sm" aria-expanded={showScopes} onClick={() => setShowScopes(!showScopes)}>Source and branch variables</Button>
-      {showScopes && <ScopedVariables scope="project" ownerId={project.id} title="Source and branch variables" />}
-    </>}
+    <Button variant="secondary" size="sm" aria-expanded={showScopes} onClick={() => setShowScopes(!showScopes)}>Source and branch variables</Button>
+    {showScopes && <ScopedVariables scope="project" ownerId={project.id} title="Source and branch variables" initialRuntime={selected?.runtime_engine === "kubernetes" ? "kubernetes" : "docker"} />}
     {!selected ? <EmptyState icon={KeyRound} title="Add an environment first"
       action={<Link to={`/projects/${project.id}/environments`} className="inline-flex min-h-9 items-center text-sm font-semibold text-accent">Open environments</Link>} />
       : selected.runtime_engine === "kubernetes" ? <Card>
         <h3 className="font-semibold">{selected.name}</h3>
-        <p className="mt-2 text-sm text-muted">Set runtime values in the application manifest. Reference Kubernetes Secrets for sensitive values.</p>
+        <p className="mt-2 text-sm text-muted">Review inherited variables in the application planner. Set per-component overrides in the manifest or planner.</p>
         <Link to={`/clusters?plan=true&environment=${encodeURIComponent(selected.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(selected.kubernetes_namespace)}`}
           className="mt-3 inline-flex min-h-9 items-center text-sm font-semibold text-accent">Open application planner</Link>
       </Card> : <EnvironmentVariables key={selected.id} environment={selected} project={project} />}

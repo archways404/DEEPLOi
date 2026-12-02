@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::domain::validate_pinned_image;
+use crate::{
+    domain::validate_pinned_image,
+    kubernetes_variables::{Binding, ScopedVariables},
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -116,7 +119,7 @@ pub struct ServicePort {
     pub public: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecretReference {
     pub env: String,
@@ -161,6 +164,8 @@ pub struct ApplicationPlan {
     pub isolation: IsolationPlan,
     pub components: Vec<ComponentPlan>,
     pub component_variables: BTreeMap<String, ComponentVariables>,
+    pub inherited_variables: BTreeMap<String, BTreeMap<String, String>>,
+    pub manifest_hash: String,
     pub migrations: Vec<String>,
     pub warnings: Vec<String>,
     pub resources: Vec<ManagedResourcePlan>,
@@ -234,6 +239,7 @@ pub fn update_service_scaling(
     service_name: &str,
     scaling: ScalingSpec,
     resources: Option<ResourceSpec>,
+    defaults: &ScopedVariables,
 ) -> Result<(String, ApplicationPlan)> {
     let mut document = read_application_yaml(manifest)?;
     let service = editable_service(&mut document, service_name)?;
@@ -247,13 +253,14 @@ pub fn update_service_scaling(
             service.remove("resources");
         }
     }
-    plan_updated_document(&document)
+    plan_updated_document(&document, defaults)
 }
 
 pub fn update_service_variables(
     manifest: &str,
     service_name: &str,
     variables: ComponentVariables,
+    defaults: &ScopedVariables,
 ) -> Result<(String, ApplicationPlan)> {
     let mut document = read_application_yaml(manifest)?;
     let service = editable_service(&mut document, service_name)?;
@@ -269,7 +276,7 @@ pub fn update_service_variables(
             service.insert(field.into(), values);
         }
     }
-    plan_updated_document(&document)
+    plan_updated_document(&document, defaults)
 }
 
 fn editable_service<'a>(
@@ -286,9 +293,12 @@ fn editable_service<'a>(
         .with_context(|| format!("service {name} was not found"))
 }
 
-fn plan_updated_document(document: &Value) -> Result<(String, ApplicationPlan)> {
+fn plan_updated_document(
+    document: &Value,
+    defaults: &ScopedVariables,
+) -> Result<(String, ApplicationPlan)> {
     let manifest = serde_yaml::to_string(document)?;
-    let plan = parse_and_plan(&manifest)?;
+    let plan = plan_with_variables(&manifest, defaults)?;
     Ok((manifest, plan))
 }
 
@@ -320,9 +330,51 @@ fn read_application_yaml<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T>
 }
 
 pub fn parse_and_plan(raw: &str) -> Result<ApplicationPlan> {
-    let manifest = read_application_yaml(raw)?;
+    plan_with_variables(raw, &BTreeMap::new())
+}
+
+pub fn plan_with_variables(raw: &str, defaults: &ScopedVariables) -> Result<ApplicationPlan> {
+    let mut manifest: ApplicationManifest = read_application_yaml(raw)?;
     validate(&manifest)?;
-    render_plan(manifest)
+    let mut authored = BTreeMap::new();
+    let mut inherited = BTreeMap::new();
+    for service in &mut manifest.spec.services {
+        authored.insert(
+            service.name.clone(),
+            ComponentVariables {
+                environment: service.environment.clone(),
+                secrets: service.secrets.clone(),
+            },
+        );
+        let mut origins = BTreeMap::new();
+        let authored_names: HashSet<_> = service
+            .secrets
+            .iter()
+            .map(|secret| secret.env.clone())
+            .collect();
+        for (name, variable) in defaults {
+            if service.environment.contains_key(name) || authored_names.contains(name) {
+                continue;
+            }
+            match &variable.binding {
+                Binding::Plain { value } => {
+                    service.environment.insert(name.clone(), value.clone());
+                }
+                Binding::Secret { secret, key } => {
+                    service.secrets.push(SecretReference {
+                        env: name.clone(),
+                        secret: secret.clone(),
+                        key: key.clone(),
+                    });
+                }
+            }
+            origins.insert(name.clone(), variable.origin.clone());
+        }
+        if !origins.is_empty() {
+            inherited.insert(service.name.clone(), origins);
+        }
+    }
+    render_plan(manifest, authored, inherited)
 }
 
 fn validate(manifest: &ApplicationManifest) -> Result<()> {
@@ -647,7 +699,11 @@ fn validate_resources(service: &ServiceSpec, scaling: ResolvedScaling) -> Result
     Ok(())
 }
 
-fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
+fn render_plan(
+    manifest: ApplicationManifest,
+    component_variables: BTreeMap<String, ComponentVariables>,
+    inherited_variables: BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<ApplicationPlan> {
     let app = manifest.metadata.name;
     let namespace = manifest.metadata.namespace;
     let service_account = format!("{app}-runtime");
@@ -751,7 +807,6 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         }),
     ];
     let mut components = Vec::new();
-    let mut component_variables = BTreeMap::new();
     let mut warnings = Vec::new();
 
     for service in manifest.spec.services {
@@ -863,13 +918,6 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         if !public_ports.is_empty() {
             resources.push(json!({"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":format!("{resource_name}-public-ingress"),"namespace":namespace,"labels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name,"app.kubernetes.io/managed-by":"deplj"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/name":app,"app.kubernetes.io/component":service.name}},"policyTypes":["Ingress"],"ingress":[{"ports":public_ports}]}}));
         }
-        component_variables.insert(
-            service.name.clone(),
-            ComponentVariables {
-                environment: service.environment,
-                secrets: service.secrets,
-            },
-        );
         components.push(ComponentPlan {
             name: service.name,
             role: service.role,
@@ -931,6 +979,8 @@ fn render_plan(manifest: ApplicationManifest) -> Result<ApplicationPlan> {
         isolation,
         components,
         component_variables,
+        inherited_variables,
+        manifest_hash: hex::encode(Sha256::digest(manifest_yaml.as_bytes())),
         migrations: migration_names,
         warnings,
         resources: managed_resources,
@@ -1121,6 +1171,7 @@ spec:
                     key: "api-token".into(),
                 }],
             },
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(
@@ -1142,6 +1193,7 @@ spec:
                 environment: BTreeMap::new(),
                 secrets: Vec::new(),
             },
+            &BTreeMap::new(),
         )
         .unwrap();
         assert!(cleared.component_variables["web"].environment.is_empty());
@@ -1330,6 +1382,7 @@ spec:
                 },
                 limits: ResourceValues::default(),
             }),
+            &BTreeMap::new(),
         )
         .unwrap();
         assert!(!manifest.contains("replicas: 2"));

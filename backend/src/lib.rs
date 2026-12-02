@@ -18,6 +18,7 @@ pub mod ingress;
 pub mod jobs;
 pub mod kubernetes;
 pub mod kubernetes_source;
+mod kubernetes_variables;
 pub mod observability;
 pub mod runtime;
 pub mod security;
