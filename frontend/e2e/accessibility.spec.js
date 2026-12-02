@@ -1,8 +1,20 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings', '/projects/project-1', '/projects/project-1/releases/release-1']
+const routes = [
+  ['/applications', 'heading', 'Traffic destinations'],
+  ['/destinations', 'heading', 'This DEPLj host', 3],
+  ['/clusters', 'heading', '12 of 12 pods are ready'],
+  ['/topology', 'button', 'List'],
+  ['/issues', 'heading', 'app.example.test needs an operator action'],
+  ['/deployments', 'button', 'Inspect'],
+  ['/settings', 'heading', 'Required release checks'],
+  ['/projects/project-1', 'heading', 'Production'],
+  ['/projects/project-1/releases/release-1', 'heading', 'Step timeline'],
+]
 
 test.beforeEach(async ({ page }) => {
+  await page.route('**/api/events', (route) => route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n\n' }))
+  await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '1.0.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
@@ -108,15 +120,13 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'launchpad', namespace: 'launchpad-prod', manifest_hash: 'abc123def456', components: [{ name: 'web' }, { name: 'api' }], migrations: ['launchpad-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
 })
 
-for (const route of routes) {
+for (const [route, role, name, level] of routes) {
   for (const theme of ['light', 'dark']) test(`${route} meets rendered contrast and target-size gates in ${theme} mode`, async ({ page }) => {
     await page.addInitScript((theme) => localStorage.setItem('deplj-theme', theme), theme)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto(route)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-    if (route === '/issues') {
-      await expect(page.getByRole('heading', { name: 'app.example.test needs an operator action' })).toBeVisible()
-    }
+    await expect(page.getByRole(role, { name, level, exact: true })).toBeVisible()
 
     const contrastFailures = await page.locator('body').evaluate((body) => {
       const channel = (value) => {
@@ -188,6 +198,7 @@ for (const route of routes) {
     for (const width of [320, 414]) {
       await page.setViewportSize({ width, height: 800 })
       await page.goto(route)
+      await expect(page.getByRole(role, { name, level, exact: true })).toBeVisible()
       const overflow = await page.locator('html').evaluate((element) => element.scrollWidth - element.clientWidth)
       expect(overflow, `${route} overflowed at ${width}px`).toBeLessThanOrEqual(1)
     }
