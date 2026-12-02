@@ -117,6 +117,7 @@ while true; do
         restore) uuid_valid "$backup" || continue ;;
         drill) uuid_valid "$backup" || continue ;;
         upgrade) validate_upgrade_request "$backup" || continue ;;
+        rollback) (read_rollback_request "$backup") || continue ;;
         *) continue ;;
       esac
       container_name="$project-$service"
