@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { ProjectK3sBackups } from './project-k3s-backups'
 import { Button, Card, Dialog, ErrorState, LoadingState, Status } from './ui'
+import { ProjectK3sNamespace } from './project-k3s-namespace'
 
 export function ProjectK3s({ groupId }) {
   const client = useQueryClient()
@@ -88,6 +89,7 @@ export function ProjectK3s({ groupId }) {
             onClick={() => { change.reset(); connect.mutate() }}>{connection === 'connected' ? 'Reconnect cluster' : 'Connect cluster'}</Button>}
         {created && <Button variant="danger" disabled={change.isPending || connect.isPending || backupBusy}
           onClick={() => setConfirmDelete(true)}>Delete cluster</Button>}
+        {running && ready && requested === 'running' && connection === 'connected' && <ProjectK3sNamespace path={path} />}
       </div>}
       {deleteFailed && <p role="status" className="text-sm text-danger">The controller could not finish deleting the cluster. It will retry automatically.</p>}
       <div role="status">

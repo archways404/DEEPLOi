@@ -90,6 +90,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
+        .route(
+            "/project-groups/{id}/bundled-k3s/namespaces",
+            post(prepare_project_k3s_namespace),
+        )
         .route("/backups/database", post(database_backup))
         .route(
             "/docker-destinations",
@@ -2990,6 +2994,91 @@ async fn connect_project_k3s(
     .await?;
     drop(lifecycle);
     test_cluster(headers, State(state), Path(cluster_id)).await
+}
+
+#[derive(Deserialize)]
+struct ProjectNamespaceInput {
+    name: String,
+}
+
+async fn prepare_project_k3s_namespace(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectNamespaceInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (cluster, _) = project_k3s_identity(&state, &id).await?;
+    let name = input.name.trim();
+    if name.len() > 63 || !validate_slug(name) || is_system_namespace(name) {
+        return Err(ApiError::bad_request(
+            "Use a non-system namespace of up to 63 lowercase letters, digits, or hyphens",
+        ));
+    }
+    let lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+    ensure_project_k3s_not_deleting(&cluster)?;
+    let runtime = crate::bundled_runtimes::service_status(&cluster);
+    if runtime.state != "running" || runtime.requested != Some("running") {
+        return Err(ApiError::conflict("Start the project’s k3s cluster first"));
+    }
+    let connected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM clusters WHERE id=? AND status='connected')",
+    )
+    .bind(&cluster)
+    .fetch_one(&state.db)
+    .await?;
+    if !connected {
+        return Err(ApiError::conflict(
+            "Connect the project’s k3s cluster first",
+        ));
+    }
+    let created = kubernetes::run_kubectl(
+        &state,
+        &cluster,
+        &[
+            "create".into(),
+            "namespace".into(),
+            name.into(),
+            "--request-timeout=5s".into(),
+        ],
+        Duration::from_secs(8),
+    )
+    .await?
+    .success;
+    if !created {
+        let output = kubernetes::run_kubectl(
+            &state,
+            &cluster,
+            &[
+                "get".into(),
+                "namespace".into(),
+                name.into(),
+                "-o".into(),
+                "jsonpath={.status.phase}".into(),
+                "--request-timeout=5s".into(),
+            ],
+            Duration::from_secs(8),
+        )
+        .await?;
+        if !output.success || output.stdout.trim() != "Active" {
+            return Err(ApiError::conflict(
+                "The namespace could not be prepared. Check cluster connectivity or choose a different name.",
+            ));
+        }
+    }
+    drop(lifecycle);
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.namespace.prepare",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({"namespace":name,"created":created}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"name":name,"created":created})))
 }
 
 fn ensure_project_k3s_not_deleting(cluster_id: &str) -> ApiResult<()> {
