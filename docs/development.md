@@ -39,3 +39,17 @@ Run `bash deploy/smoke-connect-image.sh IMAGE` to check a local or published ima
 Run `bash deploy/smoke-public-demo.sh IMAGE` to verify guest access, sample data, and rejection of deployment and credential requests in the public demo.
 
 The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [release checklist](release-checklist.md) records the evidence required for a release candidate.
+
+## Skip CI for a documentation-only commit
+
+For a one-off edit limited to documentation, add `[skip ci]` to the commit message.
+
+```sh
+git commit -m "docs: update the setup guide [skip ci]"
+```
+
+On a direct push to `main`, this also skips the Docker image publication for that push. On a pull request, use a normal commit message when CI checks are required for merging. Skipping the workflow can leave those checks pending. [GitHub Actions skip rules](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)
+
+## Dependabot updates
+
+Scheduled version-update pull requests are paused for Cargo, npm, GitHub Actions, and Docker by setting `open-pull-requests-limit: 0` in the [Dependabot configuration](../.github/dependabot.yml). The setting takes effect on the default branch. To resume scheduled updates for an ecosystem, set its limit to a positive number. GitHub manages Dependabot security updates separately in the repository's Advanced Security settings. [Dependabot version update settings](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-version-updates)
