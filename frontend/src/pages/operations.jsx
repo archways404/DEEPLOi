@@ -39,7 +39,7 @@ import { formatTime, titleCase } from "../lib/utils";
 import { LiveTerminal } from "../components/live-terminal";
 
 export function DeploymentsPage({ embedded = false }) {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const deployments = useQuery({
     queryKey: ["deployments"],
     queryFn: queries.deployments,
@@ -50,7 +50,13 @@ export function DeploymentsPage({ embedded = false }) {
     queryFn: queries.jobs,
     refetchInterval: 3000,
   });
-  const [selected, setSelected] = useState(() => searchParams.get("focus"));
+  const selected = searchParams.get("focus");
+  function selectDeployment(id) {
+    const next = new URLSearchParams(searchParams);
+    if (id) next.set("focus", id);
+    else next.delete("focus");
+    setSearchParams(next, { replace: !id, preventScrollReset: true });
+  }
   const logs = useQuery({
     queryKey: ["deployment-logs", selected],
     queryFn: () => queries.deploymentLogs(selected, 500),
@@ -110,7 +116,7 @@ export function DeploymentsPage({ embedded = false }) {
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => setSelected(item.id)}
+                  onClick={() => selectDeployment(item.id)}
                 >
                   <TerminalSquare className="size-3.5" />
                   Logs
@@ -185,7 +191,7 @@ export function DeploymentsPage({ embedded = false }) {
       </section>
       <Dialog
         open={Boolean(selected)}
-        onClose={() => setSelected(null)}
+        onClose={() => selectDeployment(null)}
         title={selectedDeployment ? `${selectedDeployment.project_name} runtime` : "Deployment runtime"}
         description="Live output from every service in this deployment. Pause, filter, follow, copy, or save without exposing stored secret values."
         size="xl"
@@ -199,7 +205,7 @@ export function DeploymentsPage({ embedded = false }) {
             key={selected}
             title={`${selectedDeployment?.project_name || 'deployment'}.${selectedDeployment?.environment_name || 'runtime'}`}
             initialEntries={logs.data?.items || [{ source: selectedDeployment?.project_name || 'runtime', available: true, logs: logs.data?.logs || '' }]}
-            streamUrl={`/api/deployments/${selected}/logs/events?tail=500`}
+            streamUrl={`/api/deployments/${encodeURIComponent(selected)}/logs/events?tail=500`}
           />
         )}
       </Dialog>

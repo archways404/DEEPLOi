@@ -695,6 +695,33 @@ test('first-run Full setup opens the reviewed k3s install with the claimed host 
   await expect(installer.getByLabel('Advertise IPv4 address')).toHaveValue('192.0.2.42')
 })
 
+test('deployment log dialogs follow shareable URLs and browser navigation', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{
+    id: 'deployment-1', project_name: 'Studio', environment_name: 'Production', status: 'active',
+    active: true, commit_sha: 'abc123456789', engine: 'docker', service_count: 1,
+  }] } }))
+  await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/deployments/deployment-1/logs?*', (route) => route.fulfill({ json: {
+    items: [{ source: 'web', available: true, logs: 'INFO Runtime ready' }],
+  } }))
+  await page.route('**/api/deployments/deployment-1/logs/events?*', (route) => route.fulfill({ contentType: 'text/event-stream', body: '' }))
+
+  await page.goto('/deployments?from=issues')
+  await page.getByRole('button', { name: 'Logs', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Studio runtime' })
+  await expect(page).toHaveURL(/from=issues&focus=deployment-1$/)
+  await expect(dialog.getByText('Runtime ready')).toBeVisible()
+  await page.goBack()
+  await expect(dialog).toHaveCount(0)
+  await page.goForward()
+  await expect(dialog).toBeVisible()
+  await page.reload()
+  await expect(dialog.getByText('Runtime ready')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(page).toHaveURL(/\/deployments\?from=issues$/)
+})
+
 test('activity shows failed jobs with or without a focused job', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/audit', (route) => route.fulfill({ json: { items: [] } }))
