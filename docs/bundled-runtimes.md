@@ -72,6 +72,14 @@ Check the latest successful upload in **Backups**. Failed, missed, or blocked ru
 
 Use the stack on a Docker host you administer. The engines run in privileged service containers. The runtime controller mounts the outer Docker socket and uses it to control the two bundled Compose services and provision labeled k3s containers for projects. Dedicated Kubernetes APIs stay on the stack network. The clusters share the Docker host and its resources. DEPLj itself connects to the bundled Docker socket and the private k3s endpoint. The standard [Connect stack](self-hosting.md) remains available for an existing engine or cluster.
 
+## Review a project k3s upgrade
+
+Set `DEPLJ_PROJECT_K3S_UPGRADE_IMAGE` on the bundled stack to the exact approved Rancher image, such as `rancher/k3s:v1.37.2-k3s1@sha256:<manifest-digest>`. Leave the bundled default image in place for other clusters. A project can move to a newer pinned k3s build or patch, or move forward one Kubernetes minor at a time. Review upstream release notes and back up storage outside the default local path separately.
+
+With the project cluster running and its age key configured, select **Review k3s upgrade**. The review shows both complete image references. DEPLj pulls and checks the target before stopping the cluster. It also checks available disk space against the source volume size. It then writes an encrypted pre-upgrade copy, starts the target on copied volumes, and switches the project only after the API, exact server version, and node pass readiness checks. A failure during verification leaves the previous image and volumes active for the controller to restart.
+
+A successful upgrade persists that project’s image across stops and Compose restarts. Keep the **pre-upgrade copy** and its manifest for recovery with the original k3s image. Same-version restore and drills use the project’s active image, so use a separate recovery installation with the original image to recover an older version after a completed upgrade. Check application health and external dependencies when the upgrade finishes.
+
 ## Run a restore drill
 
 Choose **Run restore drill** on a local backup. DEPLj checks the archive and boots a disposable Kubernetes API on temporary volumes, with networking disabled and no agent to run the saved workloads. It checks that each default local-path volume recorded in the restored API exists and that its directory and a sample file are readable. The drill removes its temporary volumes after verification and records the last successful drill in the Backups panel. Application-level checks and external volumes need their own recovery tests.

@@ -98,6 +98,10 @@ pub fn router(state: AppState) -> Router {
             "/project-groups/{id}/bundled-k3s/backups/{backup}/drill",
             post(drill_project_k3s_backup),
         )
+        .route(
+            "/project-groups/{id}/bundled-k3s/upgrade",
+            post(request_project_k3s_upgrade),
+        )
         .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
         .route(
@@ -3467,10 +3471,19 @@ async fn list_project_k3s_backups(
     let items = project_k3s_backups::list(&id)
         .await
         .map_err(anyhow::Error::from)?;
+    let runtime_image = project_k3s_backups::current_image(&cluster).await;
+    let upgrade_target = project_k3s_backups::configured_upgrade().await;
+    let upgrade_available = runtime_image
+        .as_deref()
+        .zip(upgrade_target.as_deref())
+        .is_some_and(|(current, target)| project_k3s_backups::supports_upgrade(current, target));
     Ok(axum::Json(json!({
         "items":items,
         "schedule":project_backup_scheduler::schedule_view(&state, &id).await?,
-        "image":project_k3s_backups::image().await,
+        "image":project_k3s_backups::image_for(&cluster).await,
+        "runtime_image":runtime_image,
+        "upgrade_target":upgrade_target,
+        "upgrade_available":upgrade_available,
         "operation":project_k3s_backups::operation(&cluster).await,
         "last_drill":project_k3s_backups::last_drill(&cluster).await,
         "busy":project_k3s_backups::busy(&cluster)
@@ -3581,9 +3594,11 @@ async fn request_project_k3s_backup(
     {
         let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
         ensure_project_k3s_not_deleting(&cluster)?;
-        let image = project_k3s_backups::image().await.ok_or_else(|| {
-            ApiError::conflict("Configure an age identity on the bundled runtime controller")
-        })?;
+        let image = project_k3s_backups::image_for(&cluster)
+            .await
+            .ok_or_else(|| {
+                ApiError::conflict("Configure an age identity on the bundled runtime controller")
+            })?;
         if let Some(backup) = backup {
             let item = project_k3s_backups::get(id, backup)
                 .await
@@ -3638,9 +3653,11 @@ async fn drill_project_k3s_backup(
     {
         let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
         ensure_project_k3s_not_deleting(&cluster)?;
-        let image = project_k3s_backups::image().await.ok_or_else(|| {
-            ApiError::conflict("Configure an age identity on the bundled runtime controller")
-        })?;
+        let image = project_k3s_backups::image_for(&cluster)
+            .await
+            .ok_or_else(|| {
+                ApiError::conflict("Configure an age identity on the bundled runtime controller")
+            })?;
         let item = project_k3s_backups::get(&id, &backup)
             .await
             .ok_or_else(|| ApiError::not_found("Backup not found"))?;
@@ -3660,6 +3677,77 @@ async fn drill_project_k3s_backup(
         Some(&id),
         "success",
         json!({"operation_id":operation,"backup_id":backup}),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, axum::Json(json!({"id":operation}))))
+}
+
+#[derive(Deserialize)]
+struct ProjectK3sUpgrade {
+    current: String,
+    target: String,
+    confirmed: bool,
+}
+
+async fn request_project_k3s_upgrade(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectK3sUpgrade>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let (cluster, _) = project_k3s_identity(&state, &id).await?;
+    let operation = Uuid::now_v7().to_string();
+    {
+        let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        ensure_project_k3s_not_deleting(&cluster)?;
+        let runtime = crate::bundled_runtimes::service_status(&cluster);
+        if runtime.state != "running" || runtime.requested != Some("running") {
+            return Err(ApiError::conflict(
+                "Start the project’s k3s cluster before upgrading",
+            ));
+        }
+        if !input.confirmed || !project_k3s_backups::supports_upgrade(&input.current, &input.target)
+        {
+            return Err(ApiError::bad_request(
+                "Confirm a pinned forward patch or adjacent-minor upgrade",
+            ));
+        }
+        if project_k3s_backups::image_for(&cluster).await.as_deref() != Some(&input.current)
+            || project_k3s_backups::configured_upgrade().await.as_deref() != Some(&input.target)
+        {
+            return Err(ApiError::conflict(
+                "Refresh the upgrade review and check the bundle’s age key and target image",
+            ));
+        }
+        let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND (a.status IN ('queued','applying') OR j.status IN ('queued','running','retrying')))",
+        ).bind(&cluster).fetch_one(&mut *transaction).await?;
+        if active {
+            return Err(ApiError::conflict(
+                "Wait for active Kubernetes deployments to finish",
+            ));
+        }
+        project_k3s_backups::queue_operation(
+            &cluster,
+            "upgrade",
+            &operation,
+            Some(&format!("{},{}", input.current, input.target)),
+        )?;
+        transaction.commit().await?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.upgrade",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({
+            "operation_id":operation,"from":input.current,"target":input.target
+        }),
     )
     .await?;
     Ok((StatusCode::ACCEPTED, axum::Json(json!({"id":operation}))))

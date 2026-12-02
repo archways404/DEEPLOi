@@ -12,6 +12,8 @@ uuid_valid() {
 
 . /opt/deplj/bin/project-k3s-backups.sh
 . /opt/deplj/bin/project-k3s-drill.sh
+. /opt/deplj/bin/project-k3s-upgrade.sh
+configure_upgrades
 configure_backups
 backup_pid=
 
@@ -21,7 +23,7 @@ project_children() {
 
 remove_children() {
   if [ -n "$backup_pid" ]; then kill "$backup_pid" 2>/dev/null || true; fi
-  rm -f project-backup-image
+  rm -f project-backup-image project-default-image project-upgrade-target
   # Compose owns the network. Volume names stay stable when the containers are recreated.
   project_children | xargs -r docker rm -f >/dev/null
   docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.drill" | xargs -r docker rm -f >/dev/null
@@ -114,6 +116,7 @@ while true; do
         scheduled) printf '%s' "$backup" | grep -Eq '^[0-9]{1,12}$' || continue ;;
         restore) uuid_valid "$backup" || continue ;;
         drill) uuid_valid "$backup" || continue ;;
+        upgrade) validate_upgrade_request "$backup" || continue ;;
         *) continue ;;
       esac
       container_name="$project-$service"
@@ -166,9 +169,9 @@ while true; do
       fi
       rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
       if [ "$desired" = deleted ]; then
-        if remove_project_volumes "$(active_volume_prefix)"; then
+        if prefix=$(active_volume_prefix) && remove_project_volumes "$prefix"; then
           # Clear the request last. Its presence keeps starts and registration blocked.
-          rm -f "$service.state" "$service.volumes" "$request"
+          rm -f "$service.state" "$service.volumes" "$service.active" "$request"
         else
           write_state "$service" delete_failed
         fi
@@ -177,6 +180,7 @@ while true; do
       fi
       continue
     fi
+    remember_project_image "$ids" || { write_state "$service" failed; continue; }
     if [ -z "$ids" ]; then
       rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
       write_state "$service" provisioning

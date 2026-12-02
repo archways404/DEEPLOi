@@ -45,7 +45,7 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
     {action.error && !backup && <ErrorState error={action.error} />}
     <div role="status" className="space-y-2">
       {operation && <p className="flex flex-wrap items-center gap-2 text-sm text-muted">
-        {operation.kind === 'restore' ? 'Restore' : operation.kind === 'drill' ? 'Restore drill' : 'Backup'} <Status value={operation.status} />
+        {operation.kind === 'restore' ? 'Restore' : operation.kind === 'drill' ? 'Restore drill' : operation.kind === 'upgrade' ? 'k3s upgrade' : 'Backup'} <Status value={operation.status} />
         {operation.detail && <span>{operation.detail}</span>}
       </p>}
       {operation?.kind === 'restore' && operation.status === 'succeeded' && !data?.busy &&
@@ -60,7 +60,7 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
     {items.length > 0 ? <ul className="divide-y rounded-[var(--radius-sm)] border">
       {items.map((item) => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
         <div className="min-w-0">
-          <p className="text-sm font-semibold">{formatTime(item.created_at)}{item.kind === 'recovery' && ' (pre-restore copy)'}{item.kind === 'scheduled' && ' (scheduled)'}</p>
+          <p className="text-sm font-semibold">{formatTime(item.created_at)}{item.kind === 'recovery' && ' (pre-restore copy)'}{item.kind === 'pre-upgrade' && ' (pre-upgrade copy)'}{item.kind === 'scheduled' && ' (scheduled)'}</p>
           <p className="break-all text-xs text-muted">{item.image.split('@')[0]} / {new Intl.NumberFormat(undefined, { style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 }).format(item.size / 1_000_000)}</p>
           {item.external_volumes !== 0 && <p className="mt-1 text-xs text-muted">
             {item.external_volumes == null ? 'External storage could not be checked. Back it up separately.' : `${item.external_volumes} volume(s) outside default local-path storage need separate backups.`}

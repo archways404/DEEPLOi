@@ -39,7 +39,7 @@ RUN apk add --no-cache age ca-certificates curl docker-cli-compose git jq kubect
 WORKDIR /opt/deplj
 COPY --from=backend /build/deplj /usr/local/bin/deplj
 COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist
-COPY deploy/runtime-controller.sh deploy/project-k3s-backups.sh deploy/project-k3s-drill.sh /opt/deplj/bin/
+COPY deploy/runtime-controller.sh deploy/project-k3s-backups.sh deploy/project-k3s-drill.sh deploy/project-k3s-upgrade.sh /opt/deplj/bin/
 RUN mkdir -p /var/lib/deplj
 ENV DEPLJ_BIND=0.0.0.0:8080 \
     DEPLJ_DATABASE_URL="sqlite:///var/lib/deplj/deplj.db?mode=rwc" \

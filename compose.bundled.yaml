@@ -70,6 +70,7 @@ services:
       - /run/deplj-backup-key:mode=0700
     environment:
       BUNDLED_K3S_IMAGE: *bundled-k3s-image
+      DEPLJ_PROJECT_K3S_UPGRADE_IMAGE: "${DEPLJ_PROJECT_K3S_UPGRADE_IMAGE:-}"
       DEPLJ_PROJECT_BACKUP_AGE_KEY: "${DEPLJ_PROJECT_BACKUP_AGE_KEY:-}"
     stop_grace_period: 60s
     depends_on: [runtime-docker, runtime-k3s]
