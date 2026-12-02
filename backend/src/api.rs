@@ -37,7 +37,7 @@ use crate::{
     host_install::InstallPlanInput,
     host_namespace::{self, ApplyNamespaceGrantInput, PlanNamespaceGrantInput},
     host_protocol::HostOperation,
-    jobs, kubernetes, kubernetes_source, observability,
+    jobs, kubernetes, kubernetes_source, observability, project_k3s_backups,
     security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
 };
 
@@ -71,6 +71,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/project-groups/{id}/bundled-k3s/connect",
             post(connect_project_k3s),
+        )
+        .route(
+            "/project-groups/{id}/bundled-k3s/backups",
+            get(list_project_k3s_backups).post(create_project_k3s_backup),
+        )
+        .route(
+            "/project-groups/{id}/bundled-k3s/backups/{backup}/restore",
+            post(restore_project_k3s_backup),
+        )
+        .route(
+            "/project-groups/{id}/bundled-k3s/backups/{backup}/download",
+            get(download_project_k3s_backup),
+        )
+        .route(
+            "/project-groups/{id}/bundled-k3s/backups/{backup}/manifest",
+            get(download_project_k3s_backup_manifest),
         )
         .route("/security-boundary", put(update_security_boundary))
         .route("/docker-capacity", get(docker_capacity))
@@ -2526,6 +2542,13 @@ async fn apply_cluster_application(
             "Test the cluster connection successfully before applying an application",
         ));
     }
+    if crate::bundled_runtimes::cluster_project(&cluster_id).is_some()
+        && project_k3s_backups::busy(&cluster_id)
+    {
+        return Err(ApiError::conflict(
+            "Wait for the cluster backup or restore to finish",
+        ));
+    }
     let environment_id = validate_application_environment_placement(
         &mut transaction,
         environment_id,
@@ -2970,6 +2993,11 @@ async fn connect_project_k3s(
 }
 
 fn ensure_project_k3s_not_deleting(cluster_id: &str) -> ApiResult<()> {
+    if project_k3s_backups::busy(cluster_id) {
+        return Err(ApiError::conflict(
+            "Wait for the cluster backup or restore to finish",
+        ));
+    }
     if crate::bundled_runtimes::project_deletion_requested(cluster_id) {
         return Err(ApiError::conflict(
             "Wait for this cluster to finish deleting",
@@ -2987,6 +3015,11 @@ async fn delete_project_k3s(
     let (cluster_id, _) = project_k3s_identity(&state, &id).await?;
     let removed = {
         let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        if project_k3s_backups::busy(&cluster_id) {
+            return Err(ApiError::conflict(
+                "Wait for the cluster backup or restore to finish",
+            ));
+        }
         let runtime = crate::bundled_runtimes::service_status(&cluster_id);
         if runtime.requested == Some("deleted") {
             return Ok(StatusCode::ACCEPTED);
@@ -3011,6 +3044,164 @@ async fn delete_project_k3s(
     )
     .await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn list_project_k3s_backups(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let (cluster, _) = project_k3s_identity(&state, &id).await?;
+    let items = project_k3s_backups::list(&id)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(axum::Json(json!({
+        "items":items,
+        "image":project_k3s_backups::image().await,
+        "operation":project_k3s_backups::operation(&cluster).await,
+        "busy":project_k3s_backups::busy(&cluster)
+    })))
+}
+
+async fn create_project_k3s_backup(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    request_project_k3s_backup(&headers, &state, &id, None).await
+}
+
+#[derive(Deserialize)]
+struct RestoreProjectBackup {
+    confirm: String,
+}
+
+async fn restore_project_k3s_backup(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, backup)): Path<(String, String)>,
+    axum::Json(input): axum::Json<RestoreProjectBackup>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    if input.confirm != format!("restore:{backup}") {
+        return Err(ApiError::bad_request(
+            "Confirm the backup selected for restore",
+        ));
+    }
+    request_project_k3s_backup(&headers, &state, &id, Some(&backup)).await
+}
+
+async fn request_project_k3s_backup(
+    headers: &HeaderMap,
+    state: &AppState,
+    id: &str,
+    backup: Option<&str>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(headers, state, true).await?;
+    let (cluster, _) = project_k3s_identity(state, id).await?;
+    let operation = Uuid::now_v7().to_string();
+    {
+        let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        ensure_project_k3s_not_deleting(&cluster)?;
+        let image = project_k3s_backups::image().await.ok_or_else(|| {
+            ApiError::conflict("Configure an age identity on the bundled runtime controller")
+        })?;
+        if let Some(backup) = backup {
+            let item = project_k3s_backups::get(id, backup)
+                .await
+                .ok_or_else(|| ApiError::not_found("Backup not found"))?;
+            if item.image != image {
+                return Err(ApiError::conflict(
+                    "Restore requires the same bundled k3s image",
+                ));
+            }
+        } else if crate::bundled_runtimes::service_status(&cluster)
+            .requested
+            .is_none()
+        {
+            return Err(ApiError::conflict(
+                "Create a project cluster before backing it up",
+            ));
+        }
+        let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND (a.status IN ('queued','applying') OR j.status IN ('queued','running','retrying')))",
+        ).bind(&cluster).fetch_one(&mut *transaction).await?;
+        if active {
+            return Err(ApiError::conflict(
+                "Wait for active Kubernetes deployments to finish",
+            ));
+        }
+        project_k3s_backups::queue(&cluster, &operation, backup)?;
+        transaction.commit().await?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.backup.request",
+        "project_group",
+        Some(id),
+        "success",
+        json!({"operation_id":operation,"restore_from":backup}),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, axum::Json(json!({"id":operation}))))
+}
+
+async fn download_project_k3s_backup(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, backup)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    stream_project_k3s_backup(&headers, &state, &id, &backup, "tar.gz.age").await
+}
+
+async fn download_project_k3s_backup_manifest(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, backup)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    stream_project_k3s_backup(&headers, &state, &id, &backup, "json").await
+}
+
+async fn stream_project_k3s_backup(
+    headers: &HeaderMap,
+    state: &AppState,
+    id: &str,
+    backup: &str,
+    extension: &str,
+) -> ApiResult<Response> {
+    use tokio::io::AsyncReadExt;
+    require_auth(headers, state, false).await?;
+    project_k3s_identity(state, id).await?;
+    project_k3s_backups::get(id, backup)
+        .await
+        .ok_or_else(|| ApiError::not_found("Backup not found"))?;
+    let mut file = tokio::fs::File::open(project_k3s_backups::path(id, backup, extension))
+        .await
+        .map_err(anyhow::Error::from)?;
+    let length = file.metadata().await.map_err(anyhow::Error::from)?.len();
+    let stream = async_stream::stream! {
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            match file.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(size) => yield Ok(Bytes::copy_from_slice(&buffer[..size])),
+                Err(error) => { yield Err(error); break; }
+            }
+        }
+    };
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{backup}.{extension}\""),
+        )
+        .header(header::CONTENT_LENGTH, length)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from_stream(stream))
+        .map_err(anyhow::Error::from)?)
 }
 
 #[derive(Debug, PartialEq, Eq)]

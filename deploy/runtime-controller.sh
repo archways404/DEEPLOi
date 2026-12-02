@@ -6,11 +6,21 @@ test -n "$project"
 cd /run/deplj-runtimes
 umask 077
 
+uuid_valid() {
+  printf '%s' "$1" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+}
+
+. /opt/deplj/bin/project-k3s-backups.sh
+configure_backups
+backup_pid=
+
 project_children() {
   docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.project-k3s"
 }
 
 remove_children() {
+  if [ -n "$backup_pid" ]; then kill "$backup_pid" 2>/dev/null || true; fi
+  rm -f project-backup-image
   # Compose owns the network. Volume names stay stable when the containers are recreated.
   project_children | xargs -r docker rm -f >/dev/null
   rm -f project-k3s-*.kubeconfig project-k3s-*.kubeconfig.tmp
@@ -65,11 +75,33 @@ while true; do
     esac
   done
 
+  if [ -z "$backup_pid" ] || ! kill -0 "$backup_pid" 2>/dev/null; then
+    backup_pid=
+    for job in project-k3s-*.backup.request; do
+      [ -f "$job" ] || continue
+      service=${job%.backup.request}
+      suffix=${service#project-k3s-}
+      uuid_valid "$suffix" || continue
+      read -r action operation backup < "$job" || continue
+      uuid_valid "$operation" || continue
+      case "$action" in
+        backup) [ -z "$backup" ] || continue ;;
+        restore) uuid_valid "$backup" || continue ;;
+        *) continue ;;
+      esac
+      container_name="$project-$service"
+      (run_backup_operation) &
+      backup_pid=$!
+      break
+    done
+  fi
+
   for request in project-k3s-*.request; do
     [ -f "$request" ] || continue
     service=${request%.request}
     suffix=${service#project-k3s-}
-    printf '%s' "$suffix" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || continue
+    uuid_valid "$suffix" || continue
+    [ ! -f "$service.backup.request" ] || continue
     desired=$(cat "$request")
     case "$desired" in running|stopped|deleted) ;; *) continue ;; esac
     ids=$(docker ps -aq --filter "label=io.deplj.bundle=$project" --filter "label=io.deplj.project-k3s=$suffix")
@@ -93,9 +125,9 @@ while true; do
       fi
       rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
       if [ "$desired" = deleted ]; then
-        if remove_project_volumes "$container_name"; then
+        if remove_project_volumes "$(active_volume_prefix)"; then
           # Clear the request last. Its presence keeps starts and registration blocked.
-          rm -f "$service.state" "$request"
+          rm -f "$service.state" "$service.volumes" "$request"
         else
           write_state "$service" delete_failed
         fi
@@ -106,17 +138,8 @@ while true; do
     fi
     if [ -z "$ids" ]; then
       rm -f "$service.kubeconfig" "$service.kubeconfig.tmp"
-      network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=default")
-      case "$network" in
-        ''|*[!0-9a-f]*) write_state "$service" unavailable; continue ;;
-      esac
       write_state "$service" provisioning
-      ids=$(docker run -d --privileged --restart unless-stopped --stop-timeout 20 \
-        --name "$container_name" --hostname "$service" --network "$network" --network-alias "$service" \
-        --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \
-        --mount "type=volume,source=$container_name-data,target=/var/lib/rancher/k3s" \
-        --mount "type=volume,source=$container_name-node,target=/etc/rancher/node" \
-        "$BUNDLED_K3S_IMAGE" server --disable=traefik,servicelb --tls-san="$service") || {
+      ids=$(start_project "$(active_volume_prefix)") || {
         write_state "$service" failed
         continue
       }
