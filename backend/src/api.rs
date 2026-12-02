@@ -176,7 +176,7 @@ pub fn router(state: AppState) -> Router {
         .route("/variable-scopes/{scope}/{id}", get(list_scoped_variables))
         .route(
             "/kubernetes-variable-scopes/{scope}/{id}",
-            get(list_kubernetes_scope),
+            get(list_kubernetes_scope).put(import_kubernetes_scope_variables),
         )
         .route(
             "/kubernetes-variable-scopes/{scope}/{id}/{runtime_name}",
@@ -6759,23 +6759,18 @@ async fn list_kubernetes_scope(
     Ok(axum::Json(json!({"items":items})))
 }
 
-async fn store_kubernetes_scope_variable(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-    Path((scope, id, runtime_name)): Path<(VariableScope, String, String)>,
-    Query(query): Query<VariableBranch>,
-    axum::Json(binding): axum::Json<crate::kubernetes_variables::Binding>,
-) -> ApiResult<StatusCode> {
-    let user = require_auth(&headers, &state, true).await?;
-    let branch = query.normalized()?;
-    if !valid_environment_name(&runtime_name)
+fn validate_kubernetes_scope_binding(
+    runtime_name: &str,
+    binding: &crate::kubernetes_variables::Binding,
+) -> ApiResult<()> {
+    if !valid_environment_name(runtime_name)
         || runtime_name.bytes().any(|byte| byte.is_ascii_lowercase())
     {
         return Err(ApiError::bad_request(
             "Use uppercase letters, digits and underscores for Kubernetes variable names",
         ));
     }
-    match &binding {
+    match binding {
         crate::kubernetes_variables::Binding::Plain { value } => {
             if value.len() > 4096 || value.contains('\0') {
                 return Err(ApiError::bad_request(
@@ -6802,16 +6797,55 @@ async fn store_kubernetes_scope_variable(
             }
         }
     }
-    let (project_id, group_id) = scope.owner_ids(&id);
+    Ok(())
+}
+
+async fn write_kubernetes_scope_binding(
+    connection: &mut sqlx::SqliteConnection,
+    owners: (Option<&str>, Option<&str>),
+    branch: &str,
+    runtime_name: &str,
+    binding: &crate::kubernetes_variables::Binding,
+    protect_secret_reference: bool,
+) -> ApiResult<()> {
+    let result = sqlx::query(
+        "INSERT INTO kubernetes_variable_links(project_id,group_id,branch,runtime_name,binding_json)
+         VALUES (?,?,?,?,?) ON CONFLICT DO UPDATE SET binding_json=excluded.binding_json
+         WHERE NOT ? OR json_extract(kubernetes_variable_links.binding_json,'$.kind')='plain'",
+    )
+    .bind(owners.0).bind(owners.1).bind(branch).bind(runtime_name)
+    .bind(serde_json::to_string(binding).map_err(anyhow::Error::from)?)
+    .bind(protect_secret_reference)
+    .execute(connection).await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::conflict(format!(
+            "{runtime_name} is already a Kubernetes Secret reference"
+        )));
+    }
+    Ok(())
+}
+
+async fn store_kubernetes_scope_variable(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id, runtime_name)): Path<(VariableScope, String, String)>,
+    Query(query): Query<VariableBranch>,
+    axum::Json(binding): axum::Json<crate::kubernetes_variables::Binding>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = query.normalized()?;
+    validate_kubernetes_scope_binding(&runtime_name, &binding)?;
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     scope.require_owner(&mut transaction, &id).await?;
-    sqlx::query(
-        "INSERT INTO kubernetes_variable_links(project_id,group_id,branch,runtime_name,binding_json)
-         VALUES (?,?,?,?,?) ON CONFLICT DO UPDATE SET binding_json=excluded.binding_json",
+    write_kubernetes_scope_binding(
+        &mut transaction,
+        scope.owner_ids(&id),
+        branch,
+        &runtime_name,
+        &binding,
+        false,
     )
-    .bind(project_id).bind(group_id).bind(branch).bind(&runtime_name)
-    .bind(serde_json::to_string(&binding).map_err(anyhow::Error::from)?)
-    .execute(&mut *transaction).await?;
+    .await?;
     transaction.commit().await?;
     audit(
         &state.db,
@@ -6825,6 +6859,66 @@ async fn store_kubernetes_scope_variable(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KubernetesScopeImport {
+    items: Vec<KubernetesImportValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KubernetesImportValue {
+    name: String,
+    value: String,
+}
+
+async fn import_kubernetes_scope_variables(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id)): Path<(VariableScope, String)>,
+    Query(query): Query<VariableBranch>,
+    axum::Json(input): axum::Json<KubernetesScopeImport>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = query.normalized()?;
+    let count = input.items.len();
+    if !(1..=64).contains(&count) {
+        return Err(ApiError::bad_request(
+            "Import between 1 and 64 variables at a time",
+        ));
+    }
+    let mut names = std::collections::HashSet::with_capacity(count);
+    let mut bindings = Vec::with_capacity(count);
+    for KubernetesImportValue { name, value } in input.items {
+        let binding = crate::kubernetes_variables::Binding::Plain { value };
+        validate_kubernetes_scope_binding(&name, &binding)?;
+        if !names.insert(name.clone()) {
+            return Err(ApiError::bad_request(format!("Import repeats {name}")));
+        }
+        bindings.push((name, binding));
+    }
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    scope.require_owner(&mut transaction, &id).await?;
+    let owners = scope.owner_ids(&id);
+    for (name, binding) in &bindings {
+        write_kubernetes_scope_binding(&mut transaction, owners, branch, name, binding, true)
+            .await?;
+    }
+    transaction.commit().await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "cluster.variable.import",
+        scope.secret_scope(),
+        Some(&id),
+        "success",
+        json!({"count":count,"branch":branch}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"count":count})))
 }
 
 async fn remove_kubernetes_scope_variable(
@@ -8563,6 +8657,51 @@ fn rows_json(rows: Vec<sqlx::sqlite::SqliteRow>, columns: &[&str]) -> Vec<Value>
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn kubernetes_bulk_write_preserves_secret_reference_and_rolls_back() {
+        use super::{StatusCode, write_kubernetes_scope_binding};
+        use crate::kubernetes_variables::Binding;
+        use sqlx::Connection;
+        let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&mut connection).await.unwrap();
+        sqlx::query("INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('project','Project','now','now')")
+            .execute(&mut connection).await.unwrap();
+        let owners = (None, Some("project"));
+        let reference = Binding::Secret {
+            secret: "runtime".into(),
+            key: "token".into(),
+        };
+        write_kubernetes_scope_binding(&mut connection, owners, "dev", "TOKEN", &reference, false)
+            .await
+            .unwrap();
+
+        let plain = Binding::Plain {
+            value: "fixture".into(),
+        };
+        let mut transaction = connection.begin().await.unwrap();
+        write_kubernetes_scope_binding(&mut transaction, owners, "dev", "ADDED", &plain, true)
+            .await
+            .unwrap();
+        let error =
+            write_kubernetes_scope_binding(&mut transaction, owners, "dev", "TOKEN", &plain, true)
+                .await
+                .unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        transaction.rollback().await.unwrap();
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT runtime_name,binding_json FROM kubernetes_variable_links",
+        )
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![("TOKEN".into(), serde_json::to_string(&reference).unwrap())]
+        );
+    }
+
     #[tokio::test]
     async fn audit_cursor_pages_without_overlap_after_new_events_arrive() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
