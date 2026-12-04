@@ -9,6 +9,28 @@ DEPLj treats every external system as an observed capability set, not as a versi
 | GitHub | App installation token preferred; fine-grained PAT fallback | contents read; webhook administration optional; status write optional | Token expiry blocks source work without invalidating retained deployments | Installation/repository IDs and webhook ID |
 | Nginx UI | `api:write` service token | Ingress, DNS, certificate selection, validation, reload | Apply must validate and revert; public route remains on its old target | `deplj` owner marker, external ID, content hash |
 | VoidAuth | Supported scoped service credential only | ProxyAuth list/create/delete and groups | Route cannot become protected; explicit manual action is blocking | ProxyAuth rule ID and normalized domain/path |
+| CheckGate | Environment SDK key | Read an environment's flag snapshot | The integration shows the failed check. Deployments continue independently. | DEPLj connection and encrypted key |
+
+## CheckGate feature flags
+
+Use [CheckGate](https://github.com/checkgate-sh/checkgate) to control feature
+rollout independently of application deployment. In **Integrations → CheckGate**,
+connect an existing instance. Give the connection a name such as **Production
+flags**, set the CheckGate URL reachable from DEPLj, and paste an SDK key for
+that CheckGate environment. Use the final URL and HTTPS when traffic crosses
+networks you do not control.
+
+Select **Test** to read the environment's SDK snapshot. The card reports the
+flag count and check time. DEPLj stores the key encrypted and keeps only the
+count and result from the last check. Targeting rules and flag values stay out
+of the DEPLj API and audit. Use **Open CheckGate** to manage flags in CheckGate.
+Use **Add CheckGate environment** for a separate key and connection, such as a
+staging environment. Changing the server URL requires entering a key for that
+server. Removing a connection deletes its DEPLj credential.
+
+The integration uses the [CheckGate SDK snapshot contract](https://checkgate-sh.github.io/checkgate/api-reference).
+For an application to evaluate flags, configure a CheckGate SDK in the application
+and [set its runtime variables or Kubernetes Secret reference](deploying-applications.md#use-checkgate-feature-flags).
 
 ## Nginx UI protected-route priority
 

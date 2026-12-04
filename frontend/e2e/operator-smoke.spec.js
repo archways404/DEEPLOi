@@ -994,6 +994,47 @@ test('unused encrypted integrations can be removed through the GUI', async ({ pa
   await expect(page.getByText('not configured', { exact: false }).first()).toBeVisible()
 })
 
+test('CheckGate environments can be added and tested without displaying the SDK key', async ({ page }) => {
+  await mockDashboard(page)
+  let connection
+  let checked = false
+  await page.route('**/api/integrations', async (route) => {
+    if (route.request().method() === 'POST') {
+      connection = route.request().postDataJSON()
+      return route.fulfill({ status: 201, json: { id: 'checkgate-prod' } })
+    }
+    const items = connection ? [{
+      id: 'checkgate-prod', kind: connection.kind, name: connection.name, base_url: connection.base_url,
+      status: checked ? 'connected' : 'not_tested',
+      checkgate_snapshot: checked ? '1 flag in the environment snapshot' : null,
+    }] : []
+    return route.fulfill({ json: { items } })
+  })
+  await page.route('**/api/integrations/checkgate-prod/test', (route) => {
+    checked = true
+    return route.fulfill({ json: { status: 'connected' } })
+  })
+  await page.goto('/integrations')
+  await page.getByRole('heading', { name: 'CheckGate', exact: true }).locator('..').getByRole('button', { name: 'Connect' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add CheckGate environment' })
+  await dialog.getByLabel('Connection name').fill('Production flags')
+  await dialog.getByLabel('CheckGate URL').fill('https://flags.example.test')
+  await expect(dialog.getByRole('button', { name: 'Save connection' })).toBeDisabled()
+  await dialog.getByLabel('CheckGate SDK key').fill('fixture-sdk-key')
+  await dialog.getByRole('button', { name: 'Save connection' }).click()
+  await expect(dialog).toBeHidden()
+  expect(connection).toEqual({ kind: 'checkgate', name: 'Production flags', base_url: 'https://flags.example.test', credential: 'fixture-sdk-key' })
+  const card = page.getByRole('heading', { name: 'Production flags' }).locator('..')
+  await card.getByRole('button', { name: 'Test' }).click()
+  await expect(card).toContainText('1 flag in the environment snapshot')
+  await expect(card.getByRole('link', { name: 'Open CheckGate' })).toHaveAttribute('href', 'https://flags.example.test')
+  await card.getByRole('button', { name: 'Configure' }).click()
+  const edit = page.getByRole('dialog', { name: 'Configure CheckGate' })
+  await expect(edit.getByLabel('CheckGate SDK key')).toHaveValue('')
+  await edit.getByLabel('CheckGate URL').fill('https://other.example.test')
+  await expect(edit.getByRole('button', { name: 'Save connection' })).toBeDisabled()
+})
+
 test('a source shows recent GitHub push outcomes and links to the queued release', async ({ page }) => {
   await mockDashboard(page)
   const project = {

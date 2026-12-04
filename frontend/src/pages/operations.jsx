@@ -11,6 +11,7 @@ import {
   Container,
   ExternalLink,
   FileSearch,
+  Flag,
   GitBranch,
   KeyRound,
   Network,
@@ -277,6 +278,12 @@ const integrationTypes = [
     icon: ShieldCheck,
     description: "Optional protected-route registration and group policy.",
   },
+  {
+    kind: "checkgate",
+    name: "CheckGate",
+    icon: Flag,
+    description: "Check whether an environment’s SDK key can read its feature flags.",
+  },
 ];
 
 export function IntegrationsPage() {
@@ -299,7 +306,7 @@ export function IntegrationsPage() {
     setForm({
       id: item?.id,
       kind: type.kind,
-      name: item?.name || (type.kind === "github" ? "" : type.name),
+      name: item?.name || (["github", "checkgate"].includes(type.kind) ? "" : type.name),
       base_url: item?.base_url || (type.kind === "github" ? "https://api.github.com" : ""),
       credential: "",
     });
@@ -332,6 +339,14 @@ export function IntegrationsPage() {
   });
   if (query.isLoading) return <LoadingState />;
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />;
+  const checkGateType = integrationTypes.find((type) => type.kind === "checkgate");
+  const checkGateConnections = query.data.items.filter((item) => item.kind === "checkgate");
+  const editingCheckGate = form.kind === "checkgate";
+  const savedCheckGate = checkGateConnections.find((item) => item.id === form.id);
+  const requiresKey = (form.kind === "github" && !form.id) || (
+    editingCheckGate && form.base_url.trim().replace(/\/+$/, "") !== savedCheckGate?.base_url
+  );
+
   return (
     <div>
       <Header
@@ -339,15 +354,21 @@ export function IntegrationsPage() {
         title="Integrations"
         description="Connections are tested for capabilities. Reachability never implies permission to mutate resources."
       />
-      {!publicDemo && <Button className="mt-5" onClick={() => configure(integrationTypes[0])}>
-        <Plus className="size-4" aria-hidden="true" />Add GitHub account
-      </Button>}
+      {!publicDemo && <div className="mt-5 flex flex-wrap gap-2">
+        <Button onClick={() => configure(integrationTypes[0])}>
+          <Plus className="size-4" aria-hidden="true" />Add GitHub account
+        </Button>
+        {checkGateConnections.length > 0 && <Button variant="secondary" onClick={() => configure(checkGateType)}>
+          <Plus className="size-4" aria-hidden="true" />Add CheckGate environment
+        </Button>}
+      </div>}
       <div className="mt-5 grid gap-4 lg:grid-cols-3">
         {integrationTypes.flatMap((type) => {
           const matching = query.data.items.filter((item) => item.kind === type.kind);
           return (matching.length ? matching : [null]).map((item) => ({ type, item }));
         }).map(({ type, item }) => {
           const Icon = type.icon;
+          const isCheckGate = type.kind === "checkgate";
           return (
             <Card key={item?.id || type.kind} className="flex min-h-64 flex-col">
               <div className="flex items-start justify-between">
@@ -356,18 +377,31 @@ export function IntegrationsPage() {
                 </span>
                 <Status value={item?.status || "not_configured"} />
               </div>
-              <h2 className="mt-5 break-words text-lg font-semibold">{type.kind === "github" && item ? item.name : type.name}</h2>
+              <h2 className="mt-5 break-words text-lg font-semibold">{item && (type.kind === "github" || isCheckGate) ? item.name : type.name}</h2>
               <p className="mt-2 text-sm leading-6 text-muted">
                 {type.description}
               </p>
+              {isCheckGate && item?.checkgate_snapshot && (
+                <p className="mt-3 text-sm text-foreground">{item.checkgate_snapshot}</p>
+              )}
+              {isCheckGate && item?.last_checked_at && (
+                <p className="mt-1 text-xs text-muted">Last checked {formatTime(item.last_checked_at)}</p>
+              )}
+              {test.variables === item?.id && test.error && <ErrorState error={test.error} />}
               {item?.last_error && (
                 <p className="mt-3 text-xs text-danger">{item.last_error}</p>
               )}
-              <div className="mt-auto flex gap-2 pt-5">
-                {(item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
+              <div className="mt-auto flex flex-wrap items-center gap-2 pt-5">
+                {isCheckGate && item?.base_url && (
+                  <a className="inline-flex min-h-[var(--control-sm)] items-center gap-1.5 px-2 text-sm text-accent-strong hover:underline"
+                    href={item.base_url} target="_blank" rel="noreferrer">
+                    Open CheckGate <ExternalLink className="size-3.5" aria-hidden="true" />
+                  </a>
+                )}
+                {!publicDemo && (item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
                   {item ? "Configure" : "Connect"}
                 </Button>}
-                {item && (
+                {!publicDemo && item && (
                   <Button
                     size="sm"
                     loading={test.isPending}
@@ -376,7 +410,7 @@ export function IntegrationsPage() {
                     Test
                   </Button>
                 )}
-                {item && (
+                {!publicDemo && item && (
                   <Button variant="danger" size="sm" onClick={() => setRemoving(item)}>
                     <Trash2 className="size-4" aria-hidden="true" />Remove
                   </Button>
@@ -403,14 +437,15 @@ export function IntegrationsPage() {
       <Dialog
         open={Boolean(editing)}
         onClose={() => { if (!save.isPending) closeEditor(); }}
-        title={editing?.kind === "github" && !form.id ? "Add GitHub account" : `Configure ${editing?.name || "integration"}`}
+        title={editing?.kind === "github" && !form.id ? "Add GitHub account"
+          : editingCheckGate && !form.id ? "Add CheckGate environment" : `Configure ${editing?.name || "integration"}`}
         description="Credentials are encrypted at rest and never returned by the API."
         actions={
           <>
             <Button variant="secondary" onClick={closeEditor} disabled={save.isPending}>
               Cancel
             </Button>
-            <Button loading={save.isPending} disabled={!form.name.trim() || (form.kind === "github" && !form.id && !form.credential.trim())} onClick={() => save.mutate()}>
+            <Button loading={save.isPending} disabled={!form.name.trim() || (editingCheckGate && !form.base_url.trim()) || (requiresKey && !form.credential.trim())} onClick={() => save.mutate()}>
               Save connection
             </Button>
           </>
@@ -423,18 +458,19 @@ export function IntegrationsPage() {
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
           {form.kind !== "github" && <Input
-            label="Base URL"
+            label={editingCheckGate ? "CheckGate URL" : "Base URL"}
+            hint={editingCheckGate ? "Use the CheckGate server URL reachable from DEPLj." : undefined}
             type="url"
             value={form.base_url}
             onChange={(e) => setForm({ ...form, base_url: e.target.value })}
           />}
           <Input
-            label={form.kind === "github" ? "GitHub personal access token" : "Service token or credential"}
+            label={form.kind === "github" ? "GitHub personal access token" : editingCheckGate ? "CheckGate SDK key" : "Service token or credential"}
             autoComplete="new-password"
             type="password"
             value={form.credential}
             onChange={(e) => setForm({ ...form, credential: e.target.value })}
-            hint={form.kind === "github" ? (form.id ? "Leave blank to keep the current token." : "Use a fine-grained token with read-only Contents access to the repositories you want to deploy.") : "Leave blank to keep the existing encrypted value."}
+            hint={form.kind === "github" ? (form.id ? "Leave blank to keep the current token." : "Use a fine-grained token with read-only Contents access to the repositories you want to deploy.") : editingCheckGate && requiresKey ? "Use an SDK key from the CheckGate environment you want to test." : "Leave blank to keep the existing encrypted value."}
           />
           {save.error && <ErrorState error={save.error} />}
         </div>

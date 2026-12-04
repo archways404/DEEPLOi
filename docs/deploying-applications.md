@@ -82,6 +82,22 @@ DEPLj asks the cluster for a server-side dry run before applying with a dedicate
 
 The **Kubernetes** screen shows cluster health, namespace inventory, and rollout status. **Topology** follows relationships among Ingress, Services, workloads, pods, and storage. Open **Inspect logs** from replica placement for a pod’s bounded terminal stream. Workload health is available without Metrics Server. CPU and memory utilization and HPA targets depend on the metrics API.
 
+## Use CheckGate feature flags
+
+Configure a [CheckGate SDK](https://checkgate-sh.github.io/checkgate/sdks/nodejs)
+in your application. For example, read `CHECKGATE_URL` and `CHECKGATE_SDK_KEY`
+at runtime and pass them as the SDK's server URL and key.
+
+- **Docker / Compose** — save both variables on the deployment environment.
+  Keep the SDK key as a runtime value in DEPLj's encrypted variable storage.
+- **Kubernetes** — set `CHECKGATE_URL` as a plain component variable and map
+  `CHECKGATE_SDK_KEY` to an existing Secret in that environment's namespace.
+
+Use each environment's own key and a URL reachable from the workload.
+[DEPLj's CheckGate connection](integration-contracts.md#checkgate-feature-flags)
+uses its separately saved key to test flag availability. Your app evaluates
+flags through its SDK.
+
 ## Routes and observability
 
 Managed routes use Nginx UI to point a host and path at a Docker-backed service. In **Routes → Add route**, choose a domain and TLS policy and select **Check route readiness** to see DNS addresses from the DEPLj host, Nginx UI connectivity, and active release status. Verify the issued certificate and HTTPS response after the route is applied. The integration needs a scoped service token and an allowed backend address. Route reconciliation waits for the managed ingress generation before switching traffic. VoidAuth-protected routes show **Blocked** and expose the guided manual steps in **Route details**. Kubernetes Service routing is configured separately from this promotion flow. See [integration contracts](integration-contracts.md).
