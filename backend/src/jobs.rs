@@ -171,6 +171,7 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
         "release.pipeline" => run_release_pipeline(state, job_id, &payload).await,
         "release.promote" => run_promotion(state, job_id, &payload).await,
         "release.rollback" => run_rollback(state, job_id, &payload).await,
+        crate::deployment_smoke::JOB_TYPE => crate::deployment_smoke::run(state, job_id).await,
         "project.cleanup" => run_project_cleanup(state, job_id, &payload).await,
         "preview.cleanup" => match payload["environment_id"].as_str() {
             Some(environment) => {

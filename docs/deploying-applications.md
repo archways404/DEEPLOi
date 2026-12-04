@@ -121,6 +121,19 @@ Open **Deployments → Logs** for an individual runtime, or **Observability** fo
 
 In **Activity → Audit log**, use **Older** and **Newer** to browse the audit history. Search and outcome filters apply to the current page and stay selected as you move between pages.
 
+## Check the live endpoint after deployment
+
+As the installation owner, open the source's **Environments** tab and choose
+**Smoke check**. Set an HTTP or HTTPS URL reachable from DEPLj. Use the final
+URL because redirects are recorded as failures. A 2xx response passes, and a
+network failure, timeout, or other status is reported in the result. Leave the
+URL blank to disable future checks.
+
+DEPLj runs the check in the background after Docker promotion or rollback,
+or after Kubernetes reports the rollout ready. A failed check is visible in
+Docker release details or Kubernetes managed applications and leaves the
+completed deployment in place.
+
 ## Give teammates access to a project
 
 Open **Projects → your project → Project access** as the installation owner.

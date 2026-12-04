@@ -6,6 +6,7 @@ mod bundled_runtimes;
 pub mod config;
 pub mod db;
 mod deplj_updates;
+mod deployment_smoke;
 pub mod domain;
 pub mod host_acceptance;
 pub mod host_artifact;

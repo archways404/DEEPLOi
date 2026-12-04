@@ -392,6 +392,7 @@ test('Docker readiness settings are saved separately from environment placement'
   await mockDashboard(page)
   const environment = { id: 'environment-1', name: 'Production', slug: 'production', branch_pattern: 'main', runtime_engine: 'docker', trigger_mode: 'manual', health_path: '/health', readiness_timeout_seconds: 120, retention_count: 5 }
   let updated
+  let smokeUrl
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
   await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [{ ...environment, ...updated }] } }))
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
@@ -399,6 +400,14 @@ test('Docker readiness settings are saved separately from environment placement'
     expect(route.request().method()).toBe('PUT')
     updated = route.request().postDataJSON()
     return route.fulfill({ json: { id: environment.id, ...updated } })
+  })
+
+  await page.route('**/api/environments/environment-1/smoke-check', (route) => {
+    if (route.request().method() === 'PUT') {
+      smokeUrl = route.request().postDataJSON().url
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: { url: smokeUrl ?? null } })
   })
 
   await page.goto('/projects/project-1/environments')
@@ -412,6 +421,13 @@ test('Docker readiness settings are saved separately from environment placement'
   expect(updated).toEqual({ health_path: '/ready', readiness_timeout_seconds: 45 })
   await expect(page.getByText('/ready', { exact: true })).toBeVisible()
   await expect(page.getByText('45s timeout')).toBeVisible()
+  await page.getByRole('button', { name: 'Smoke check', exact: true }).click()
+  const check = page.getByRole('dialog', { name: 'Post-deploy smoke check' })
+  await check.getByLabel('Endpoint URL').fill('https://studio.example.test/ready')
+  await check.getByRole('button', { name: 'Save check' }).click()
+  await expect(check).toBeHidden()
+  expect(smokeUrl).toBe('https://studio.example.test/ready')
+
 })
 
 test('managed cluster placement requires a reviewed namespace grant', async ({ page }) => {

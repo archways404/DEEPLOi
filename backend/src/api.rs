@@ -47,6 +47,7 @@ use crate::{
 
 mod checkgate;
 mod deployment_approvals;
+mod deployment_smoke;
 pub(crate) mod kubernetes_approvals;
 mod project_access;
 mod release_comparison;
@@ -67,6 +68,7 @@ pub fn router(state: AppState) -> Router {
         .merge(checkgate::routes())
         .merge(release_comparison::routes())
         .merge(deployment_approvals::routes())
+        .merge(deployment_smoke::routes())
         .merge(kubernetes_approvals::routes())
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
@@ -2448,7 +2450,7 @@ async fn list_cluster_applications(
     if exists.is_none() {
         return Err(ApiError::not_found("Cluster not found"));
     }
-    let rows = sqlx::query("SELECT a.id,a.environment_id,e.name environment_name,p.id project_id,p.name project_name,a.application,a.namespace,a.manifest_hash,a.components_json,a.migrations_json,a.desired_state_json,a.observed_state_json,a.drift_state_json,a.status,a.job_id,a.last_error,a.applied_at,a.created_at,a.updated_at,review.resolved_sha commit_sha FROM kubernetes_applications a LEFT JOIN environments e ON e.id=a.environment_id LEFT JOIN projects p ON p.id=e.project_id LEFT JOIN kubernetes_branch_reviews review ON review.id=a.branch_review_id WHERE a.cluster_id=? ORDER BY a.updated_at DESC")
+    let rows = sqlx::query("SELECT a.id,a.environment_id,e.name environment_name,p.id project_id,p.name project_name,a.application,a.namespace,a.manifest_hash,a.components_json,a.migrations_json,a.desired_state_json,a.observed_state_json,a.drift_state_json,a.status,a.job_id,a.last_error,a.applied_at,a.created_at,a.updated_at,review.resolved_sha commit_sha,smoke.summary_json smoke_check FROM kubernetes_applications a LEFT JOIN environments e ON e.id=a.environment_id LEFT JOIN projects p ON p.id=e.project_id LEFT JOIN kubernetes_branch_reviews review ON review.id=a.branch_review_id LEFT JOIN deployment_smoke_check_results smoke ON smoke.rollout_job_id=a.job_id WHERE a.cluster_id=? ORDER BY a.updated_at DESC")
         .bind(&id)
         .fetch_all(&state.db)
         .await?;
@@ -2471,6 +2473,7 @@ async fn list_cluster_applications(
                 "observed_state":serde_json::from_str::<Value>(&row.get::<String,_>("observed_state_json")).unwrap_or(json!({})),
                 "drift_state":serde_json::from_str::<Value>(&row.get::<String,_>("drift_state_json")).unwrap_or(json!({})),
                 "status":row.get::<String,_>("status"),
+                "smoke_check":crate::deployment_smoke::summary(&row),
                 "job_id":row.get::<Option<String>,_>("job_id"),
                 "last_error":row.get::<Option<String>,_>("last_error"),
                 "applied_at":row.get::<Option<String>,_>("applied_at"),
@@ -2494,7 +2497,7 @@ async fn list_kubernetes_revisions(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| ApiError::not_found("Application not found"))?;
-    let rows = sqlx::query("SELECT * FROM kubernetes_revisions WHERE application_id=? ORDER BY ready_at DESC,id DESC LIMIT 20")
+    let rows = sqlx::query("SELECT v.*, smoke.summary_json smoke_check FROM kubernetes_revisions v LEFT JOIN deployment_smoke_check_results smoke ON smoke.rollout_job_id=v.id WHERE v.application_id=? ORDER BY v.ready_at DESC,v.id DESC LIMIT 20")
         .bind(&app).fetch_all(&state.db).await?;
     let items = rows
         .iter()
@@ -2505,6 +2508,7 @@ async fn list_kubernetes_revisions(
                 "manifest_hash":revision.get::<String,_>("manifest_hash"),
                 "commit_sha":revision.get::<Option<String>,_>("commit_sha"),
                 "blocked":rollback_blocker(&current, revision),
+                "smoke_check":crate::deployment_smoke::summary(revision),
             })
         })
         .collect::<Vec<_>>();
@@ -7759,11 +7763,13 @@ async fn get_release(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug,e.id environment_id,cg.summary_json checkgate,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id) branch_preview FROM releases r JOIN environments e ON e.id=r.environment_id LEFT JOIN environment_checkgate_links cg ON cg.environment_id=e.id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
+    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug,e.id environment_id,cg.summary_json checkgate,(SELECT summary_json FROM deployment_smoke_check_results smoke JOIN jobs j ON j.id=smoke.rollout_job_id WHERE smoke.release_id=r.id ORDER BY j.finished_at DESC,j.id DESC LIMIT 1) smoke_check,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id) branch_preview FROM releases r JOIN environments e ON e.id=r.environment_id LEFT JOIN environment_checkgate_links cg ON cg.environment_id=e.id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
     let branch_preview: bool = row.get("branch_preview");
     let link = checkgate::summary(&row);
     let environment_id: String = row.get("environment_id");
+    let smoke_check = crate::deployment_smoke::summary(&row);
     let mut release = release_json(row);
+    release["smoke_check"] = json!(smoke_check);
     release["environment_id"] = json!(environment_id);
     release["checkgate"] = json!(link);
     release["branch_preview"] = json!(branch_preview);
