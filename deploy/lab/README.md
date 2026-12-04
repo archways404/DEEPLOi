@@ -132,3 +132,29 @@ The first run prints the current install plan. Review its actions and pass `--co
 ```
 
 The stop script targets only the `deplj-acceptance` Compose project and removes its control plane, nested daemon, registry, cluster, proxy, network, and named volumes. Generated `.lab.env` and kubeconfig artifacts remain local so you can audit or reuse them; delete those two ignored paths when you no longer need them.
+
+### Deployment approvals on disposable workloads
+
+Run against the image built from the revision you want to verify.
+
+```sh
+docker build --tag deplj:approval-acceptance .
+npm --prefix frontend ci
+npm --prefix frontend run test:acceptance:deployment-approvals
+```
+
+The runner creates a uniquely named Compose project with a loopback control
+plane, a dedicated Docker daemon, and a disposable single-node k3s cluster.
+It checks that a rejected Docker promotion stays held after a control-plane
+restart, then verifies a reachable workload after fresh approval. It also
+checks Kubernetes rejection and expiry while queued before applying a fresh
+approved plan and observing its ready replica. Fixture timestamps and job
+delays are written only to the disposable control-plane database.
+
+With the default receiver, the test verifies the two rejection alerts in
+delivery history. To require a successful HTTP acknowledgment too, set
+`DEPLJ_ACCEPTANCE_WEBHOOK_URL` to an HTTPS fixture receiver you control and
+that accepts the generic webhook payload. The test tears down its own stack
+and volumes. Set `DEPLJ_ACCEPTANCE_KEEP_FAILED=1` to preserve a failed stack
+for inspection. Set `DEPLJ_ACCEPTANCE_IMAGE` to test a different local image
+or a release image you have already pulled.

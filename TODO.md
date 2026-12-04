@@ -144,6 +144,16 @@ evidence are present in the same revision.
   upgrade, Portainer, and release-checklist documentation before presenting
   managed k3s or autoscaling as production-ready.
 
+## Deployment review acceptance
+
+- [ ] Run the [live approval gate](deploy/lab/README.md#deployment-approvals-on-disposable-workloads)
+  against the release image. Verify Docker promotion and Kubernetes apply
+  against real runtimes, including rejection, expiry while queued, review
+  renewal, and recovery after restarting DEPLj.
+- [ ] Verify webhook acknowledgment for both rejection events against a
+  disposable HTTPS receiver. Record the image digest and the delivery
+  outcomes with the release evidence.
+
 ## Build and deployment execution experience
 
 - [x] Model each build and deployment run as durable named stages with queued,
