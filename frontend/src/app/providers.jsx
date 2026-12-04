@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { api, setCsrfToken } from '../lib/api'
 
 const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
+  const queryClient = useQueryClient()
   const [state, setState] = useState({ loading: true, configured: null, user: null, error: null })
 
   useEffect(() => {
@@ -40,6 +42,7 @@ export function AuthProvider({ children }) {
   const value = useMemo(() => ({
     ...state,
     completeAuth(result) {
+      queryClient.clear()
       setCsrfToken(result.csrf_token)
       setState((current) => ({
         ...current,
@@ -54,9 +57,10 @@ export function AuthProvider({ children }) {
       if (state.bootstrap?.demo_mode) return
       await api('/auth/logout', { method: 'POST' })
       setCsrfToken(null)
+      queryClient.clear()
       setState((current) => ({ ...current, user: null }))
     },
-  }), [state])
+  }), [state, queryClient])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

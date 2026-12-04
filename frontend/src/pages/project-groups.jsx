@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
+import { ProjectAccess } from '../components/project-access'
 import { ProjectK3s } from '../components/project-k3s'
 import { ScopedVariables } from '../components/scoped-variables'
 import { formatTime, shortSha } from '../lib/utils'
@@ -19,6 +20,19 @@ export function ProjectGroupCard({ project }) {
     </div>
     <ArrowRight className="mt-1 size-4 shrink-0 text-muted" aria-hidden="true" />
   </Link>
+}
+
+export function AssignedProjectsPage() {
+  const projects = useQuery({ queryKey: ['project-groups'], queryFn: queries.projectGroups, refetchInterval: 20_000 })
+  return <div className="space-y-5">
+    <h1 className="text-balance text-3xl font-semibold">Projects</h1>
+    {projects.isLoading ? <LoadingState label="Loading projects" /> :
+      projects.error ? <ErrorState error={projects.error} retry={projects.refetch} /> :
+      projects.data.items.length ? <div className="grid gap-3 sm:grid-cols-2">
+        {projects.data.items.map((project) => <ProjectGroupCard key={project.id} project={project} />)}
+      </div> :
+      <EmptyState icon={FolderGit2} title="No assigned projects" description="Ask the installation owner to grant you access to a project." />}
+  </div>
 }
 
 export function ProjectGroupForm({ project, onClose, onSaved }) {
@@ -63,9 +77,14 @@ export function ProjectGroupPage() {
   const auth = useAuth()
   const demo = Boolean(auth.bootstrap?.demo_mode)
   const publicDemo = Boolean(auth.bootstrap?.public_demo)
+  const member = auth.user?.role === 'member'
+  const canManage = !demo && !member
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
-  const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: !demo })
+  const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: canManage })
+  const [showAccess, setShowAccess] = useState(false)
+  const [promotion, setPromotion] = useState(null)
+  const [queued, setQueued] = useState(null)
   const [editing, setEditing] = useState(false)
   const [showVariables, setShowVariables] = useState(false)
   const closeSettings = useCallback(() => setEditing(false), [])
@@ -81,9 +100,23 @@ export function ProjectGroupPage() {
     },
   })
 
+  const promote = useMutation({
+    mutationFn: (id) => api(`/project-groups/${encodeURIComponent(groupId)}/releases/${encodeURIComponent(id)}/promote`, { method: 'POST' }),
+    onSuccess: (_data, id) => {
+      setPromotion(null)
+      setQueued(id)
+      return client.invalidateQueries({ queryKey: ['project-groups', groupId] })
+    },
+  })
+  function closePromotion() {
+    if (promote.isPending) return
+    setPromotion(null)
+    promote.reset()
+  }
+
   if (query.isLoading) return <LoadingState label="Loading project" />
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
-  const { project, sources: projectSources, environments, recent_releases: releases } = query.data
+  const { project, sources: projectSources, environments, recent_releases: releases, role } = query.data
   const ungrouped = (sources.data?.items || []).filter((source) => !source.group_id && source.status !== 'pending_deletion')
   const importUrl = `/projects/import?group=${encodeURIComponent(groupId)}`
 
@@ -93,9 +126,11 @@ export function ProjectGroupPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="break-words text-4xl font-semibold tracking-tight">{project.name}</h1>
+          {role && <p className="mt-2 text-sm font-medium capitalize text-accent-strong">{role}</p>}
           {project.description && <p className="mt-2 max-w-[70ch] break-words text-sm text-muted">{project.description}</p>}
         </div>
-        {!demo && <div className="flex flex-wrap gap-2">
+        {canManage && <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" aria-expanded={showAccess} aria-controls="project-access-panel" onClick={() => setShowAccess(!showAccess)}>Project access</Button>
           <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
           <Button variant="secondary" aria-expanded={showVariables} aria-controls="project-variable-panel" onClick={() => setShowVariables(!showVariables)}>Project variables</Button>
           <Link to={importUrl} className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-4 text-sm font-semibold text-accent-ink hover:border-accent-strong hover:bg-accent-strong"><Plus className="size-4" aria-hidden="true" />Add repository</Link>
@@ -106,7 +141,11 @@ export function ProjectGroupPage() {
       {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
     </div>
 
-    {!demo && auth.bootstrap?.bundled_runtimes && <div className="space-y-2">
+    {canManage && <div id="project-access-panel" hidden={!showAccess}>
+      {showAccess && <ProjectAccess key={groupId} groupId={groupId} />}
+    </div>}
+
+    {canManage && auth.bootstrap?.bundled_runtimes && <div className="space-y-2">
       <ProjectK3s key={groupId} groupId={groupId} />
       <Link to="/destinations#bundled-host-capacity" className="inline-flex min-h-9 items-center text-sm font-medium text-accent-strong underline">Check host capacity</Link>
     </div>}
@@ -116,19 +155,19 @@ export function ProjectGroupPage() {
       {projectSources.length > 0 ? <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
         {projectSources.map((source) => <article key={source.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="min-w-0">
-            <Link to={`/projects/${source.id}`} className="inline-flex min-h-8 items-center break-all font-semibold hover:text-accent-strong">{source.name}</Link>
+            {member ? <h3 className="break-all font-semibold">{source.name}</h3> : <Link to={`/projects/${source.id}`} className="inline-flex min-h-8 items-center break-all font-semibold hover:text-accent-strong">{source.name}</Link>}
             <p className="break-all font-mono text-xs text-muted">{source.repository.provider === 'oci' ? source.source_strategy?.image : `${source.repository.owner}/${source.repository.name}`}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Status value={source.last_release_status || source.status} />
-            <Link className={linkClass} to={`/projects/${source.id}/environments`}>Environments</Link>
-            {!publicDemo && <Link className={linkClass} to={`/projects/${source.id}/settings`}>Settings</Link>}
-            {!demo && source.status !== 'pending_deletion' && <Button size="sm" variant="ghost" disabled={move.isPending} onClick={() => move.mutate({ id: source.id, destination: null })}>Ungroup<span className="sr-only"> {source.name}</span></Button>}
+            {!member && <Link className={linkClass} to={`/projects/${source.id}/environments`}>Environments</Link>}
+            {!publicDemo && !member && <Link className={linkClass} to={`/projects/${source.id}/settings`}>Settings</Link>}
+            {canManage && source.status !== 'pending_deletion' && <Button size="sm" variant="ghost" disabled={move.isPending} onClick={() => move.mutate({ id: source.id, destination: null })}>Ungroup<span className="sr-only"> {source.name}</span></Button>}
           </div>
         </article>)}
       </div> : <EmptyState icon={FolderGit2} title="No sources yet" description="Add a repository or container image to deploy it from this project." />}
       {move.error && <ErrorState error={move.error} />}
-      {!demo && ungrouped.length > 0 && <Card className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+      {canManage && ungrouped.length > 0 && <Card className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
         <SelectField label="Ungrouped source" value={selectedSource} onChange={setSelectedSource} options={ungrouped.map((source) => ({ value: source.id, label: source.name }))} />
         <Button variant="secondary" loading={move.isPending} disabled={!selectedSource} onClick={() => move.mutate({ id: selectedSource, destination: groupId })}>Add existing source</Button>
       </Card>}
@@ -143,11 +182,11 @@ export function ProjectGroupPage() {
             <p className="mt-1 break-all font-mono text-xs text-muted">{environment.branch_pattern}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {!publicDemo && <>
+            {!publicDemo && !member && <>
               <Link className={linkClass} to={`/projects/${environment.project_id}/environments?edit=${encodeURIComponent(environment.id)}`}>Branch settings</Link>
               <Link className={linkClass} to={`/projects/${environment.project_id}/secrets?environment=${encodeURIComponent(environment.id)}`}>Variables</Link>
             </>}
-            {environment.runtime_engine === 'kubernetes' && <Link className={linkClass} to={`/clusters?plan=true&environment=${encodeURIComponent(environment.id)}`}>{publicDemo ? 'Preview deployment' : 'Review deployment'}</Link>}
+            {!member && environment.runtime_engine === 'kubernetes' && <Link className={linkClass} to={`/clusters?plan=true&environment=${encodeURIComponent(environment.id)}`}>{publicDemo ? 'Preview deployment' : 'Review deployment'}</Link>}
           </div>
         </article>)}
       </div>
@@ -156,16 +195,33 @@ export function ProjectGroupPage() {
     {releases.length > 0 && <section className="space-y-3" aria-labelledby="project-releases">
       <h2 id="project-releases" className="text-lg font-semibold">Recent releases</h2>
       <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
-        {releases.map((release) => <Link className="flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-surface-raised" key={release.id} to={`/projects/${release.project_id}/releases/${release.id}`}>
-          <span className="min-w-0">
-            <span className="block break-words text-sm font-semibold">{release.project_name} · {release.environment_name}</span>
-            <span className="mt-1 block font-mono text-xs text-muted">{shortSha(release.commit_sha)} · {formatTime(release.created_at)}</span>
-          </span>
-          <Status value={release.status} />
-        </Link>)}
+        {releases.map((release) => {
+          const content = <>
+            <span className="min-w-0">
+              <span className="block break-words text-sm font-semibold">{release.project_name} / {release.environment_name}</span>
+              <span className="mt-1 block font-mono text-xs text-muted">{shortSha(release.commit_sha)} / {formatTime(release.created_at)}</span>
+            </span>
+            <Status value={release.status} />
+          </>
+          const row = 'flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-3'
+          if (!member) return <Link className={`${row} hover:bg-surface-raised`} key={release.id} to={`/projects/${release.project_id}/releases/${release.id}`}>{content}</Link>
+          return <div className={row} key={release.id}>{content}
+            {role === 'operator' && release.can_promote && <Button size="sm" variant="secondary" disabled={queued === release.id} onClick={() => setPromotion(release)}>
+              {queued === release.id ? 'Promotion queued' : 'Promote release'}
+            </Button>}
+          </div>
+        })}
       </div>
     </section>}
 
+    {promotion && role === 'operator' && <Dialog open title="Promote release?" onClose={closePromotion}
+      description={`Send ${shortSha(promotion.commit_sha)} to ${promotion.environment_name}. This can switch live traffic.`}
+      actions={<>
+        <Button variant="secondary" disabled={promote.isPending} onClick={closePromotion}>Cancel</Button>
+        <Button loading={promote.isPending} onClick={() => promote.mutate(promotion.id)}>Promote release</Button>
+      </>}>
+      {promote.error && <ErrorState error={promote.error} />}
+    </Dialog>}
     {editing && <ProjectGroupForm project={project} onClose={closeSettings} onSaved={closeSettings} />}
   </div>
 }

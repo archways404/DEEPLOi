@@ -45,6 +45,8 @@ use crate::{
     },
 };
 
+mod project_access;
+
 pub fn router(state: AppState) -> Router {
     if state.config.public_demo {
         return public_demo_router(state);
@@ -57,6 +59,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
+        .merge(project_access::routes())
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
@@ -479,11 +482,20 @@ async fn require_auth(
     state: &AppState,
     mutation: bool,
 ) -> ApiResult<UserSession> {
-    require_auth_with_demo_policy(headers, state, mutation, false).await
+    require_owner(require_auth_with_demo_policy(headers, state, mutation, false).await?)
 }
 
 async fn require_demo_mutation(headers: &HeaderMap, state: &AppState) -> ApiResult<UserSession> {
-    require_auth_with_demo_policy(headers, state, true, true).await
+    require_owner(require_auth_with_demo_policy(headers, state, true, true).await?)
+}
+
+fn require_owner(session: UserSession) -> ApiResult<UserSession> {
+    if matches!(session.role.as_str(), "owner" | "visitor") {
+        return Ok(session);
+    }
+    Err(ApiError::forbidden(
+        "This action requires the installation owner",
+    ))
 }
 
 async fn require_auth_with_demo_policy(
@@ -923,7 +935,7 @@ async fn create_session(state: &AppState, user_id: &str) -> ApiResult<(String, S
 }
 
 async fn logout(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<Response> {
-    let user = require_demo_mutation(&headers, &state).await?;
+    let user = require_auth_with_demo_policy(&headers, &state, true, true).await?;
     if let Some(token) = cookie_value(&headers, "deplj_session") {
         sqlx::query("DELETE FROM sessions WHERE token_hash=?")
             .bind(token_hash(&token))
@@ -950,7 +962,7 @@ async fn logout(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<
 }
 
 async fn me(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<axum::Json<Value>> {
-    let user = require_auth(&headers, &state, false).await?;
+    let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
     Ok(axum::Json(
         json!({"user":{"id":user.user_id,"username":user.username,"role":user.role},"csrf_token":user.csrf_token}),
     ))
@@ -980,7 +992,7 @@ async fn dashboard(
             .fetch_one(&state.db)
             .await?;
     let releases = recent_project_releases(&state.db, None).await?;
-    let groups = project_group_summaries(&state.db, None).await?;
+    let groups = project_group_summaries(&state.db, None, None).await?;
     Ok(axum::Json(
         json!({"demo_mode":state.config.demo_mode,"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running,"connected_clusters":clusters},"recent_releases":releases,"project_groups":groups}),
     ))
@@ -5792,7 +5804,10 @@ async fn list_projects(
     Ok(axum::Json(json!({"items":items})))
 }
 
-async fn project_sources(db: &sqlx::SqlitePool, group_id: Option<&str>) -> ApiResult<Vec<Value>> {
+async fn project_sources<'a>(
+    db: impl sqlx::SqliteExecutor<'a>,
+    group_id: Option<&str>,
+) -> ApiResult<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT p.id,p.slug,p.name,p.description,p.status,p.source_strategy_json,p.updated_at,p.group_id,g.name group_name,
                 r.provider repository_provider,r.owner repository_owner,r.name repository_name,r.default_branch,r.private,
@@ -5807,13 +5822,14 @@ async fn project_sources(db: &sqlx::SqlitePool, group_id: Option<&str>) -> ApiRe
     Ok(rows.into_iter().map(project_json).collect())
 }
 
-async fn recent_project_releases(
-    db: &sqlx::SqlitePool,
+async fn recent_project_releases<'a>(
+    db: impl sqlx::SqliteExecutor<'a>,
     group_id: Option<&str>,
 ) -> ApiResult<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT r.id,r.commit_sha,r.status,r.created_at,p.id project_id,p.name project_name,
-                p.group_id,g.name group_name,e.name environment_name
+                p.group_id,g.name group_name,e.name environment_name,
+                (r.status='ready' AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id)) can_promote
          FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id
          LEFT JOIN project_groups g ON g.id=p.group_id
          WHERE (?1 IS NULL OR p.group_id=?1) ORDER BY r.created_at DESC,r.id DESC LIMIT 8",
@@ -5821,20 +5837,23 @@ async fn recent_project_releases(
     .bind(group_id)
     .fetch_all(db)
     .await?;
-    Ok(rows_json(
-        rows,
-        &[
-            "id",
-            "commit_sha",
-            "status",
-            "created_at",
-            "project_id",
-            "project_name",
-            "group_id",
-            "group_name",
-            "environment_name",
-        ],
-    ))
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "commit_sha":row.get::<String,_>("commit_sha"),
+                "status":row.get::<String,_>("status"),
+                "created_at":row.get::<String,_>("created_at"),
+                "project_id":row.get::<String,_>("project_id"),
+                "project_name":row.get::<String,_>("project_name"),
+                "group_id":row.get::<Option<String>,_>("group_id"),
+                "group_name":row.get::<Option<String>,_>("group_name"),
+                "environment_name":row.get::<String,_>("environment_name"),
+                "can_promote":row.get::<bool,_>("can_promote"),
+            })
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -5845,14 +5864,21 @@ struct ProjectGroupInput {
     description: String,
 }
 
-async fn project_group_summaries(db: &sqlx::SqlitePool, id: Option<&str>) -> ApiResult<Vec<Value>> {
+async fn project_group_summaries<'a>(
+    db: impl sqlx::SqliteExecutor<'a>,
+    id: Option<&str>,
+    member: Option<&str>,
+) -> ApiResult<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT g.id,g.name,g.description,
                 (SELECT COUNT(*) FROM projects p WHERE p.group_id=g.id AND p.status!='pending_deletion') source_count,
                 (SELECT COUNT(*) FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.group_id=g.id AND p.status!='pending_deletion') environment_count
-         FROM project_groups g WHERE (?1 IS NULL OR g.id=?1) ORDER BY g.name,g.id",
+         FROM project_groups g WHERE (?1 IS NULL OR g.id=?1)
+           AND (?2 IS NULL OR EXISTS (SELECT 1 FROM project_memberships m WHERE m.group_id=g.id AND m.user_id=?2))
+         ORDER BY g.name,g.id",
     )
     .bind(id)
+    .bind(member)
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -5873,9 +5899,13 @@ async fn list_project_groups(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
-    require_auth(&headers, &state, false).await?;
+    let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
+    let member = (user.role == "member").then_some(user.user_id.as_str());
+    if member.is_none() {
+        require_owner(user.clone())?;
+    }
     Ok(axum::Json(
-        json!({ "items": project_group_summaries(&state.db, None).await? }),
+        json!({ "items": project_group_summaries(&state.db, None, member).await? }),
     ))
 }
 
@@ -5884,20 +5914,35 @@ async fn get_project_group(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
-    require_auth(&headers, &state, false).await?;
-    let project = project_group_summaries(&state.db, Some(&id))
+    let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
+    let mut tx = state.db.begin().await?;
+    let role = if user.role == "member" {
+        Some(project_access::membership(&mut tx, &id, &user.user_id).await?)
+    } else {
+        require_owner(user)?;
+        None
+    };
+    let project = project_group_summaries(&mut *tx, Some(&id), None)
         .await?
         .pop()
         .ok_or_else(|| ApiError::not_found("Project not found"))?;
-    let sources = project_sources(&state.db, Some(&id)).await?;
-    let releases = recent_project_releases(&state.db, Some(&id)).await?;
+    let mut sources = project_sources(&mut *tx, Some(&id)).await?;
+    if role.is_some() {
+        for source in &mut sources {
+            let image = source["source_strategy"].get("image").cloned();
+            source["source_strategy"] = json!({"image":image});
+        }
+    }
+    let releases = recent_project_releases(&mut *tx, Some(&id)).await?;
     let environments = sqlx::query(
         "SELECT e.id,e.name,e.slug,e.branch_pattern,e.runtime_engine,e.trigger_mode,p.id project_id,p.name project_name
          FROM environments e JOIN projects p ON p.id=e.project_id
          WHERE p.group_id=? AND p.status!='pending_deletion' ORDER BY e.name,p.name,e.id",
-    ).bind(&id).fetch_all(&state.db).await?;
+    ).bind(&id).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
     Ok(axum::Json(json!({
         "project": project,
+        "role": role,
         "sources": sources,
         "recent_releases": releases,
         "environments": rows_json(environments, &["id","name","slug","branch_pattern","runtime_engine","trigger_mode","project_id","project_name"]),
@@ -7723,36 +7768,55 @@ async fn promote_release(
     Path(id): Path<String>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
-    require_regular_release(&state, &id).await?;
-    let status: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Release not found"))?;
-    if status != "ready" {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let job = enqueue_promotion(&mut tx, &user, &id).await?;
+    tx.commit().await?;
+    jobs::announce_queued(&state, &job);
+    Ok((StatusCode::ACCEPTED, axum::Json(json!({"job_id":job}))))
+}
+
+async fn enqueue_promotion(
+    connection: &mut sqlx::SqliteConnection,
+    user: &UserSession,
+    id: &str,
+) -> ApiResult<String> {
+    let row = sqlx::query(
+        "SELECT r.status, EXISTS(SELECT 1 FROM branch_previews WHERE environment_id=r.environment_id) is_preview
+         FROM releases r WHERE r.id=?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Release not found"))?;
+    if row.get::<bool, _>("is_preview") {
+        return Err(ApiError::conflict(
+            "Branch previews are managed by GitHub pushes and expiration",
+        ));
+    }
+    if row.get::<String, _>("status") != "ready" {
         return Err(ApiError::conflict(
             "Only a healthy ready release can be promoted",
         ));
     }
-    let job = jobs::enqueue(
-        &state,
+    let job = jobs::enqueue_on(
+        connection,
         "release.promote",
         json!({"release_id":id}),
         &format!("release.promote:{id}"),
     )
     .await?;
     audit(
-        &state.db,
+        connection,
         "user",
         Some(&user.user_id),
         "release.promote",
         "release",
-        Some(&id),
+        Some(id),
         "success",
         json!({"job_id":job}),
     )
     .await?;
-    Ok((StatusCode::ACCEPTED, axum::Json(json!({"job_id":job}))))
+    Ok(job)
 }
 
 async fn rollback_release(

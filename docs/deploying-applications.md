@@ -95,3 +95,23 @@ Reviewed rollback supports stateless deployments with the same environment and r
 Open **Deployments → Logs** for an individual runtime, or **Observability** for request metadata, the combined runtime stream, and process, Docker, and SQLite metrics. Kubernetes pod logs are available directly from the assigned cluster and namespace. Use **Activity** for the audit trail and background jobs.
 
 In **Activity → Audit log**, use **Older** and **Newer** to browse the audit history. Search and outcome filters apply to the current page and stay selected as you move between pages.
+
+## Give teammates access to a project
+
+Open **Projects → your project → Project access** as the installation owner.
+Enter a DEPLj username and choose the role for this project.
+
+| Role | Access |
+| --- | --- |
+| Viewer | See the assigned project, repositories and images, environments, and recent release status. |
+| Operator | Use Viewer access and promote a healthy ready release within the project. |
+
+For a new username, copy the one-time link and share it privately. It expires
+after 24 hours. The recipient chooses a password and then signs in with the
+invited username. Granting access to an existing teammate adds the project to
+their existing account. A teammate can hold a different role in each project.
+
+The installation owner manages pending invitations, role changes, and removal
+from the same panel. Changes take effect on the next request, including in an
+existing session. Work already queued continues. The owner manages variables,
+credentials, backups, runtime settings, and deployment configuration.
