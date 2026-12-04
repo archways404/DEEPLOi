@@ -79,6 +79,8 @@ Deploy the stack and route your HTTPS reverse proxy to the published host port, 
 
 The image supports Linux AMD64 and ARM64. Use `:latest` for stable releases or `:dev` for development builds. Each build also has an exact tag, such as `:1.0.0` or `:1.0.0-dev.42`. To update a floating tag in Portainer, enable image re-pulling when redeploying. [Image tags and installation options](docs/self-hosting.md#choose-an-image).
 
+Once you can sign in, [deploy and verify your first app](docs/first-deployment.md) using a public container image.
+
 ## Screenshots
 
 ### Project workspace
