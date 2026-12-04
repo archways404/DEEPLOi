@@ -545,6 +545,40 @@ test('a project exposes a primary repository action and a structured variables e
   await expect(page.getByRole('heading', { name: 'Add or edit a variable' })).toBeVisible()
 })
 
+test('a Docker project imports .env into the selected branch scope', async ({ page }) => {
+  await mockDashboard(page)
+  let imported = false
+  await page.route('**/api/project-groups/group-1', (route) => route.fulfill({ json: { project: { id: 'group-1', name: 'Studio' }, sources: [], environments: [], recent_releases: [] } }))
+  await page.route('**/api/variable-scopes/project-group/group-1', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/variable-scopes/project-group/group-1?branch=feature%2Fapi', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: [
+      { runtime_name: 'BUILD_TOKEN', use_at_build: true },
+      ...(imported ? [{ runtime_name: 'MODE', use_at_build: false }] : []),
+    ] } })
+    expect(route.request().method()).toBe('PUT')
+    expect(route.request().postDataJSON()).toEqual({ items: [
+      { name: 'BUILD_TOKEN', value: 'test-replacement' }, { name: 'MODE', value: 'strict' },
+    ] })
+    imported = true
+    return route.fulfill({ json: { count: 2 } })
+  })
+
+  await page.goto('/projects/groups/group-1')
+  await page.getByRole('button', { name: 'Project variables' }).click()
+  await page.getByLabel('Variable branch').fill('feature/api')
+  await page.getByRole('button', { name: 'Open variable scope' }).click()
+  await page.getByRole('button', { name: 'Import .env' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import .env into branch feature/api' })
+  await dialog.getByLabel('.env contents').fill('BUILD_TOKEN=test-replacement\nMODE="strict"')
+  await expect(dialog.getByText('1 new, 1 to replace')).toBeVisible()
+  await expect(dialog.getByRole('list', { name: 'Variable names to import' })).toHaveText('BUILD_TOKENMODE')
+  await dialog.getByRole('button', { name: 'Import variables' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText('Imported 2 variables.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Replace MODE' })).toBeVisible()
+  await expect(page.getByText('BuildKit secret', { exact: true })).toBeVisible()
+})
+
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))

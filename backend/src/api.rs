@@ -39,7 +39,10 @@ use crate::{
     host_protocol::HostOperation,
     jobs, kubernetes, kubernetes_source, observability, project_backup_scheduler,
     project_k3s_backups,
-    security::{hash_password, random_token, token_hash, verify_dummy_password, verify_password},
+    security::{
+        SecretVault, hash_password, random_token, token_hash, verify_dummy_password,
+        verify_password,
+    },
 };
 
 pub fn router(state: AppState) -> Router {
@@ -238,7 +241,10 @@ pub fn router(state: AppState) -> Router {
             "/environments/{id}/variables/{runtime_name}",
             put(store_environment_variable),
         )
-        .route("/variable-scopes/{scope}/{id}", get(list_scoped_variables))
+        .route(
+            "/variable-scopes/{scope}/{id}",
+            get(list_scoped_variables).put(import_scoped_variables),
+        )
         .route(
             "/kubernetes-variable-scopes/{scope}/{id}",
             get(list_kubernetes_scope).put(import_kubernetes_scope_variables),
@@ -8234,7 +8240,7 @@ async fn store_scoped_variable(
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     scope.require_owner(&mut transaction, &id).await?;
     write_scoped_variable(
-        &state,
+        &state.vault,
         &mut transaction,
         scope,
         &id,
@@ -8258,8 +8264,93 @@ async fn store_scoped_variable(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn import_scoped_variables(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((scope, id)): Path<(VariableScope, String)>,
+    Query(query): Query<VariableBranch>,
+    axum::Json(input): axum::Json<EnvironmentVariableImport>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let branch = query.normalized()?;
+    let count = input.items.len();
+    save_scoped_variable_import(&state.db, &state.vault, scope, &id, branch, input.items).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "deployment.variables.import",
+        scope.secret_scope(),
+        Some(&id),
+        "success",
+        json!({"branch":branch,"count":count}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"count":count})))
+}
+
+async fn save_scoped_variable_import(
+    db: &SqlitePool,
+    vault: &SecretVault,
+    scope: VariableScope,
+    id: &str,
+    branch: &str,
+    items: Vec<NamedEnvironmentVariable>,
+) -> ApiResult<()> {
+    if !(1..=64).contains(&items.len()) {
+        return Err(ApiError::bad_request(
+            "Import between 1 and 64 variables at a time",
+        ));
+    }
+    let mut names = HashSet::new();
+    if items.iter().any(|item| !names.insert(&item.name)) {
+        return Err(ApiError::bad_request(
+            "Variable names must be unique within an import",
+        ));
+    }
+    let mut transaction = db.begin_with("BEGIN IMMEDIATE").await?;
+    scope.require_owner(&mut transaction, id).await?;
+    let (project_id, group_id) = scope.owner_ids(id);
+    for NamedEnvironmentVariable {
+        name,
+        value,
+        use_at_build,
+    } in items
+    {
+        let use_at_build = match use_at_build {
+            Some(mode) => mode,
+            None => sqlx::query_scalar::<_, bool>(
+                "SELECT use_at_build FROM deployment_variable_links
+                 WHERE (project_id=? OR group_id=?) AND branch=? AND runtime_name=?",
+            )
+            .bind(project_id)
+            .bind(group_id)
+            .bind(branch)
+            .bind(&name)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .unwrap_or(false),
+        };
+        write_scoped_variable(
+            vault,
+            &mut transaction,
+            scope,
+            id,
+            branch,
+            &name,
+            EnvironmentVariableInput {
+                value,
+                use_at_build,
+            },
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(())
+}
+
 async fn write_scoped_variable(
-    state: &AppState,
+    vault: &SecretVault,
     transaction: &mut sqlx::SqliteConnection,
     scope: VariableScope,
     id: &str,
@@ -8269,7 +8360,7 @@ async fn write_scoped_variable(
 ) -> ApiResult<()> {
     let use_at_build = input.use_at_build;
     let (nonce, ciphertext) =
-        encrypt_deployment_variable(state, runtime_name, input.value, use_at_build)?;
+        encrypt_deployment_variable(vault, runtime_name, input.value, use_at_build)?;
     let (project_id, group_id) = scope.owner_ids(id);
     let secret_id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
@@ -8452,7 +8543,7 @@ async fn import_environment_variables(
 }
 
 fn encrypt_deployment_variable(
-    state: &AppState,
+    vault: &SecretVault,
     name: &str,
     value: String,
     use_at_build: bool,
@@ -8471,7 +8562,7 @@ fn encrypt_deployment_variable(
             "Use a single-line runtime value up to 64 KiB or an encrypted BuildKit value",
         ));
     }
-    Ok(state.vault.encrypt(value.as_bytes())?)
+    Ok(vault.encrypt(value.as_bytes())?)
 }
 
 async fn save_environment_variables(
@@ -8488,7 +8579,7 @@ async fn save_environment_variables(
     } in variables
     {
         let (nonce, ciphertext) =
-            encrypt_deployment_variable(state, &name, value, use_at_build == Some(true))?;
+            encrypt_deployment_variable(&state.vault, &name, value, use_at_build == Some(true))?;
         if !names.insert(name.clone()) {
             return Err(ApiError::bad_request(
                 "Variable names must be unique within an import",
@@ -10035,6 +10126,89 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn docker_scope_import_preserves_build_mode_and_applies_atomically() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('group','Group','now','now')")
+            .execute(&pool).await.unwrap();
+        let vault = SecretVault::ephemeral();
+        let import = |branch, items| {
+            save_scoped_variable_import(
+                &pool,
+                &vault,
+                VariableScope::ProjectGroup,
+                "group",
+                branch,
+                items,
+            )
+        };
+        let item = |name: &str, value: &str, use_at_build| NamedEnvironmentVariable {
+            name: name.into(),
+            value: value.into(),
+            use_at_build,
+        };
+        import("", vec![item("TOKEN", "default", None)])
+            .await
+            .unwrap();
+        import("feature/api", vec![item("TOKEN", "old", Some(true))])
+            .await
+            .unwrap();
+        import(
+            "feature/api",
+            vec![
+                item("TOKEN", "replacement", None),
+                item("MODE", "strict", None),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let error = import(
+            "feature/api",
+            vec![
+                item("PARTIAL", "valid", None),
+                item("BAD-NAME", "invalid", None),
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        let rows = sqlx::query(
+            "SELECT l.branch,l.runtime_name,l.use_at_build,s.nonce,s.ciphertext
+             FROM deployment_variable_links l JOIN secrets s ON s.id=l.secret_id
+             ORDER BY l.branch,l.runtime_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let values = rows
+            .iter()
+            .map(|row| {
+                let nonce: Vec<u8> = row.get("nonce");
+                let ciphertext: Vec<u8> = row.get("ciphertext");
+                (
+                    row.get::<&str, _>("branch"),
+                    row.get::<&str, _>("runtime_name"),
+                    row.get::<bool, _>("use_at_build"),
+                    vault.decrypt(&nonce, &ciphertext).unwrap().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            [
+                ("", "TOKEN", false, b"default".to_vec()),
+                ("feature/api", "MODE", false, b"strict".to_vec()),
+                ("feature/api", "TOKEN", true, b"replacement".to_vec()),
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn deployment_variables_resolve_from_environment_branch_source_and_group() {
