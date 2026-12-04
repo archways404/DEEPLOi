@@ -46,6 +46,7 @@ use crate::{
 };
 
 mod deployment_approvals;
+pub(crate) mod kubernetes_approvals;
 mod project_access;
 
 pub fn router(state: AppState) -> Router {
@@ -62,6 +63,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/me", get(me))
         .merge(project_access::routes())
         .merge(deployment_approvals::routes())
+        .merge(kubernetes_approvals::routes())
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
@@ -2831,6 +2833,16 @@ async fn apply_cluster_application(
     axum::Json(input): axum::Json<ApplyApplicationInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_demo_mutation(&headers, &state).await?;
+    apply_kubernetes_plan(state, user, cluster_id, input, None).await
+}
+
+async fn apply_kubernetes_plan(
+    state: AppState,
+    user: UserSession,
+    cluster_id: String,
+    input: ApplyApplicationInput,
+    approved_request: Option<(String, String)>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let environment_id = optional_nonempty(input.environment_id);
     let branch_review_id = optional_nonempty(input.branch_review_id);
@@ -2915,6 +2927,20 @@ async fn apply_cluster_application(
         &plan.namespace,
     )
     .await?;
+    let protected = kubernetes_approvals::protected_target(
+        &mut transaction,
+        kubernetes_approvals::ApprovalTarget {
+            environment: environment_id.as_deref(),
+            cluster: &cluster_id,
+            namespace: &plan.namespace,
+        },
+    )
+    .await?;
+    if protected.is_some() && protected != environment_id {
+        return Err(ApiError::conflict(
+            "Open the protected project environment to request deployment approval",
+        ));
+    }
     let existing = sqlx::query("SELECT a.id,a.status,a.manifest_hash,a.job_id,a.environment_id,j.status AS job_status FROM kubernetes_applications a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.cluster_id=? AND a.application=? AND a.namespace=?")
         .bind(&cluster_id)
         .bind(&plan.application)
@@ -2941,7 +2967,12 @@ async fn apply_cluster_application(
                 "This application already has an apply job in progress",
             ));
         }
-        if status == "ready" && existing.get::<String, _>("manifest_hash") == *hash {
+        if approved_request.is_none()
+            && status == "ready"
+            && existing.get::<String, _>("manifest_hash") == *hash
+            && (protected.is_none()
+                || existing.get::<Option<String>, _>("environment_id") == environment_id)
+        {
             if branch_review_id.is_some()
                 || (environment_id.is_some()
                     && existing.get::<Option<String>, _>("environment_id") != environment_id)
@@ -2981,6 +3012,39 @@ async fn apply_cluster_application(
             ));
         }
     }
+    let base_job: Option<String> = existing.as_ref().and_then(|row| row.get("job_id"));
+    if let Some((group, request)) = &approved_request {
+        kubernetes_approvals::authorize_apply(&mut transaction, group, &user).await?;
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM kubernetes_deployment_review_status
+             WHERE id=? AND group_id=? AND environment_id=? AND manifest_hash=? AND branch_review_id IS ?
+               AND base_job_id IS ? AND job_id IS NULL AND superseded_at IS NULL
+               AND required_reviewers>0 AND policy_revision=approval_revision AND approval_count>=required_reviewers)",
+        ).bind(request).bind(group).bind(&environment_id).bind(hash).bind(&branch_review_id).bind(&base_job)
+            .fetch_one(&mut *transaction).await?;
+        if !valid || protected.is_none() {
+            return Err(ApiError::conflict(
+                "The current plan needs more approvals or a new approval request",
+            ));
+        }
+    } else if let Some(environment) = protected.as_deref() {
+        let response = kubernetes_approvals::submit(
+            &mut transaction,
+            &user,
+            kubernetes_approvals::Submission {
+                environment,
+                cluster: &cluster_id,
+                review: branch_review_id.as_deref(),
+                commit: commit_sha.as_deref(),
+                manifest: &manifest,
+                plan: &plan,
+                base_job: base_job.as_deref(),
+            },
+        )
+        .await?;
+        transaction.commit().await?;
+        return Ok((StatusCode::ACCEPTED, axum::Json(response)));
+    }
     let application_id = existing
         .map(|row| row.get::<String, _>("id"))
         .unwrap_or_else(|| Uuid::now_v7().to_string());
@@ -3013,7 +3077,7 @@ async fn apply_cluster_application(
     let job_id = jobs::enqueue_on(
         &mut transaction,
         "cluster.application.apply",
-        json!({"application_id":application_id}),
+        json!({"application_id":application_id,"approval_id":approved_request.as_ref().map(|(_,id)| id)}),
         &format!(
             "cluster.application.apply:{application_id}:{hash}:{}",
             Uuid::now_v7()
@@ -3026,6 +3090,24 @@ async fn apply_cluster_application(
         .bind(&application_id)
         .execute(&mut *transaction)
         .await?;
+    if let Some((group, request)) = &approved_request {
+        sqlx::query("UPDATE kubernetes_deployment_requests SET job_id=? WHERE id=?")
+            .bind(&job_id)
+            .bind(request)
+            .execute(&mut *transaction)
+            .await?;
+        audit(
+            &mut *transaction,
+            "user",
+            Some(&user.user_id),
+            "kubernetes_approval.apply",
+            "kubernetes_deployment_request",
+            Some(request),
+            "success",
+            json!({"group_id":group,"job_id":job_id}),
+        )
+        .await?;
+    }
     transaction.commit().await?;
     jobs::announce_queued(&state, &job_id);
     audit(
@@ -7056,7 +7138,7 @@ async fn list_environments(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.project_id=? AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
+    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.required_reviewers,p.group_id,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.project_id=? AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
     ))
@@ -7067,7 +7149,7 @@ async fn list_all_environments(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE p.status!='pending_deletion' AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) ORDER BY p.name,e.name")
+    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.required_reviewers,p.group_id,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE p.status!='pending_deletion' AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) ORDER BY p.name,e.name")
         .fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
@@ -7094,7 +7176,7 @@ fn environment_json(r: sqlx::sqlite::SqliteRow) -> Value {
             }
         })
         .unwrap_or_default();
-    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"project_slug":r.try_get::<String,_>("project_slug").ok(),"repository_provider":r.try_get::<Option<String>,_>("repository_provider").ok().flatten(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"runtime_engine":r.try_get::<String,_>("runtime_engine").unwrap_or_else(|_|"docker".into()),"docker_destination_id":r.try_get::<Option<String>,_>("docker_destination_id").ok().flatten(),"docker_destination_name":r.try_get::<Option<String>,_>("docker_destination_name").ok().flatten(),"docker_destination_status":r.try_get::<Option<String>,_>("docker_destination_status").ok().flatten(),"cluster_id":r.try_get::<Option<String>,_>("cluster_id").ok().flatten(),"cluster_name":r.try_get::<Option<String>,_>("cluster_name").ok().flatten(),"cluster_status":r.try_get::<Option<String>,_>("cluster_status").ok().flatten(),"cluster_ownership_class":r.try_get::<Option<String>,_>("cluster_ownership_class").ok().flatten(),"cluster_distribution":r.try_get::<Option<String>,_>("cluster_distribution").ok().flatten(),"kubernetes_namespace":r.try_get::<Option<String>,_>("kubernetes_namespace").ok().flatten(),"route_targets":route_targets,"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
+    json!({"id":r.get::<String,_>("id"),"project_id":r.try_get::<String,_>("project_id").ok(),"project_name":r.try_get::<String,_>("project_name").ok(),"project_slug":r.try_get::<String,_>("project_slug").ok(),"repository_provider":r.try_get::<Option<String>,_>("repository_provider").ok().flatten(),"name":r.get::<String,_>("name"),"slug":r.get::<String,_>("slug"),"branch_pattern":r.get::<String,_>("branch_pattern"),"trigger_mode":r.get::<String,_>("trigger_mode"),"auto_deploy":r.get::<i64,_>("auto_deploy")!=0,"approval_required":r.get::<i64,_>("approval_required")!=0,"required_reviewers":r.try_get::<i64,_>("required_reviewers").unwrap_or_default(),"group_id":r.try_get::<Option<String>,_>("group_id").ok().flatten(),"preview_policy":r.get::<String,_>("preview_policy"),"health_path":r.get::<String,_>("health_path"),"readiness_timeout_seconds":r.get::<i64,_>("readiness_timeout_seconds"),"retention_count":r.get::<i64,_>("retention_count"),"resource_limits":serde_json::from_str::<Value>(r.get::<String,_>("resource_limits_json").as_str()).unwrap_or(json!({})),"runtime_engine":r.try_get::<String,_>("runtime_engine").unwrap_or_else(|_|"docker".into()),"docker_destination_id":r.try_get::<Option<String>,_>("docker_destination_id").ok().flatten(),"docker_destination_name":r.try_get::<Option<String>,_>("docker_destination_name").ok().flatten(),"docker_destination_status":r.try_get::<Option<String>,_>("docker_destination_status").ok().flatten(),"cluster_id":r.try_get::<Option<String>,_>("cluster_id").ok().flatten(),"cluster_name":r.try_get::<Option<String>,_>("cluster_name").ok().flatten(),"cluster_status":r.try_get::<Option<String>,_>("cluster_status").ok().flatten(),"cluster_ownership_class":r.try_get::<Option<String>,_>("cluster_ownership_class").ok().flatten(),"cluster_distribution":r.try_get::<Option<String>,_>("cluster_distribution").ok().flatten(),"kubernetes_namespace":r.try_get::<Option<String>,_>("kubernetes_namespace").ok().flatten(),"route_targets":route_targets,"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})
 }
 
 async fn validate_docker_destination_reference(

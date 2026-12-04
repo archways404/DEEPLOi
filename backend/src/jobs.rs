@@ -283,6 +283,17 @@ async fn run_cluster_application_apply(
     let application_id = payload["application_id"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("application_id missing"))?;
+    if !authorize_cluster_application_start(
+        state,
+        job_id,
+        application_id,
+        payload["rollback_from"].as_str(),
+        payload["approval_id"].as_str(),
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let result = apply_cluster_application(state, job_id, application_id).await;
     if let Err(error) = &result {
         let now = Utc::now().to_rfc3339();
@@ -305,6 +316,70 @@ async fn run_cluster_application_apply(
         .await?;
     }
     result
+}
+
+async fn authorize_cluster_application_start(
+    state: &AppState,
+    job_id: &str,
+    application_id: &str,
+    rollback: Option<&str>,
+    request: Option<&str>,
+) -> Result<bool> {
+    use crate::api::kubernetes_approvals::{ApprovalTarget, protected_target};
+
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(app) = sqlx::query("SELECT environment_id,cluster_id,namespace,application,manifest_hash FROM kubernetes_applications WHERE id=? AND job_id=?")
+        .bind(application_id).bind(job_id).fetch_optional(&mut *tx).await? else {
+        return Ok(false);
+    };
+    let environment = app.get::<Option<&str>, _>("environment_id");
+    let protected = protected_target(
+        &mut tx,
+        ApprovalTarget {
+            environment,
+            cluster: app.get("cluster_id"),
+            namespace: app.get("namespace"),
+        },
+    )
+    .await?;
+    let hash: &str = app.get("manifest_hash");
+    let mut allowed = protected.is_none() && request.is_none();
+    if let Some(revision) = rollback {
+        allowed = protected.as_deref().is_none_or(|id| Some(id) == environment) && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kubernetes_revisions WHERE id=? AND application_id=? AND manifest_hash=?)")
+            .bind(revision).bind(application_id).bind(hash).fetch_one(&mut *tx).await?;
+    } else if let Some(request) = request
+        && protected
+            .as_deref()
+            .is_none_or(|id| Some(id) == environment)
+    {
+        allowed = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kubernetes_deployment_review_status
+            WHERE id=? AND job_id=? AND environment_id=? AND cluster_id=? AND namespace=? AND application=? AND manifest_hash=?
+              AND (started_at IS NOT NULL OR (required_reviewers>0 AND policy_revision=approval_revision AND approval_count>=required_reviewers)))")
+            .bind(request).bind(job_id).bind(environment).bind(app.get::<&str,_>("cluster_id")).bind(app.get::<&str,_>("namespace"))
+            .bind(app.get::<&str,_>("application")).bind(hash).fetch_one(&mut *tx).await?;
+    }
+    let now = Utc::now().to_rfc3339();
+    if allowed {
+        sqlx::query("UPDATE kubernetes_deployment_requests SET started_at=COALESCE(started_at,?) WHERE job_id=?")
+            .bind(&now).bind(job_id).execute(&mut *tx).await?;
+    } else {
+        sqlx::query("UPDATE kubernetes_applications SET status='approval_blocked',last_error=?,updated_at=? WHERE id=? AND job_id=?")
+            .bind("Deployment approval is no longer valid. Submit the plan again for review.")
+            .bind(&now).bind(application_id).bind(job_id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    if !allowed {
+        event(
+            state,
+            job_id,
+            "warning",
+            "approval_required",
+            "Kubernetes apply was held before contacting the cluster",
+            json!({}),
+        )
+        .await?;
+    }
+    Ok(allowed)
 }
 
 async fn apply_cluster_application(

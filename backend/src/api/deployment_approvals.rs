@@ -46,14 +46,30 @@ async fn save_rule(
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let previous: i64 = sqlx::query_scalar(
         "SELECT e.required_reviewers FROM environments e JOIN projects p ON p.id=e.project_id
-         WHERE e.id=? AND p.group_id=? AND p.status!='pending_deletion' AND e.runtime_engine='docker'
+         WHERE e.id=? AND p.group_id=? AND p.status!='pending_deletion'
            AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id)",
     )
     .bind(&environment)
     .bind(&group)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| ApiError::not_found("Docker environment not found in this project"))?;
+    .ok_or_else(|| ApiError::not_found("Environment not found in this project"))?;
+    if input.required_reviewers > 0 {
+        let overlaps: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM environments e JOIN environments other
+             ON other.cluster_id=e.cluster_id AND other.kubernetes_namespace=e.kubernetes_namespace
+             WHERE e.id=? AND e.runtime_engine='kubernetes' AND other.runtime_engine='kubernetes'
+             AND other.id!=e.id AND other.required_reviewers>0)",
+        )
+        .bind(&environment)
+        .fetch_one(&mut *tx)
+        .await?;
+        if overlaps {
+            return Err(ApiError::conflict(
+                "Another protected environment already uses this Kubernetes namespace",
+            ));
+        }
+    }
     if previous != input.required_reviewers {
         sqlx::query("UPDATE environments SET required_reviewers=?, approval_revision=approval_revision+1, updated_at=? WHERE id=?")
             .bind(input.required_reviewers)
