@@ -895,6 +895,76 @@ test('unused encrypted integrations can be removed through the GUI', async ({ pa
   await expect(page.getByText('not configured', { exact: false }).first()).toBeVisible()
 })
 
+test('multiple GitHub accounts can be saved and a private repository attached to a project', async ({ page }) => {
+  await mockDashboard(page)
+  const accounts = [{ id: 'github-personal', kind: 'github', name: 'Personal GitHub' }]
+  let projectPayload
+  await page.route('**/api/integrations', (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({
+        kind: 'github', name: 'Team GitHub', base_url: 'https://api.github.com', credential: 'fixture-token',
+      })
+      accounts.push({ id: 'github-team', kind: 'github', name: 'Team GitHub' })
+      return route.fulfill({ status: 201, json: { id: 'github-team' } })
+    }
+    return route.fulfill({ json: { items: accounts } })
+  })
+  await page.route('**/api/integrations/github-team/repositories?page=1', (route) => route.fulfill({ json: {
+    items: [{ id: 1, owner: { login: 'northstar' }, name: 'docs', private: false, default_branch: 'main' }],
+    has_next: true,
+  } }))
+  await page.route('**/api/integrations/github-team/repositories?page=2', (route) => route.fulfill({ json: {
+    items: [{ id: 2, owner: { login: 'northstar' }, name: 'api', private: true, default_branch: 'trunk' }],
+    has_next: false,
+  } }))
+  await page.route('**/api/project-groups/group-1', (route) => route.fulfill({ json: {
+    project: { id: 'group-1', name: 'Studio' }, sources: [], environments: [], recent_releases: [],
+  } }))
+  await page.route('**/api/projects', (route) => {
+    if (route.request().method() === 'POST') {
+      projectPayload = route.request().postDataJSON()
+      return route.fulfill({ status: 201, json: { id: 'project-1' } })
+    }
+    return route.fulfill({ json: { items: [] } })
+  })
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+    id: 'project-1', name: 'api', repository: { owner: 'northstar', name: 'api' },
+  } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+
+  await page.goto('/integrations')
+  await page.getByRole('button', { name: 'Add GitHub account' }).click()
+  const form = page.getByRole('dialog', { name: 'Add GitHub account' })
+  await form.getByLabel('Connection name').fill('Team GitHub')
+  await form.getByLabel('GitHub personal access token').fill('fixture-token')
+  await form.getByRole('button', { name: 'Save connection' }).click()
+  await expect(page.getByRole('heading', { name: 'Team GitHub' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Personal GitHub' })).toBeVisible()
+
+  await page.goto('/projects/groups/group-1')
+  await page.getByRole('link', { name: 'Add repository' }).click()
+  await page.getByRole('button', { name: 'Browse GitHub repositories' }).click()
+  const picker = page.getByRole('dialog', { name: 'Choose a GitHub repository' })
+  await picker.getByRole('button', { name: /^GitHub account/ }).click()
+  await picker.getByRole('option', { name: 'Team GitHub' }).click()
+  await expect(picker.getByRole('button', { name: /northstar\/docs/ })).toBeVisible()
+  await picker.getByRole('button', { name: 'Next' }).click()
+  await picker.getByRole('button', { name: /northstar\/api/ }).click()
+  await expect(picker).toBeHidden()
+  await expect(page.getByLabel('Default branch')).toHaveValue('trunk')
+  await expect(page.getByLabel('Private repository')).toBeChecked()
+  for (let step = 0; step < 3; step++) {
+    await page.getByRole('button', { name: /Continue/ }).click()
+  }
+  await page.getByRole('button', { name: /Import source/ }).click()
+  await expect.poll(() => projectPayload?.group_id).toBe('group-1')
+  expect(projectPayload.repository).toEqual({
+    provider: 'github', owner: 'northstar', name: 'api', clone_url: 'https://github.com/northstar/api.git',
+    private: true, default_branch: 'trunk', integration_id: 'github-team',
+  })
+  expect(projectPayload.initial_environment.branch_pattern).toBe('trunk')
+})
+
 test('a digest-pinned OCI image can be imported without a Git repository', async ({ page }) => {
   await mockDashboard(page)
   const digest = 'a'.repeat(64)

@@ -261,7 +261,7 @@ const integrationTypes = [
     kind: "github",
     name: "GitHub",
     icon: GitBranch,
-    description: "Repository access, webhooks, and commit status reporting.",
+    description: "Connect a GitHub account to browse repositories and fetch code for deployments.",
   },
   {
     kind: "nginx_ui",
@@ -279,6 +279,7 @@ const integrationTypes = [
 ];
 
 export function IntegrationsPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const query = useQuery({
     queryKey: ["integrations"],
     queryFn: queries.integrations,
@@ -292,11 +293,28 @@ export function IntegrationsPage() {
     base_url: "https://api.github.com",
     credential: "",
   });
+  function configure(type, item) {
+    save.reset();
+    setForm({
+      id: item?.id,
+      kind: type.kind,
+      name: item?.name || (type.kind === "github" ? "" : type.name),
+      base_url: item?.base_url || (type.kind === "github" ? "https://api.github.com" : ""),
+      credential: "",
+    });
+    setEditing(type);
+  }
+  function closeEditor() {
+    setEditing(null);
+    setForm((current) => ({ ...current, credential: "" }));
+  }
   const save = useMutation({
-    mutationFn: () => api("/integrations", { method: "POST", body: form }),
+    gcTime: 0,
+    mutationFn: () => api("/integrations", { method: "POST", body: { ...form, credential: form.credential.trim() } }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["integrations"] });
-      setEditing(null);
+      if (form.id) client.removeQueries({ queryKey: ["github-repositories", form.id] });
+      closeEditor();
     },
   });
   const test = useMutation({
@@ -305,12 +323,14 @@ export function IntegrationsPage() {
   });
   const remove = useMutation({
     mutationFn: (id) => api(`/integrations/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
       setRemoving(null);
       client.invalidateQueries({ queryKey: ["integrations"] });
+      client.removeQueries({ queryKey: ["github-repositories", id] });
     },
   });
   if (query.isLoading) return <LoadingState />;
+  if (query.error) return <ErrorState error={query.error} retry={query.refetch} />;
   return (
     <div>
       <Header
@@ -318,19 +338,24 @@ export function IntegrationsPage() {
         title="Integrations"
         description="Connections are tested for capabilities. Reachability never implies permission to mutate resources."
       />
-      <div className="mt-7 grid gap-4 lg:grid-cols-3">
-        {integrationTypes.map((type) => {
-          const item = query.data.items.find((i) => i.kind === type.kind);
+      {!publicDemo && <Button className="mt-5" onClick={() => configure(integrationTypes[0])}>
+        <Plus className="size-4" aria-hidden="true" />Add GitHub account
+      </Button>}
+      <div className="mt-5 grid gap-4 lg:grid-cols-3">
+        {integrationTypes.flatMap((type) => {
+          const matching = query.data.items.filter((item) => item.kind === type.kind);
+          return (matching.length ? matching : [null]).map((item) => ({ type, item }));
+        }).map(({ type, item }) => {
           const Icon = type.icon;
           return (
-            <Card key={type.kind} className="flex min-h-64 flex-col">
+            <Card key={item?.id || type.kind} className="flex min-h-64 flex-col">
               <div className="flex items-start justify-between">
                 <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-surface-muted">
                   <Icon className="size-5" />
                 </span>
                 <Status value={item?.status || "not_configured"} />
               </div>
-              <h2 className="mt-5 text-lg font-semibold">{type.name}</h2>
+              <h2 className="mt-5 break-words text-lg font-semibold">{type.kind === "github" && item ? item.name : type.name}</h2>
               <p className="mt-2 text-sm leading-6 text-muted">
                 {type.description}
               </p>
@@ -338,26 +363,9 @@ export function IntegrationsPage() {
                 <p className="mt-3 text-xs text-danger">{item.last_error}</p>
               )}
               <div className="mt-auto flex gap-2 pt-5">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    setForm({
-                      id: item?.id,
-                      kind: type.kind,
-                      name: type.name,
-                      base_url:
-                        item?.base_url ||
-                        (type.kind === "github"
-                          ? "https://api.github.com"
-                          : ""),
-                      credential: "",
-                    });
-                    setEditing(type);
-                  }}
-                >
+                {(item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
                   {item ? "Configure" : "Connect"}
-                </Button>
+                </Button>}
                 {item && (
                   <Button
                     size="sm"
@@ -393,15 +401,15 @@ export function IntegrationsPage() {
       </Card>
       <Dialog
         open={Boolean(editing)}
-        onClose={() => setEditing(null)}
-        title={`Configure ${editing?.name || "integration"}`}
+        onClose={() => { if (!save.isPending) closeEditor(); }}
+        title={editing?.kind === "github" && !form.id ? "Add GitHub account" : `Configure ${editing?.name || "integration"}`}
         description="Credentials are encrypted at rest and never returned by the API."
         actions={
           <>
-            <Button variant="secondary" onClick={() => setEditing(null)}>
+            <Button variant="secondary" onClick={closeEditor} disabled={save.isPending}>
               Cancel
             </Button>
-            <Button loading={save.isPending} onClick={() => save.mutate()}>
+            <Button loading={save.isPending} disabled={!form.name.trim() || (form.kind === "github" && !form.id && !form.credential.trim())} onClick={() => save.mutate()}>
               Save connection
             </Button>
           </>
@@ -413,18 +421,19 @@ export function IntegrationsPage() {
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
-          <Input
+          {form.kind !== "github" && <Input
             label="Base URL"
             type="url"
             value={form.base_url}
             onChange={(e) => setForm({ ...form, base_url: e.target.value })}
-          />
+          />}
           <Input
-            label="Service token or credential"
+            label={form.kind === "github" ? "GitHub personal access token" : "Service token or credential"}
+            autoComplete="new-password"
             type="password"
             value={form.credential}
             onChange={(e) => setForm({ ...form, credential: e.target.value })}
-            hint="Leave blank to keep the existing encrypted value."
+            hint={form.kind === "github" ? (form.id ? "Leave blank to keep the current token." : "Use a fine-grained token with read-only Contents access to the repositories you want to deploy.") : "Leave blank to keep the existing encrypted value."}
           />
           {save.error && <ErrorState error={save.error} />}
         </div>
