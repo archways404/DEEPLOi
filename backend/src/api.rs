@@ -8953,8 +8953,35 @@ async fn list_integrations(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT id,kind,name,base_url,config_json,status,last_checked_at,last_error,created_at,updated_at FROM integrations ORDER BY kind,name").fetch_all(&state.db).await?;
-    let items=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"kind":r.get::<String,_>("kind"),"name":r.get::<String,_>("name"),"base_url":r.get::<Option<String>,_>("base_url"),"config":serde_json::from_str::<Value>(r.get::<String,_>("config_json").as_str()).unwrap_or(json!({})),"status":r.get::<String,_>("status"),"last_checked_at":r.get::<Option<String>,_>("last_checked_at"),"last_error":r.get::<Option<String>,_>("last_error"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")})).collect::<Vec<_>>();
+    let rows = sqlx::query(
+        "SELECT i.id,i.kind,i.name,i.base_url,i.config_json,i.status,i.last_checked_at,
+                i.last_error,i.created_at,i.updated_at,c.detail AS checkgate_snapshot
+         FROM integrations i
+         LEFT JOIN integration_capabilities c ON c.integration_id=i.id
+            AND c.capability='flags:snapshot:read' AND i.kind='checkgate' AND i.status='connected'
+         ORDER BY i.kind,i.name",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let items = rows
+        .into_iter()
+        .map(|r| {
+            let config: String = r.get("config_json");
+            json!({
+                "id": r.get::<String,_>("id"),
+                "kind": r.get::<String,_>("kind"),
+                "name": r.get::<String,_>("name"),
+                "base_url": r.get::<Option<String>,_>("base_url"),
+                "config": serde_json::from_str::<Value>(&config).unwrap_or(json!({})),
+                "status": r.get::<String,_>("status"),
+                "last_checked_at": r.get::<Option<String>,_>("last_checked_at"),
+                "last_error": r.get::<Option<String>,_>("last_error"),
+                "checkgate_snapshot": r.get::<Option<String>,_>("checkgate_snapshot"),
+                "created_at": r.get::<String,_>("created_at"),
+                "updated_at": r.get::<String,_>("updated_at")
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
 }
 
@@ -8964,18 +8991,59 @@ async fn upsert_integration(
     axum::Json(i): axum::Json<IntegrationInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
-    if !["github", "nginx_ui", "voidauth"].contains(&i.kind.as_str()) {
+    if !["github", "nginx_ui", "voidauth", "checkgate"].contains(&i.kind.as_str()) {
         return Err(ApiError::bad_request("Unsupported integration kind"));
     }
     if i.name.trim().is_empty() {
         return Err(ApiError::bad_request("Connection name is required"));
     }
     let base_url = validate_integration_url(&i.kind, i.base_url.as_deref())?;
+    let credential = i.credential.filter(|value| !value.trim().is_empty());
     let id = i.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let now = Utc::now().to_rfc3339();
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("INSERT INTO integrations(id,kind,name,base_url,config_json,status,created_at,updated_at) VALUES (?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,name=excluded.name,base_url=excluded.base_url,config_json=excluded.config_json,status='not_tested',updated_at=excluded.updated_at").bind(&id).bind(&i.kind).bind(i.name.trim()).bind(&base_url).bind(i.config.unwrap_or(json!({})).to_string()).bind(&now).bind(&now).execute(&mut *tx).await?;
-    if let Some(value) = i.credential.filter(|value| !value.trim().is_empty()) {
+    let existing = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT kind,base_url FROM integrations WHERE id=?",
+    )
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((kind, _)) = &existing
+        && kind != &i.kind
+        && (kind == "checkgate" || i.kind == "checkgate")
+    {
+        return Err(ApiError::bad_request(
+            "Create a separate CheckGate connection",
+        ));
+    }
+    if i.kind == "checkgate" {
+        if let Some(value) = &credential {
+            if value.len() > 4096 || reqwest::header::HeaderValue::from_str(value).is_err() {
+                return Err(ApiError::bad_request("CheckGate SDK key is invalid"));
+            }
+        } else if existing.as_ref().and_then(|(_, url)| url.as_ref()) != Some(&base_url) {
+            return Err(ApiError::bad_request(
+                "Enter a CheckGate environment SDK key for this server URL",
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO integrations(id,kind,name,base_url,config_json,status,created_at,updated_at)
+         VALUES (?,?,?,?,?,'not_tested',?,?)
+         ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,name=excluded.name,
+            base_url=excluded.base_url,config_json=excluded.config_json,status='not_tested',
+            last_checked_at=NULL,last_error=NULL,updated_at=excluded.updated_at",
+    )
+    .bind(&id)
+    .bind(&i.kind)
+    .bind(i.name.trim())
+    .bind(&base_url)
+    .bind(i.config.unwrap_or(json!({})).to_string())
+    .bind(&now)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    if let Some(value) = credential {
         let sid = Uuid::now_v7().to_string();
         let (nonce, cipher) = state.vault.encrypt(value.as_bytes())?;
         sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'integration',?,'credential',?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at").bind(&sid).bind(&id).bind(nonce).bind(cipher).bind(&now).bind(&now).execute(&mut *tx).await?;
@@ -9184,25 +9252,32 @@ async fn test_integration(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
-    let r = sqlx::query("SELECT kind,base_url FROM integrations WHERE id=?")
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Integration not found"))?;
+    let r = sqlx::query(
+        "SELECT i.kind,i.base_url,i.updated_at,s.nonce,s.ciphertext FROM integrations i
+         LEFT JOIN integration_secrets x ON x.integration_id=i.id AND x.purpose='credential'
+         LEFT JOIN secrets s ON s.id=x.secret_id WHERE i.id=?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Integration not found"))?;
     let kind: String = r.get("kind");
     let base: Option<String> = r.get("base_url");
-    let secret=sqlx::query("SELECT s.nonce,s.ciphertext FROM secrets s JOIN integration_secrets x ON x.secret_id=s.id WHERE x.integration_id=? AND x.purpose='credential'").bind(&id).fetch_optional(&state.db).await?;
-    let credential = if let Some(s) = secret {
-        let plain = state.vault.decrypt(s.get("nonce"), s.get("ciphertext"))?;
-        Some(String::from_utf8_lossy(&plain).into_owned())
-    } else {
-        None
+    let checked_revision: String = r.get("updated_at");
+    let nonce: Option<Vec<u8>> = r.get("nonce");
+    let ciphertext: Option<Vec<u8>> = r.get("ciphertext");
+    let credential = match (nonce, ciphertext) {
+        (Some(nonce), Some(ciphertext)) => Some(state.vault.decrypt(&nonce, &ciphertext)?),
+        _ => None,
     };
+    let credential = credential
+        .as_deref()
+        .and_then(|key| std::str::from_utf8(key).ok());
     let probe = adapters::probe_http_integration(
         &state.http,
         &kind,
         base.as_deref().unwrap_or(""),
-        credential.as_deref(),
+        credential,
     )
     .await;
     let status = if probe.reachable {
@@ -9211,8 +9286,9 @@ async fn test_integration(
         "error"
     };
     let now = Utc::now().to_rfc3339();
-    sqlx::query(
-        "UPDATE integrations SET status=?,last_checked_at=?,last_error=?,updated_at=? WHERE id=?",
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let changed = sqlx::query(
+        "UPDATE integrations SET status=?,last_checked_at=?,last_error=?,updated_at=? WHERE id=? AND updated_at=?",
     )
     .bind(status)
     .bind(&now)
@@ -9223,15 +9299,32 @@ async fn test_integration(
     })
     .bind(&now)
     .bind(&id)
-    .execute(&state.db)
-    .await?;
+    .bind(&checked_revision)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::conflict(
+            "Connection changed during the test. Try again.",
+        ));
+    }
     sqlx::query("DELETE FROM integration_capabilities WHERE integration_id=?")
         .bind(&id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     for capability in &probe.capabilities {
-        sqlx::query("INSERT INTO integration_capabilities(integration_id,capability,supported,observed_at) VALUES (?,?,1,?)").bind(&id).bind(capability).bind(&now).execute(&state.db).await?;
+        sqlx::query(
+            "INSERT INTO integration_capabilities(integration_id,capability,supported,detail,observed_at)
+             VALUES (?,?,1,?,?)",
+        )
+        .bind(&id)
+        .bind(capability)
+        .bind(&probe.detail)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
     }
+    tx.commit().await?;
     audit(
         &state.db,
         "user",
