@@ -763,6 +763,64 @@ mod tests {
             .0,
             StatusCode::CONFLICT
         );
+        let (_, _, _) = request(
+            &app,
+            "PUT",
+            "/project-groups/alpha/environments/prod/approval-rule",
+            Some(&owner),
+            json!({"required_reviewers":1}),
+        )
+        .await;
+        let (_, group, _) = request(
+            &app,
+            "GET",
+            "/project-groups/alpha",
+            Some(&reviewer),
+            Value::Null,
+        )
+        .await;
+        let revision = group["recent_releases"][0]["policy_revision"]
+            .as_i64()
+            .unwrap();
+        let scoped_flags =
+            format!("{flags_path}?review_id=ready&runtime=docker&policy_revision={revision}");
+        let (_, viewed, _) =
+            request(&app, "GET", &scoped_flags, Some(&reviewer), Value::Null).await;
+        assert!(viewed["observation"].is_string());
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/project-groups/alpha/releases/ready/approval",
+                Some(&reviewer),
+                json!({"policy_revision":revision,"checkgate_observation":viewed["observation"]})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let history = request(
+            &app,
+            "GET",
+            "/project-groups/alpha/approval-history",
+            Some(&reviewer),
+            Value::Null,
+        )
+        .await
+        .1;
+        let observation_id = history["items"][0]["flag_observation_id"].as_str().unwrap();
+        let history_path = format!("/project-groups/alpha/flag-observations/{observation_id}");
+        let (status, stored, _) =
+            request(&app, "GET", &history_path, Some(&reviewer), Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stored["items"], viewed["items"]);
+        assert_eq!(stored["changes"], json!([]));
+        assert_eq!(
+            request(&app, "GET", &history_path, Some(&other), Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
         drifted.store(true, std::sync::atomic::Ordering::Relaxed);
         let (status, drifted_response, _) =
             request(&app, "GET", flags_path, Some(&reviewer), Value::Null).await;

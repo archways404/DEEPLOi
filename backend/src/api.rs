@@ -45,6 +45,7 @@ use crate::{
     },
 };
 
+mod approval_flags;
 mod checkgate;
 mod deployment_approvals;
 pub(crate) mod kubernetes_approvals;
@@ -64,6 +65,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/me", get(me))
         .merge(project_access::routes())
         .merge(checkgate::routes())
+        .merge(approval_flags::routes())
         .merge(deployment_approvals::routes())
         .merge(kubernetes_approvals::routes())
         .route("/dashboard", get(dashboard))

@@ -118,6 +118,7 @@ async fn save_rule(
 #[serde(deny_unknown_fields)]
 struct ApprovalInput {
     policy_revision: i64,
+    checkgate_observation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +180,7 @@ async fn approve(
         &release,
         input.policy_revision,
         None,
+        input.checkgate_observation.as_deref(),
     )
     .await?;
     Ok(Json(json!({"approval_count":count})))
@@ -198,6 +200,7 @@ async fn reject(
         &release,
         input.policy_revision,
         Some(reason),
+        None,
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -210,6 +213,7 @@ async fn review_release(
     release: &str,
     policy_revision: i64,
     reason: Option<&str>,
+    observation: Option<&str>,
 ) -> ApiResult<i64> {
     let user = require_auth_with_demo_policy(headers, state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -267,8 +271,26 @@ async fn review_release(
         ("deployment_approval.approve", inserted)
     };
     if inserted.rows_affected() != 0 {
+        let observation_id = if reason.is_none() {
+            super::approval_flags::record(
+                &mut tx,
+                &state.vault,
+                &user,
+                super::approval_flags::ReviewTarget {
+                    group,
+                    environment: rule.get("environment_id"),
+                    runtime: "docker",
+                    id: release,
+                    policy_revision: Some(revision),
+                },
+                observation,
+            )
+            .await?
+        } else {
+            None
+        };
         audit(&mut *tx, "user", Some(&user.user_id), action, "release", Some(release), "success", json!({
-            "group_id":group,"policy_revision":revision,"reason":reason,
+            "group_id":group,"policy_revision":revision,"reason":reason,"flag_observation_id":observation_id,
             "subject":rule.get::<&str,_>("subject"),"environment":rule.get::<&str,_>("environment_name"),"revision":rule.get::<&str,_>("commit_sha")
         })).await?;
     }
@@ -296,6 +318,7 @@ struct HistoryEntry {
     environment: Option<String>,
     revision: Option<String>,
     reason: Option<String>,
+    flag_observation_id: Option<String>,
     created_at: String,
 }
 
@@ -315,7 +338,8 @@ async fn history(
                 COALESCE(json_extract(a.detail_json,'$.environment'),e.name,ke.name) environment,
                 COALESCE(json_extract(a.detail_json,'$.revision'),r.commit_sha,k.manifest_hash) revision,
                 CASE WHEN a.action IN ('deployment_approval.reject','kubernetes_approval.reject')
-                    THEN json_extract(a.detail_json,'$.reason') END reason
+                    THEN json_extract(a.detail_json,'$.reason') END reason,
+                json_extract(a.detail_json,'$.flag_observation_id') flag_observation_id
          FROM audit_events a LEFT JOIN users u ON a.actor_type='user' AND u.id=a.actor_id
          LEFT JOIN releases r ON a.target_type='release' AND r.id=a.target_id
               AND EXISTS(SELECT 1 FROM projects p WHERE p.id=r.project_id AND p.group_id=?1)

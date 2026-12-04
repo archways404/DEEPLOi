@@ -174,12 +174,21 @@ struct RejectInput {
     reason: String,
 }
 
+#[derive(Deserialize)]
+struct ApproveInput {
+    checkgate_observation: Option<String>,
+}
+
 async fn approve(
     headers: HeaderMap,
     State(state): State<AppState>,
     Path((group, id)): Path<(String, String)>,
+    input: Option<Json<Option<ApproveInput>>>,
 ) -> ApiResult<StatusCode> {
-    review_plan(&state, &headers, &group, &id, None).await
+    let observation = input
+        .and_then(|Json(input)| input)
+        .and_then(|input| input.checkgate_observation);
+    review_plan(&state, &headers, &group, &id, None, observation.as_deref()).await
 }
 
 async fn reject(
@@ -189,7 +198,7 @@ async fn reject(
     Json(input): Json<RejectInput>,
 ) -> ApiResult<StatusCode> {
     let reason = deployment_approvals::rejection_reason(&input.reason)?;
-    review_plan(&state, &headers, &group, &id, Some(reason)).await
+    review_plan(&state, &headers, &group, &id, Some(reason), None).await
 }
 
 async fn review_plan(
@@ -198,12 +207,13 @@ async fn review_plan(
     group: &str,
     id: &str,
     reason: Option<&str>,
+    observation: Option<&str>,
 ) -> ApiResult<StatusCode> {
     let user = require_auth_with_demo_policy(headers, state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     deployment_approvals::require_reviewer(&mut tx, group, &user).await?;
     let request = sqlx::query(
-        "SELECT s.requested_by,s.approval_expired,s.approval_rejected,s.application,s.environment_name,s.manifest_hash
+        "SELECT s.requested_by,s.approval_expired,s.approval_rejected,s.application,s.environment_name,s.manifest_hash,s.environment_id
          FROM kubernetes_review_decisions s LEFT JOIN jobs j ON j.id=s.job_id
          WHERE s.id=? AND s.group_id=? AND s.started_at IS NULL AND s.superseded_at IS NULL
            AND s.required_reviewers>0 AND s.policy_revision=s.approval_revision
@@ -235,8 +245,26 @@ async fn review_plan(
         ("kubernetes_approval.approve", inserted)
     };
     if inserted.rows_affected() != 0 {
+        let observation_id = if reason.is_none() {
+            super::approval_flags::record(
+                &mut tx,
+                &state.vault,
+                &user,
+                super::approval_flags::ReviewTarget {
+                    group,
+                    environment: request.get("environment_id"),
+                    runtime: "kubernetes",
+                    id,
+                    policy_revision: None,
+                },
+                observation,
+            )
+            .await?
+        } else {
+            None
+        };
         audit(&mut *tx, "user", Some(&user.user_id), action, "kubernetes_deployment_request", Some(id), "success", json!({
-            "group_id":group,"reason":reason,
+            "group_id":group,"reason":reason,"flag_observation_id":observation_id,
             "subject":request.get::<&str,_>("application"),"environment":request.get::<&str,_>("environment_name"),"revision":request.get::<&str,_>("manifest_hash")
         })).await?;
     }

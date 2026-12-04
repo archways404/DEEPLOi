@@ -50,6 +50,12 @@ DEPLj verifies the environment ID on every read and sends only flag keys and
 enabled states to project members. If CheckGate is unavailable, the panel
 shows the error and the review can continue.
 
+When a reviewer opens the flags in the approval dialog, DEPLj can include
+that observation with their approval. In **Approval history**, expand
+**CheckGate flags at approval** to see those states and compare them with
+the current linked environment. Approving without opening the flags still
+works. The recorded time is when the reviewer loaded the flags.
+
 After rotating an SDK key, test the connection again. DEPLj verifies that the
 new key belongs to the original CheckGate environment. To switch environments,
 create a separate connection and select it. Choose **No connection** to

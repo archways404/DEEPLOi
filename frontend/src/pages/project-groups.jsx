@@ -150,6 +150,7 @@ export function ProjectGroupPage() {
   const [rejection, setRejection] = useState(null)
   const [showAccess, setShowAccess] = useState(false)
   const [approval, setApproval] = useState(null)
+  const [flagObservation, setFlagObservation] = useState(null)
   const [ruleEnvironment, setRuleEnvironment] = useState(null)
   const [promotion, setPromotion] = useState(null)
   const [queued, setQueued] = useState(null)
@@ -178,7 +179,7 @@ export function ProjectGroupPage() {
   })
   const review = useMutation({
     mutationFn: (release) => api(`/project-groups/${encodeURIComponent(groupId)}/releases/${encodeURIComponent(release.id)}/approval`, {
-      body: { policy_revision: release.policy_revision },
+      body: { policy_revision: release.policy_revision, ...(flagObservation ? { checkgate_observation: flagObservation } : {}) },
     }),
     onSuccess: async () => {
       await query.refetch()
@@ -353,7 +354,7 @@ export function ProjectGroupPage() {
                   {release.approval_expires_at && <span className="text-xs text-muted">Expires {formatTime(release.approval_expires_at * 1000)}</span>}
                   {(canManage || role === 'admin') && !release.approved && !release.can_approve && <span className="text-xs text-muted">Another reviewer must approve</span>}
                   {release.approved ? <span className="text-xs text-muted">You approved</span> :
-                    release.can_approve && <Button size="sm" variant="secondary" onClick={() => setApproval(release)}>Approve release</Button>}
+                    release.can_approve && <Button size="sm" variant="secondary" onClick={() => { setFlagObservation(null); setApproval(release) }}>Approve release</Button>}
                   {release.can_reject && <Button size="sm" variant="secondary" onClick={() => setRejection(release)}>Reject release</Button>}
                 </>}
                 {!member && <Link className={linkClass} to={detail}>Release details</Link>}
@@ -385,7 +386,8 @@ export function ProjectGroupPage() {
         <Button variant="secondary" disabled={review.isPending} onClick={closeReview}>Cancel</Button>
         <Button loading={review.isPending} onClick={() => review.mutate(approval)}>Approve release</Button>
       </>}>
-      <CheckGateReview environmentId={approval.environment_id} connection={approval.checkgate} />
+      <CheckGateReview environmentId={approval.environment_id} connection={approval.checkgate}
+        review={{ id: approval.id, runtime: 'docker', policyRevision: approval.policy_revision }} onObservation={setFlagObservation} />
       {review.error && <ErrorState error={review.error} />}
     </Dialog>}
     {rejection && <RejectDeploymentDialog target={`${rejection.project_name} / ${rejection.environment_name} / ${shortSha(rejection.commit_sha)}`}
