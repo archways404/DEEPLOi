@@ -281,6 +281,91 @@ confirmation. The root-owned
 and progress. Return the recovery identity to offline storage when done.
 
 
+## Enroll a native k3s worker
+
+Run enrollment from the Full bundle that matches the installed DEPLj and
+host-helper binaries. Enrollment adds scheduling capacity to the existing
+managed cluster in **Kubernetes**. Its API and datastore stay on the original
+server. Use a separate, clean Linux AMD64 worker with systemd, Python 3 and
+`iproute2`. Assign a fixed IPv4 address, use synchronized clocks, and verify
+the [K3s networking and firewall requirements](https://docs.k3s.io/installation/requirements#networking).
+The nodes need private connectivity to each other's Flannel VXLAN addresses
+as well as to the server API. Take an off-host backup before adding workers. Native cold backup, upgrade, rollback, repair, and uninstall cover
+single-node installations. They refuse to proceed while enrollment is
+pending or a managed worker is registered.
+
+1. On the Full server, review a specific unused worker name and address.
+   Check the returned cluster ID, API endpoint, k3s pin, and worker identity.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py review \
+     --node worker-one --address 192.168.1.31 --plan /root/worker-one.plan.json
+   ```
+
+2. On the server, confirm with the full `enroll:<sha256>` shown by review.
+   Issuing the ticket does not restart k3s. The agent ticket expires after
+   20 minutes and authorizes agent bootstrap on the managed cluster.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py issue \
+     --plan /root/worker-one.plan.json --ticket /root/worker-one.join.json \
+     --confirm 'enroll:REVIEWED_SHA256'
+   ```
+
+3. Transfer the ticket directly to root on the trusted worker over an
+   encrypted connection, keeping mode `0600`. Treat it as a bearer credential
+   until verification or expiry. Anyone who obtains an active ticket can try
+   agent bootstrap, so keep it out of chat, logs, the browser, and backup
+   bundles. On the worker, extract the trusted Full bundle and independently
+   compare the full review ID with the server operator.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py join \
+     --ticket /root/worker-one.join.json --plan-id 'REVIEWED_SHA256'
+   ```
+
+4. When the worker finishes starting, verify from the server.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py verify --plan /root/worker-one.plan.json
+   ```
+
+   Verification checks that the reviewed worker is Ready with its reviewed
+   IPv4, pinned kubelet version, and worker role. It records the Kubernetes
+   Node UID and revokes bootstrap authentication. The worker's node
+   certificates handle later service restarts. Remove both copies of the
+   transferred ticket. Keep the non-secret plan for retirement. Use **Refresh**
+   on the existing Kubernetes destination and check the new node. Repeat
+   review for each additional worker.
+
+If the worker is still starting, check `journalctl -u k3s-agent` on that host
+and retry server verification. An interrupted issue or worker install can be
+retried with the same plan and still-valid ticket. If no worker registered,
+stop any partial worker before cancelling on the server:
+
+```sh
+sudo python3 -B deploy/full/enroll.py cancel --plan /root/worker-one.plan.json \
+  --confirm 'cancel:REVIEWED_SHA256'
+```
+
+If you need to re-enroll after cancellation, start with a clean worker and a
+new review. To return to single-node maintenance after successful enrollment,
+move or back up any data held on the worker, drain it, stop and disable
+`k3s-agent.service` on the worker, and remove its Node using your native
+Kubernetes admin kubeconfig. Then release the enrollment record on the server:
+
+```sh
+sudo python3 -B deploy/full/enroll.py forget --plan /root/worker-one.plan.json \
+  --confirm 'forget:REVIEWED_SHA256'
+```
+
+The `forget` command requires the verified worker's Node to be absent and
+keeps an enrollment receipt. It leaves worker-local data on the worker.
+Repeat this for each worker, then use **Test connection** on the managed
+Kubernetes destination to refresh the recorded node count before cold maintenance.
+[Bootstrap token lifecycle](https://docs.k3s.io/cli/token#agent-tokens)
+[K3s worker requirements](https://docs.k3s.io/cli/agent)
+
 ## Run host preflight manually
 
 Build and run the preflight on the intended Linux host:
@@ -383,4 +468,4 @@ The target artifact is pinned in source:
 - official Linux amd64 binary URL, not a moving channel or install pipe
 - SHA-256 `265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda`
 
-Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Until installation, enrollment, backup, rollback, and recovery contracts are implemented and accepted, use **DEPLj Connect** for Docker and external Kubernetes.
+Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Use **DEPLj Connect** for Docker and external Kubernetes.

@@ -39,6 +39,7 @@ K3S_CONFIG = Path("/etc/rancher/k3s/config.yaml")
 K3S_UNIT = Path("/etc/systemd/system/k3s.service")
 MARKER = Path("/etc/deplj/restore-in-progress")
 NATIVE_LIFECYCLE_JOURNAL = Path("/var/lib/deplj-host/native-k3s-lifecycle.json")
+NATIVE_ENROLLMENTS = Path("/var/lib/deplj-host/native-k3s-enrollments")
 CONFIG = """node-name: "{node}"
 node-ip: "{address}"
 advertise-address: "{address}"
@@ -110,6 +111,9 @@ def validate_location(node, address, origin):
 
 
 def offline_source(extra_paths=(), *, allow_missing_k3s=False):
+    require(not any(NATIVE_ENROLLMENTS.glob("*.json")),
+            "Native cold maintenance requires a single node. Resolve pending worker enrollments "
+            "or follow the documented worker removal procedure first.")
     for unit in UNITS:
         state = command("systemctl", "show", "-p", "ActiveState", "--value", unit,
                         capture_output=True, text=True).stdout.strip()
@@ -430,15 +434,20 @@ def main():
 
 
 @contextmanager
-def offline_environment():
+def native_host_lock():
     require(os.geteuid() == 0, "Run this command as root.")
-    require(hasattr(tarfile, "data_filter"), "Install a security-updated Python 3 before recovery.")
     os.umask(0o077)
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
     with open("/run/deplj-full-recovery.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with tempfile.TemporaryDirectory(prefix="deplj-recovery-", dir="/var/lib") as temporary:
-            yield Path(temporary)
+        yield
+
+
+@contextmanager
+def offline_environment():
+    require(hasattr(tarfile, "data_filter"), "Install a security-updated Python 3 before recovery.")
+    with native_host_lock(), tempfile.TemporaryDirectory(prefix="deplj-recovery-", dir="/var/lib") as temporary:
+        yield Path(temporary)
 
 
 if __name__ == "__main__":
