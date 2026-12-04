@@ -98,6 +98,19 @@ Use each environment's own key and a URL reachable from the workload.
 uses its separately saved key to test flag availability. Your app evaluates
 flags through its SDK.
 
+## Check the live endpoint after deployment
+
+As the installation owner, open the source's **Environments** tab and choose
+**Smoke check**. Set an HTTP or HTTPS URL reachable from DEPLj. Use the final
+URL because redirects are recorded as failures. A 2xx response passes, and a
+network failure, timeout, or other status is reported in the result. Leave the
+URL blank to disable future checks.
+
+DEPLj runs the check in the background after Docker promotion or rollback,
+or after Kubernetes reports the rollout ready. A failed check is visible in
+Docker release details or Kubernetes managed applications and leaves the
+completed deployment in place.
+
 ## Routes and observability
 
 Managed routes use Nginx UI to point a host and path at a Docker-backed service. In **Routes → Add route**, choose a domain and TLS policy and select **Check route readiness** to see DNS addresses from the DEPLj host, Nginx UI connectivity, and active release status. Verify the issued certificate and HTTPS response after the route is applied. The integration needs a scoped service token and an allowed backend address. Route reconciliation waits for the managed ingress generation before switching traffic. VoidAuth-protected routes show **Blocked** and expose the guided manual steps in **Route details**. Kubernetes Service routing is configured separately from this promotion flow. See [integration contracts](integration-contracts.md).

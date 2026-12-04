@@ -1,3 +1,4 @@
+import { SmokeCheckResult, SmokeCheckSettings } from "../components/deployment-smoke-check";
 import { BranchPreviewEnvironments } from "../components/branch-preview-environments";
 import { GitHubPushHistory } from "../components/github-push-history";
 import { GitHubRepositoryPicker } from "../components/github-repository-picker";
@@ -900,6 +901,7 @@ export function EnvironmentsPage() {
   const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
   const [readinessEnvironment, setReadinessEnvironment] = useState(null);
+  const [smokeEnvironment, setSmokeEnvironment] = useState(null);
   const [checkGateEnvironment, setCheckGateEnvironment] = useState(null);
   const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
   const [form, setForm] = useState({
@@ -1079,6 +1081,7 @@ export function EnvironmentsPage() {
               <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
               {item.runtime_engine !== "kubernetes" && <Button variant="secondary" size="sm" onClick={() => setReadinessEnvironment(item)}>Readiness settings</Button>}
               <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>
+              <Button variant="secondary" size="sm" onClick={() => setSmokeEnvironment(item)}>Smoke check</Button>
               <Button variant="secondary" size="sm" onClick={() => setCheckGateEnvironment(item)}>CheckGate</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
@@ -1143,6 +1146,7 @@ export function EnvironmentsPage() {
       </Dialog>
       {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
+      {smokeEnvironment && <SmokeCheckSettings environment={smokeEnvironment} onClose={() => setSmokeEnvironment(null)} />}
       {checkGateEnvironment && <EnvironmentCheckGateDialog key={checkGateEnvironment.id}
         environment={checkGateEnvironment} onClose={() => setCheckGateEnvironment(null)} />}
       {readinessEnvironment && <DockerReadinessDialog environment={readinessEnvironment} onClose={() => setReadinessEnvironment(null)} />}
@@ -1542,6 +1546,7 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
+      <SmokeCheckResult check={release.smoke_check} />
       <CheckGateReview environmentId={release.environment_id} connection={release.checkgate} />
       {release.status === "ready" && (release.required_reviewers > 0 || release.approval_rejected) && (
         <Card className="flex flex-wrap items-center justify-between gap-3">
