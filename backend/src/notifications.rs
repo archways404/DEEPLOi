@@ -635,6 +635,59 @@ mod tests {
         assert!(claim(&db, "receiver", now + 7199).await.unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn rejection_alerts_are_durable_and_not_duplicated_when_jobs_are_held() {
+        let db = database().await;
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('group','Studio','now','now');
+             INSERT INTO projects(id,slug,name,group_id,created_at,updated_at) VALUES ('source','studio','Studio','group','now','now');
+             INSERT INTO clusters(id,name,provider,created_at,updated_at) VALUES ('cluster','Cluster','kubernetes','now','now');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,runtime_engine,cluster_id,kubernetes_namespace,required_reviewers)
+               VALUES ('docker','source','Production','prod','main','now','now','docker',NULL,NULL,1),
+                      ('kube','source','Kubernetes','kube','main','now','now','kubernetes','cluster','prod',1);
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at)
+               VALUES ('offline','source','docker','a','main','owner','manual','ready',1,'{}','now','now'),
+                      ('candidate','source','docker','b','main','owner','manual','queued',1,'{}','now','now');
+             INSERT INTO deployment_rejections(docker_release_id) VALUES ('offline');
+             INSERT INTO notification_target VALUES (1,'receiver');
+             UPDATE releases SET status='ready' WHERE id='candidate';
+             INSERT INTO deployment_rejections(docker_release_id) VALUES ('candidate');
+             INSERT INTO deployment_rejections(docker_release_id) VALUES ('candidate') ON CONFLICT DO NOTHING;
+             DELETE FROM deployment_rejections WHERE docker_release_id='candidate';
+             INSERT INTO deployment_rejections(docker_release_id) VALUES ('candidate');
+             INSERT INTO jobs(id,job_type,payload_json,idempotency_key,created_at,updated_at)
+               VALUES ('apply','cluster.application.apply','{}','apply-key','now','now');
+             INSERT INTO kubernetes_deployment_requests(id,environment_id,cluster_id,application,namespace,manifest_hash,review_summary_json,requested_by,policy_revision,job_id,created_at)
+               VALUES ('review','kube','cluster','studio','prod','hash','{}','owner',0,'apply','now');
+             INSERT INTO deployment_rejections(kubernetes_request_id) VALUES ('review');
+             INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,job_id,status,created_at,updated_at)
+               VALUES ('app','cluster','studio','prod','','hash','apply','approval_blocked','now','now');
+             UPDATE jobs SET status='succeeded' WHERE id='apply';
+             UPDATE kubernetes_deployment_requests SET superseded_at='now' WHERE id='review';",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // The rejected release's earlier pending alert has become stale. Rejection
+        // alerts still deliver even if a later decision or resubmission occurs.
+        let now = Utc::now().timestamp();
+        for (event, environment) in [
+            ("deployment.docker.rejected", "Production"),
+            ("deployment.docker.rejected", "Production"),
+            ("deployment.kubernetes.rejected", "Kubernetes"),
+        ] {
+            let item = claim(&db, "receiver", now).await.unwrap().unwrap();
+            assert_eq!(item.event, event);
+            assert_eq!(item.scope.as_deref(), Some(environment));
+            assert_eq!(item.path, "/projects/groups/group#approval-history-panel");
+            record_result(&db, &item, false, None, now).await.unwrap();
+        }
+        assert!(claim(&db, "receiver", now).await.unwrap().is_none());
+    }
+
     type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
 
     async fn receive(

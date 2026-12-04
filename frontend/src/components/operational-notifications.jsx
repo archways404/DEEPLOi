@@ -6,6 +6,7 @@ import { formatTime } from '../lib/utils'
 import { Button, Card, ErrorState, LoadingState } from './ui'
 
 const events = {
+  'deployment.docker.rejected': 'Docker or Compose deployment rejected',
   'deployment.docker.active': 'Docker or Compose release promoted',
   'deployment.docker.approval_escalated': 'Docker or Compose approval escalated',
   'deployment.docker.approval_reminder': 'Docker or Compose approval reminder',
@@ -17,6 +18,7 @@ const events = {
   'deployment.kubernetes.approval_reminder': 'Kubernetes approval reminder',
   'deployment.kubernetes.approval_pending': 'Kubernetes plan needs reviewers',
   'deployment.kubernetes.approval_blocked': 'Kubernetes deployment held for approval',
+  'deployment.kubernetes.rejected': 'Kubernetes deployment rejected',
   'deployment.kubernetes.succeeded': 'Kubernetes deployment succeeded',
   'deployment.kubernetes.failed': 'Kubernetes deployment failed',
   'backup.offhost.ready': 'Off-host backup uploaded',

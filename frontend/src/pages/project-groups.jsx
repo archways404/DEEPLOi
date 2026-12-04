@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, FolderGit2, Plus } from 'lucide-react'
-import { Link, useLocation, useParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
@@ -126,7 +126,9 @@ function ApprovalRuleDialog({ groupId, environment, onClose, refresh }) {
 }
 
 export function ProjectGroupPage() {
-  const { hash } = useLocation()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const { hash } = location
   const { groupId } = useParams()
   const auth = useAuth()
   const demo = Boolean(auth.bootstrap?.demo_mode)
@@ -136,7 +138,13 @@ export function ProjectGroupPage() {
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
   const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: canManage })
-  const [showHistory, setShowHistory] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const historyLinked = hash === '#approval-history-panel'
+  const showHistory = historyOpen || historyLinked
+  function toggleHistory() {
+    setHistoryOpen(!showHistory)
+    if (historyLinked) navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true })
+  }
   const [rejection, setRejection] = useState(null)
   const [showAccess, setShowAccess] = useState(false)
   const [approval, setApproval] = useState(null)
@@ -213,7 +221,7 @@ export function ProjectGroupPage() {
   })
   const projectLoaded = query.isSuccess
   useEffect(() => {
-    if (!projectLoaded || !['#project-releases', '#kubernetes-approvals'].includes(hash)) return
+    if (!projectLoaded || !['#project-releases', '#kubernetes-approvals', '#approval-history-panel'].includes(hash)) return
     const frame = requestAnimationFrame(() => document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' }))
     return () => cancelAnimationFrame(frame)
   }, [groupId, hash, projectLoaded])
@@ -236,7 +244,7 @@ export function ProjectGroupPage() {
           {project.description && <p className="mt-2 max-w-[70ch] break-words text-sm text-muted">{project.description}</p>}
         </div>
         {!demo && <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" aria-expanded={showHistory} aria-controls="approval-history-panel" onClick={() => setShowHistory(!showHistory)}>Approval history</Button>
+          <Button variant="secondary" aria-expanded={showHistory} aria-controls="approval-history-panel" onClick={toggleHistory}>Approval history</Button>
           {canManageAccess && <Button variant="secondary" aria-expanded={showAccess} aria-controls="project-access-panel" onClick={() => setShowAccess(!showAccess)}>Project access</Button>}
           {canManage && <>
           <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
