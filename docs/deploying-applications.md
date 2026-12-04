@@ -42,6 +42,10 @@ When a name appears in several scopes, DEPLj uses the environment value first, f
 
 In source **Settings → GitHub push webhook**, copy the payload URL and set a shared secret in DEPLj and GitHub. Configure GitHub to send push events as `application/json`. A matching Docker or Compose branch can queue a release when the environment uses the push trigger. For Kubernetes, a matching push prepares a review for the exact commit. You apply that review explicitly.
 
+Open **Recent push deliveries** under the webhook settings to see whether DEPLj queued a release, requested a Kubernetes review, skipped an existing release, or found no environment with a matching branch and push trigger. Use **Open release** to inspect a queued Docker or Compose release. **Refresh deliveries** reloads the newest 25 entries.
+
+If a push is missing, check **Settings → Webhooks → Recent Deliveries** in GitHub for the payload URL, HTTP response, and delivery ID. Confirm that GitHub sent a branch push and uses the same secret saved in DEPLj. The DEPLj list covers branch pushes processed after this feature was installed. GitHub retains the request and response for failed deliveries.
+
 ### Configure Docker readiness
 
 Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
