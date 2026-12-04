@@ -7,9 +7,12 @@ import { Button, Card, ErrorState, LoadingState } from './ui'
 
 const events = {
   'deployment.docker.active': 'Docker or Compose release promoted',
+  'deployment.docker.approval_pending': 'Docker or Compose release needs reviewers',
   'deployment.docker.ready': 'Docker or Compose release awaits approval',
   'deployment.docker.failed': 'Docker or Compose release failed',
   'deployment.docker.promotion_failed': 'Docker or Compose promotion failed',
+  'deployment.kubernetes.approval_pending': 'Kubernetes plan needs reviewers',
+  'deployment.kubernetes.approval_blocked': 'Kubernetes deployment held for approval',
   'deployment.kubernetes.succeeded': 'Kubernetes deployment succeeded',
   'deployment.kubernetes.failed': 'Kubernetes deployment failed',
   'backup.offhost.ready': 'Off-host backup uploaded',

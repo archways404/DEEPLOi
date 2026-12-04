@@ -1,6 +1,6 @@
 # Deployment and backup notifications
 
-DEPLj can send a JSON webhook when deployments or scheduled off-host backups need attention. Configure these variables on the main DEPLj service in Docker Compose or Portainer and redeploy.
+DEPLj can send a JSON webhook when deployments, pending approvals, or scheduled off-host backups need attention. Configure these variables on the main DEPLj service in Docker Compose or Portainer and redeploy.
 
 ```dotenv
 DEPLJ_NOTIFICATIONS_WEBHOOK_URL=https://notifications.example.com/deplj
@@ -17,10 +17,18 @@ Open **Settings → Deployment and backup notifications**, then select **Send te
 
 | Workflow | Events |
 | --- | --- |
-| Docker and Compose | `deployment.docker.ready` when approval is required, `deployment.docker.active` after promotion, `deployment.docker.failed` on release failure, and `deployment.docker.promotion_failed` after promotion retries are exhausted |
-| Kubernetes | `deployment.kubernetes.succeeded` or `deployment.kubernetes.failed` after the apply job finishes |
+| Docker and Compose | `deployment.docker.ready` for the manual promotion setting, `deployment.docker.active` after promotion, `deployment.docker.failed` on release failure, and `deployment.docker.promotion_failed` after promotion retries are exhausted |
+| Docker and Compose approval rules | `deployment.docker.approval_pending` when a ready release needs reviews, including after a rule change |
+| Kubernetes | `deployment.kubernetes.approval_pending` when a plan is submitted for review, `deployment.kubernetes.succeeded` or `deployment.kubernetes.failed` after apply, and `deployment.kubernetes.approval_blocked` when the worker holds an apply that no longer meets its rule |
 | Scheduled off-host project backups | `backup.offhost.ready` after upload, `backup.offhost.retrying` on the first upload failure for a run, `backup.offhost.failed` if the run fails, and `backup.offhost.missed` if a scheduled run could not start |
 | Control-plane backup | `backup.database.ready` when DEPLj creates a SQLite snapshot for download |
+
+Approval events use the same receiver and link to the project’s review section.
+They are recorded for new requests and newly pending Docker releases while
+the receiver is configured. If a request is approved, superseded, or otherwise
+resolved before an attempt, DEPLj drops the queued alert. Deployment alerts
+share the installation’s webhook, so use a receiver intended for the teams
+that review releases.
 
 A scheduled run requested through **Run now** follows the same off-host notification flow. Manual local k3s snapshots, restores, and restore drills report their status in the project’s **Backups** panel.
 

@@ -1,7 +1,7 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, FolderGit2, Plus } from 'lucide-react'
-import { Link, useParams } from 'react-router'
+import { Link, useLocation, useParams } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
@@ -107,6 +107,7 @@ function ApprovalRuleDialog({ groupId, environment, onClose, refresh }) {
 }
 
 export function ProjectGroupPage() {
+  const { hash } = useLocation()
   const { groupId } = useParams()
   const auth = useAuth()
   const demo = Boolean(auth.bootstrap?.demo_mode)
@@ -164,6 +165,13 @@ export function ProjectGroupPage() {
     setPromotion(null)
     promote.reset()
   }
+
+  const projectLoaded = query.isSuccess
+  useEffect(() => {
+    if (!projectLoaded || !['#project-releases', '#kubernetes-approvals'].includes(hash)) return
+    const frame = requestAnimationFrame(() => document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' }))
+    return () => cancelAnimationFrame(frame)
+  }, [groupId, hash, projectLoaded])
 
   if (query.isLoading) return <LoadingState label="Loading project" />
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
@@ -254,8 +262,8 @@ export function ProjectGroupPage() {
     {!demo && environments.some((environment) => environment.runtime_engine === 'kubernetes' && Number(environment.required_reviewers) > 0) &&
       <KubernetesApprovals key={groupId} groupId={groupId} />}
 
-    {releases.length > 0 && <section className="space-y-3" aria-labelledby="project-releases">
-      <h2 id="project-releases" className="text-lg font-semibold">Recent releases</h2>
+    {releases.length > 0 && <section id="project-releases" className="space-y-3" aria-labelledby="project-releases-title">
+      <h2 id="project-releases-title" className="text-lg font-semibold">Recent releases</h2>
       <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
         {releases.map((release) => {
           const content = <>
