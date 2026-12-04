@@ -288,6 +288,8 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/audit", get(list_audit))
+        .route("/notifications", get(list_notifications))
+        .route("/notifications/test", post(queue_test_notification))
         .route(
             "/projects/{project_id}/webhook-deliveries",
             get(list_project_webhook_deliveries),
@@ -9943,6 +9945,32 @@ async fn audit_page(db: &SqlitePool, before: Option<i64>) -> ApiResult<Value> {
     };
     let items=rows.into_iter().map(|r|json!({"id":r.get::<i64,_>("id"),"actor_type":r.get::<String,_>("actor_type"),"actor_id":r.get::<Option<String>,_>("actor_id"),"action":r.get::<String,_>("action"),"target_type":r.get::<String,_>("target_type"),"target_id":r.get::<Option<String>,_>("target_id"),"outcome":r.get::<String,_>("outcome"),"detail":serde_json::from_str::<Value>(r.get::<String,_>("detail_json").as_str()).unwrap_or(json!({})),"created_at":r.get::<String,_>("created_at")})).collect::<Vec<_>>();
     Ok(json!({"items":items,"next_before":next_before}))
+}
+
+async fn list_notifications(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    Ok(axum::Json(crate::notifications::history(&state).await?))
+}
+
+async fn queue_test_notification(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<StatusCode> {
+    require_auth(&headers, &state, true).await?;
+    if state.config.notification_target.is_none() {
+        return Err(ApiError::conflict(
+            "Configure an HTTPS notification receiver first",
+        ));
+    }
+    if !crate::notifications::test_delivery(&state.db).await? {
+        return Err(ApiError::too_many_requests(
+            "Wait 10 seconds before sending another test",
+        ));
+    }
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn list_project_webhook_deliveries(

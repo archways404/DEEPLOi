@@ -1,3 +1,4 @@
+import { OperationalNotifications } from '../components/operational-notifications';
 import { DepljUpdates } from '../components/deplj-updates';
 import { useEffect, useState } from "react";
 import { RoutePreflight } from '../components/route-preflight';
@@ -1053,7 +1054,7 @@ export function SettingsPage() {
         title="Readiness and recovery"
         description="DEPLj keeps release blockers explicit and gives operators a consistent control-plane snapshot without exposing the master key."
       />
-      {!bootstrap?.demo_mode && <div className="mt-7"><DepljUpdates /></div>}
+      {!bootstrap?.demo_mode && <div className="mt-7 space-y-4"><DepljUpdates /><OperationalNotifications /></div>}
       <Card className="mt-7" tone={data.release_ready ? "default" : "accent"}>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
