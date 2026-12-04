@@ -121,9 +121,10 @@ async fn list(
     let role = deployment_approvals::reviewer_role(&mut tx, &group, &user).await?;
     let rows = sqlx::query(
         "SELECT s.id,s.environment_id,s.application,s.namespace,s.environment_name,s.cluster_name,s.manifest_hash,s.commit_sha,s.expires_at,s.approval_expired,
-                s.created_at,s.requested_by,s.required_reviewers,s.approval_count,s.review_summary_json,s.approval_rejected,s.job_id,
+                s.created_at,s.requested_by,s.required_reviewers,s.approval_count,s.review_summary_json,s.approval_rejected,s.job_id,cg.summary_json checkgate,
                 EXISTS(SELECT 1 FROM kubernetes_deployment_votes v WHERE v.request_id=s.id AND v.reviewer_id=?2) AS approved
          FROM kubernetes_review_decisions s
+         LEFT JOIN environment_checkgate_links cg ON cg.environment_id=s.environment_id
          LEFT JOIN jobs j ON s.job_id=j.id
          WHERE s.group_id=?1 AND s.started_at IS NULL AND s.superseded_at IS NULL
            AND (s.job_id IS NULL OR j.status IN ('queued','running','retrying'))
@@ -143,6 +144,7 @@ async fn list(
         Ok::<_, serde_json::Error>(json!({
             "id":row.get::<&str,_>("id"),
             "environment_id":row.get::<&str,_>("environment_id"),
+            "checkgate":super::checkgate::summary(&row),
             "approval_expired":expired,
             "approval_rejected":rejected,
             "queued":queued,

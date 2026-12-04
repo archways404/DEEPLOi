@@ -348,6 +348,46 @@ test('an environment selects one runtime and binds Kubernetes plans to its clust
   await expect(page.getByRole('button', { name: 'Queue release' })).toBeDisabled()
 })
 
+test('a deployment environment can link and unlink a verified CheckGate connection', async ({ page }) => {
+  await mockDashboard(page)
+  const environment = { id: 'environment-1', name: 'Production', slug: 'production', branch_pattern: 'main', runtime_engine: 'docker', trigger_mode: 'manual' }
+  const link = { integration_id: 'production-flags', name: 'Production flags', status: 'connected', dashboard_url: 'https://flags.example.test/flags' }
+  let linked = null
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [{ ...environment, checkgate: linked ? link : null }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: { items: [
+    { id: link.integration_id, kind: 'checkgate', name: link.name, status: 'connected', checkgate_environment_id: 'cc89a0e8-151a-4cf3-8541-07d3b12b8fc1' },
+    { id: 'unverified', kind: 'checkgate', name: 'Untested flags', status: 'not_tested' },
+  ] } }))
+  await page.route('**/api/environments/environment-1/checkgate', (route) => {
+    expect(route.request().method()).toBe('PUT')
+    linked = route.request().postDataJSON().integration_id
+    return route.fulfill({ status: 204 })
+  })
+
+  await page.goto('/projects/project-1/environments')
+  const edit = page.getByRole('button', { name: 'CheckGate', exact: true })
+  await edit.click()
+  const dialog = page.getByRole('dialog', { name: 'Link CheckGate environment' })
+  const select = dialog.getByRole('button', { name: /CheckGate connection/ })
+  await select.press('ArrowDown')
+  await expect(dialog.getByRole('option', { name: /Untested flags/ })).toHaveCount(0)
+  await select.press('Enter')
+  await dialog.getByRole('button', { name: 'Save link' }).click()
+  await expect(dialog).toBeHidden()
+  expect(linked).toBe('production-flags')
+  const dashboard = page.getByRole('link', { name: /CheckGate flags for Production flags/ })
+  await expect(dashboard).toHaveAttribute('href', 'https://flags.example.test/flags')
+  await edit.click()
+  await select.click()
+  await dialog.getByRole('option', { name: 'No connection' }).click()
+  await dialog.getByRole('button', { name: 'Save link' }).click()
+  await expect(dialog).toBeHidden()
+  expect(linked).toBeNull()
+  await expect(dashboard).toHaveCount(0)
+})
+
 test('Docker readiness settings are saved separately from environment placement', async ({ page }) => {
   await mockDashboard(page)
   const environment = { id: 'environment-1', name: 'Production', slug: 'production', branch_pattern: 'main', runtime_engine: 'docker', trigger_mode: 'manual', health_path: '/health', readiness_timeout_seconds: 120, retention_count: 5 }

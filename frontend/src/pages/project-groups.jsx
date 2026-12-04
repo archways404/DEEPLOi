@@ -1,3 +1,4 @@
+import { CheckGateLink } from '../components/environment-checkgate'
 import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, FolderGit2, Plus } from 'lucide-react'
@@ -301,6 +302,7 @@ export function ProjectGroupPage() {
           <div className="min-w-0">
             <h3 className="break-words text-sm font-semibold">{environment.name} <span className="font-normal text-muted">· {environment.project_name}</span></h3>
             <p className="mt-1 break-all font-mono text-xs text-muted">{environment.branch_pattern}</p>
+            <CheckGateLink connection={environment.checkgate} />
           </div>
           <div className="flex flex-wrap gap-2">
             {Number(environment.required_reviewers) > 0 && <span className="inline-flex items-center text-xs text-muted">
@@ -335,9 +337,11 @@ export function ProjectGroupPage() {
           const row = 'flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-3'
           const protectedRelease = release.status === 'ready' && (release.required_reviewers > 0 || release.approval_rejected)
           const detail = `/projects/${release.project_id}/releases/${release.id}`
-          if (!member && !protectedRelease) return <Link className={`${row} hover:bg-surface-raised`} key={release.id} to={detail}>{content}</Link>
+          if (!member && !protectedRelease && !release.checkgate) return <Link className={`${row} hover:bg-surface-raised`} key={release.id} to={detail}>{content}</Link>
           return <div className={row} key={release.id}>{content}
             <div className="flex flex-wrap items-center gap-2">
+              <CheckGateLink connection={release.checkgate} />
+              {!member && !protectedRelease && <Link className={linkClass} to={detail}>Release details</Link>}
               {protectedRelease && <>
                 {release.approval_expired || release.approval_rejected ? <>
                   <span className="text-xs font-medium text-warning">{release.approval_rejected ? 'Deployment rejected' : 'Approval expired'}</span>

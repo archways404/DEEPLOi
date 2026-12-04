@@ -565,6 +565,235 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkgate_environment_links_are_verified_and_stay_scoped_to_the_project() {
+        let (_directory, state) = fixture(false).await;
+        let app = crate::api::router(state.clone());
+        let production_id = "cc89a0e8-151a-4cf3-8541-07d3b12b8fc1";
+        let staging_id = "63d13f47-bc31-47da-97bf-1b0e491d7e86";
+        let checkgate = Router::new().route(
+            "/flags/snapshot",
+            get(move |headers: HeaderMap| async move {
+                let id = match headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                {
+                    Some("Bearer production-fixture-key") => production_id,
+                    Some("Bearer staging-fixture-key") => staging_id,
+                    _ => panic!("unexpected test key"),
+                };
+                ([("x-checkgate-environment-id", id)], Json(json!([])))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, checkgate).await.unwrap() });
+
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','',''),('reviewer','reviewer','','member','',''),
+                      ('other','other','','member','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('alpha','Alpha','',''),('beta','Beta','','');
+             INSERT INTO project_memberships VALUES ('alpha','reviewer','admin'),('beta','other','viewer');
+             INSERT INTO projects(id,group_id,slug,name,created_at,updated_at)
+               VALUES ('source','alpha','app','Source','','');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,runtime_engine)
+               VALUES ('prod','source','Production','prod','main','','','docker'),
+                      ('stage','source','Staging','stage','dev','','','kubernetes');
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at)
+               VALUES ('ready','source','prod','a','main','owner','manual','ready',1,'{}','','');",
+        )
+        .execute(&state.db).await.unwrap();
+        async fn actor(state: &AppState, id: &str) -> Session {
+            let (token, csrf) = crate::api::create_session(state, id).await.unwrap();
+            Session {
+                cookie: format!("deplj_session={token}"),
+                csrf,
+            }
+        }
+
+        let owner = actor(&state, "owner").await;
+        let reviewer = actor(&state, "reviewer").await;
+        let other = actor(&state, "other").await;
+        let inputs = [
+            (
+                "prod",
+                "Production flags",
+                "production-fixture-key",
+                production_id,
+            ),
+            ("stage", "Staging flags", "staging-fixture-key", staging_id),
+        ];
+        let mut ids = Vec::new();
+        for (env, name, key, expected_id) in inputs {
+            let (status, connection, _) = request(
+                &app,
+                "POST",
+                "/integrations",
+                Some(&owner),
+                json!({"kind":"checkgate","name":name,"base_url":base,"credential":key}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            let id = connection["id"].as_str().unwrap();
+            let path = format!("/environments/{env}/checkgate");
+            let body = json!({"integration_id": id});
+            assert_eq!(
+                request(&app, "PUT", &path, Some(&owner), body.clone())
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+            let probe = request(
+                &app,
+                "POST",
+                &format!("/integrations/{id}/test"),
+                Some(&owner),
+                Value::Null,
+            )
+            .await
+            .1;
+            assert_eq!(probe["probe"]["checkgate_environment_id"], expected_id);
+            assert_eq!(
+                request(&app, "PUT", &path, Some(&reviewer), body.clone())
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                request(&app, "PUT", &path, Some(&owner), body).await.0,
+                StatusCode::NO_CONTENT
+            );
+            ids.push(id.to_owned());
+        }
+
+        let (status, project, _) = request(
+            &app,
+            "GET",
+            "/project-groups/alpha",
+            Some(&reviewer),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let prod = &project["environments"][0]["checkgate"];
+        assert_eq!(prod["environment_id"], production_id);
+        assert_eq!(prod["dashboard_url"], format!("{base}/flags"));
+        assert_eq!(
+            project["environments"][1]["checkgate"]["environment_id"],
+            staging_id
+        );
+        assert_eq!(project["recent_releases"][0]["checkgate"], *prod);
+        assert!(!project.to_string().contains("fixture-key"));
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                "/project-groups/alpha",
+                Some(&other),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(&app, "GET", "/integrations", Some(&reviewer), Value::Null)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                "/projects/source/environments",
+                Some(&owner),
+                Value::Null
+            )
+            .await
+            .1["items"][0]["checkgate"],
+            *prod
+        );
+        assert_eq!(
+            request(&app, "GET", "/releases/ready", Some(&owner), Value::Null)
+                .await
+                .1["release"]["checkgate"],
+            *prod
+        );
+        let id = &ids[0];
+        let path = format!("/integrations/{id}");
+        let update = |url: &str| json!({"id":id,"kind":"checkgate","name":"Production flags","base_url":url,"credential":"staging-fixture-key"});
+        assert_eq!(
+            request(&app, "DELETE", &path, Some(&owner), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/integrations",
+                Some(&owner),
+                update("https://other.invalid")
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&app, "POST", "/integrations", Some(&owner), update(&base))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        let probe = request(
+            &app,
+            "POST",
+            &format!("{path}/test"),
+            Some(&owner),
+            Value::Null,
+        )
+        .await
+        .1;
+        assert_eq!(probe["status"], "error");
+        let project = request(
+            &app,
+            "GET",
+            "/project-groups/alpha",
+            Some(&reviewer),
+            Value::Null,
+        )
+        .await
+        .1;
+        assert_eq!(
+            project["environments"][0]["checkgate"]["environment_id"],
+            production_id
+        );
+        assert_eq!(project["environments"][0]["checkgate"]["status"], "error");
+
+        assert_eq!(
+            request(
+                &app,
+                "PUT",
+                "/environments/prod/checkgate",
+                Some(&owner),
+                json!({"integration_id":null})
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(&app, "DELETE", &path, Some(&owner), Value::Null)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn membership_controls_reads_promotion_and_invitation_reuse() {
         let (_directory, state) = fixture(false).await;
         let app = crate::api::router(state.clone());

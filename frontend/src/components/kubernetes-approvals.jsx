@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { formatTime } from '../lib/utils'
+import { CheckGateLink } from './environment-checkgate'
 import { RejectDeploymentDialog } from './reject-deployment-dialog'
 import { api } from '../lib/api'
 import { Button, Card, Dialog, ErrorState, LoadingState } from './ui'
@@ -39,6 +40,7 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
         <div className="min-w-0">
           <h3 className="break-all font-semibold">{request.application} / {request.environment_name}</h3>
           <p className="break-all text-sm text-muted">{request.cluster_name} / {request.namespace}</p>
+          <CheckGateLink connection={request.checkgate} />
         </div>
         {request.approval_expired || request.approval_rejected ? <span className="text-sm font-medium text-warning">{request.approval_rejected ? 'Deployment rejected' : 'Approval expired'}</span> :
           <div className="text-sm tabular-nums text-muted">
