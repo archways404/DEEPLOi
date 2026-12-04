@@ -194,6 +194,24 @@ the original token and a rotated token. Both prior tokens must eventually
 be rejected, and the final token must still have namespace access.
 
 
+### Native k3s repair and uninstall
+
+Use a disposable AMD64 Full host with a registered native cluster. Write a
+marker to a `local-path` PVC, create and verify a cold backup, then remove
+the native k3s unit and damage the binary and config. Follow the
+[reviewed repair guide](../full/README.md#repair-the-installed-k3s-pin).
+Interrupt the test after the first file repair and verify the same review
+resumes. Check the original owner, managed connection, and marker from a
+restarted Pod.
+
+Create a new cold backup and follow the
+[reviewed uninstall guide](../full/README.md#uninstall-native-k3s-and-retain-its-data).
+Verify the k3s unit and original paths are absent, the retained PVC still
+contains its marker, and DEPLj still serves the owner and external
+destination records. Run the filesystem tests with
+`python3 -B deploy/lab/test_full_lifecycle.py`.
+
+
 ## Remove
 
 ```powershell

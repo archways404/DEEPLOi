@@ -38,6 +38,7 @@ K3S = Path("/usr/local/bin/k3s")
 K3S_CONFIG = Path("/etc/rancher/k3s/config.yaml")
 K3S_UNIT = Path("/etc/systemd/system/k3s.service")
 MARKER = Path("/etc/deplj/restore-in-progress")
+NATIVE_LIFECYCLE_JOURNAL = Path("/var/lib/deplj-host/native-k3s-lifecycle.json")
 CONFIG = """node-name: "{node}"
 node-ip: "{address}"
 advertise-address: "{address}"
@@ -108,7 +109,7 @@ def validate_location(node, address, origin):
             "Unsupported public origin.")
 
 
-def offline_source(extra_paths=()):
+def offline_source(extra_paths=(), *, allow_missing_k3s=False):
     for unit in UNITS:
         state = command("systemctl", "show", "-p", "ActiveState", "--value", unit,
                         capture_output=True, text=True).stdout.strip()
@@ -120,10 +121,12 @@ def offline_source(extra_paths=()):
             continue
         require(not executable.startswith("/var/lib/rancher/k3s/data/") and
                 executable != str(K3S), "k3s workloads still exist. Reboot with all Full services disabled.")
-    enabled_states = command("systemctl", "show", "-p", "UnitFileState", "--value", *UNITS,
-                             capture_output=True, text=True).stdout.split()
-    require(enabled_states == ["disabled"] * len(UNITS),
-            "Disable all three native services before backup.")
+    for unit in UNITS:
+        enabled = command("systemctl", "show", "-p", "UnitFileState", "--value", unit,
+                          capture_output=True, text=True).stdout.strip()
+        missing_k3s = allow_missing_k3s and unit == K3S_UNIT.name and not os.path.lexists(K3S_UNIT)
+        require(enabled == "disabled" or (missing_k3s and enabled in ("", "not-found")),
+                f"Disable {unit} before native maintenance.")
     # A nested mount may hold data outside the native layout or still be used by a workload.
     for mount in Path("/proc/self/mountinfo").read_text().splitlines():
         # mountinfo encodes whitespace and backslash as octal sequences.

@@ -98,9 +98,10 @@ evidence are present in the same revision.
   maintenance window. Verify the same managed connection and local-path
   workload after both transitions.
   [Native maintenance guide](deploy/full/README.md#reviewed-native-k3s-upgrade-and-rollback)
-- [ ] Add typed repair and data-preserving uninstall operations for the
-  Full host service. Verify interrupted repair resumes safely and uninstall
-  preserves workload data and external clusters.
+- [x] Support reviewed native k3s repair and data-preserving uninstall.
+  Verify both operations resume after interruption and retain local-path
+  data and external destination records.
+  [Native repair and uninstall](deploy/full/README.md#reviewed-repair-and-uninstall)
 - [x] Keep the existing Docker/Portainer distribution as a **DEPLj Connect**
   mode. It may manage Docker and connect existing clusters, but it must not
   silently elevate itself or pretend that a Portainer stack installed a safe

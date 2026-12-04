@@ -224,6 +224,63 @@ token material within the helper and vault. An owner client can use
 `{"confirmation":"rotate:REVIEWED_SHA256"}` to advance one phase.
 
 
+## Reviewed repair and uninstall
+
+Use `lifecycle.py` from the Full bundle that matches the installed DEPLj and
+host helper. For a previous installation, use the bundle overlay described
+in [native maintenance](#reviewed-native-k3s-upgrade-and-rollback). These
+commands target a registered native single-node SQLite cluster. They run
+as root in a cold maintenance window.
+
+Shut down stateful workloads cleanly. Disable and stop the native services
+and reboot, following [Create an off-host backup](#create-an-off-host-backup).
+If the k3s unit is already missing, disable the two DEPLj units and reboot.
+
+### Repair the installed k3s pin
+
+Use a verified native backup from this host at the recorded k3s version.
+Review the binary, systemd unit, and configuration against the bundle and
+the backup's node identity.
+
+```sh
+sudo python3 -B deploy/full/lifecycle.py repair \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+```
+
+Run it again with the full `--confirm 'repair:REVIEWED_SHA256'` from review.
+The command keeps copies of the changed originals and reinstalls the reviewed
+files. It starts k3s, verifies the API, node, and core deployments, then brings
+DEPLj back. Use **Test connection** on the existing managed destination and
+check your workloads. Use [native recovery](#native-backup-and-restore) for
+lost or damaged SQLite data or volumes.
+
+### Uninstall native k3s and retain its data
+
+In the same cold maintenance window, create a fresh backup and verify its
+SHA-256 off-host. Review the installed paths and their local retention
+destinations.
+
+```sh
+sudo python3 -B deploy/full/lifecycle.py uninstall \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+```
+
+Run it again with the full `--confirm 'uninstall:REVIEWED_SHA256'` from review.
+The command retires the native binary, service unit, config, node identity,
+and k3s data tree. Keep the reviewed `.deplj-uninstall-*` paths, which include
+the datastore and local-path volumes, and the encrypted off-host backup.
+DEPLj returns with its native destination disconnected and its configuration,
+owner, and external destinations intact. External storage and shared host
+networking state are kept in place. Recovery uses the reviewed backup on a
+clean Full host. [K3s storage and uninstall behavior](https://docs.k3s.io/installation/uninstall)
+
+If either command is interrupted after confirmation, return to a cold
+maintenance window, rerun review with the same archive, and use the saved
+confirmation. The root-owned
+`/var/lib/deplj-host/native-k3s-lifecycle.json` records the reviewed paths
+and progress. Return the recovery identity to offline storage when done.
+
+
 ## Run host preflight manually
 
 Build and run the preflight on the intended Linux host:

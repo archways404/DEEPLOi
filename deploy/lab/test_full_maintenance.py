@@ -100,6 +100,16 @@ class MaintenanceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "restore old token secrets"):
                     maintain.require_rollback_credential(checkpoint, "managed-cluster")
 
+    def test_version_change_waits_for_interrupted_native_lifecycle(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            journal = Path(temporary) / "native-lifecycle.json"
+            with patch.object(maintain, "NATIVE_LIFECYCLE_JOURNAL", journal):
+                journal.write_text('{"schema": 1, "phase": "applying"}')
+                with self.assertRaisesRegex(ValueError, "pending native repair or uninstall"):
+                    maintain.require_no_pending_lifecycle()
+                journal.write_text('{"schema": 1, "phase": "completed"}')
+                maintain.require_no_pending_lifecycle()
+
     def test_rollback_resumes_after_preserving_live_state(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
