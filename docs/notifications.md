@@ -60,3 +60,13 @@ A scheduled run requested through **Run now** follows the same off-host notifica
 ```
 
 Delivery runs separately from deployment and backup jobs. Events are recorded while the receiver is configured. Changing or disabling the URL invalidates pending deliveries to that receiver. Delivery records omit the receiver address, token, response body, and workload credentials.
+
+### Overdue approval escalation
+
+Set **Escalate after (hours)** in the environment’s approval rule.
+DEPLj sends `deployment.docker.approval_escalated` or
+`deployment.kubernetes.approval_escalated` through the same webhook once an
+open review crosses that threshold and still needs reviewers. You can route
+these event types to an escalation channel in your webhook receiver.
+Escalations work with reminders disabled. Resolved or expired requests are
+removed from the notification queue before the next delivery attempt.

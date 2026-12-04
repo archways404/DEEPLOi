@@ -23,12 +23,18 @@ pub(super) fn routes() -> Router<AppState> {
             "/project-groups/{group}/releases/{release}/approval",
             post(approve),
         )
+        .route(
+            "/project-groups/{group}/releases/{release}/renew-approval",
+            post(renew),
+        )
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuleInput {
     required_reviewers: i64,
+    approval_expiry_hours: Option<i64>,
+    approval_escalation_hours: Option<i64>,
 }
 
 async fn save_rule(
@@ -44,8 +50,8 @@ async fn save_rule(
         ));
     }
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let previous: i64 = sqlx::query_scalar(
-        "SELECT e.required_reviewers FROM environments e JOIN projects p ON p.id=e.project_id
+    let previous: (i64,i64,i64) = sqlx::query_as(
+        "SELECT e.required_reviewers,e.approval_expiry_hours,e.approval_escalation_hours FROM environments e JOIN projects p ON p.id=e.project_id
          WHERE e.id=? AND p.group_id=? AND p.status!='pending_deletion'
            AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id)",
     )
@@ -54,6 +60,25 @@ async fn save_rule(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("Environment not found in this project"))?;
+    let expiry = input.approval_expiry_hours.unwrap_or(previous.1);
+    let escalation = input.approval_escalation_hours.unwrap_or(previous.2);
+    if !(0..=i64::from(u16::MAX)).contains(&expiry)
+        || !(0..=i64::from(u16::MAX)).contains(&escalation)
+    {
+        return Err(ApiError::bad_request(
+            "Use a whole number between 0 and 65,535 hours",
+        ));
+    }
+    if expiry > 0 && escalation >= expiry {
+        return Err(ApiError::bad_request(
+            "Escalation must take place before expiry",
+        ));
+    }
+    let desired = if input.required_reviewers == 0 {
+        (0, 0, 0)
+    } else {
+        (input.required_reviewers, expiry, escalation)
+    };
     if input.required_reviewers > 0 {
         let overlaps: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM environments e JOIN environments other
@@ -70,15 +95,15 @@ async fn save_rule(
             ));
         }
     }
-    if previous != input.required_reviewers {
-        sqlx::query("UPDATE environments SET required_reviewers=?, approval_revision=approval_revision+1, updated_at=? WHERE id=?")
-            .bind(input.required_reviewers)
+    if previous != desired {
+        sqlx::query("UPDATE environments SET required_reviewers=?,approval_expiry_hours=?,approval_escalation_hours=?,approval_revision=approval_revision+1,updated_at=? WHERE id=?")
+            .bind(desired.0).bind(desired.1).bind(desired.2)
             .bind(Utc::now().to_rfc3339())
             .bind(&environment)
             .execute(&mut *tx)
             .await?;
         audit(&mut *tx, "user", Some(&owner.user_id), "deployment_approval.rule", "environment",
-            Some(&environment), "success", json!({"group_id":group,"previous":previous,"required_reviewers":input.required_reviewers})).await?;
+            Some(&environment), "success", json!({"group_id":group,"previous_reviewers":previous.0,"required_reviewers":desired.0,"approval_expiry_hours":desired.1,"approval_escalation_hours":desired.2})).await?;
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -126,6 +151,11 @@ async fn approve(
             "The release or approval rule changed. Refresh and review it again.",
         ));
     }
+    if rule.get::<bool, _>("approval_expired") {
+        return Err(ApiError::conflict(
+            "Deployment approval expired. Request a fresh review.",
+        ));
+    }
     if rule.get::<Option<&str>, _>("requested_by") == Some(user.user_id.as_str()) {
         return Err(ApiError::forbidden(
             "The person who requested the release cannot approve it",
@@ -161,4 +191,49 @@ async fn approve(
             .await?;
     tx.commit().await?;
     Ok(Json(json!({"approval_count":count})))
+}
+
+async fn renew(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((group, release)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let owner = require_auth(&headers, &state, true).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let policy: i64 = sqlx::query_scalar(
+        "SELECT e.approval_revision FROM release_approval_status s
+         JOIN environments e ON e.id=s.environment_id JOIN projects p ON p.id=e.project_id
+         WHERE s.release_id=? AND s.group_id=? AND s.status='ready' AND s.required_reviewers>0
+           AND s.approval_expired AND e.runtime_engine='docker' AND p.status!='pending_deletion'
+           AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id)",
+    )
+    .bind(&release)
+    .bind(&group)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        ApiError::conflict("Only a ready release with expired approval can be renewed")
+    })?;
+    sqlx::query("DELETE FROM docker_approval_renewals WHERE release_id=?")
+        .bind(&release)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO docker_approval_renewals(release_id,policy_revision) VALUES (?,?)")
+        .bind(&release)
+        .bind(policy)
+        .execute(&mut *tx)
+        .await?;
+    audit(
+        &mut *tx,
+        "user",
+        Some(&owner.user_id),
+        "deployment_approval.renew",
+        "release",
+        Some(&release),
+        "success",
+        json!({"group_id":group}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

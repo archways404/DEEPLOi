@@ -7,11 +7,13 @@ import { Button, Card, ErrorState, LoadingState } from './ui'
 
 const events = {
   'deployment.docker.active': 'Docker or Compose release promoted',
+  'deployment.docker.approval_escalated': 'Docker or Compose approval escalated',
   'deployment.docker.approval_reminder': 'Docker or Compose approval reminder',
   'deployment.docker.approval_pending': 'Docker or Compose release needs reviewers',
   'deployment.docker.ready': 'Docker or Compose release awaits approval',
   'deployment.docker.failed': 'Docker or Compose release failed',
   'deployment.docker.promotion_failed': 'Docker or Compose promotion failed',
+  'deployment.kubernetes.approval_escalated': 'Kubernetes approval escalated',
   'deployment.kubernetes.approval_reminder': 'Kubernetes approval reminder',
   'deployment.kubernetes.approval_pending': 'Kubernetes plan needs reviewers',
   'deployment.kubernetes.approval_blocked': 'Kubernetes deployment held for approval',

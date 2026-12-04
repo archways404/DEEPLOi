@@ -59,6 +59,20 @@ pub(super) async fn enqueue_due(db: &SqlitePool, target: &str, hours: u32, now: 
     .execute(&mut *tx)
     .await?;
 
+    sqlx::query(
+        "INSERT INTO notification_deliveries(target,event,subject,scope,path,approval_ref,approval_revision,created_at)
+         SELECT s.target,replace(p.event,'.approval_pending','.approval_escalated'),
+                p.subject,p.scope,p.path,p.approval_ref,p.approval_revision,?2
+         FROM approval_reminder_state s JOIN pending_approval_notifications p
+           ON p.event=s.event AND p.approval_ref=s.approval_ref AND p.approval_revision=s.approval_revision
+         WHERE s.target=?1 AND s.escalated_at IS NULL AND p.escalate_at<=?2
+         ORDER BY p.escalate_at,s.event,s.approval_ref",
+    )
+    .bind(target)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
     // The insert trigger advances the schedule in the same transaction. An
     // undelivered alert already in the queue gets its usual retries first.
     sqlx::query(
@@ -67,7 +81,7 @@ pub(super) async fn enqueue_due(db: &SqlitePool, target: &str, hours: u32, now: 
                 p.subject,p.scope,p.path,p.approval_ref,p.approval_revision,?2
          FROM approval_reminder_state s JOIN pending_approval_notifications p
            ON p.event=s.event AND p.approval_ref=s.approval_ref AND p.approval_revision=s.approval_revision
-         WHERE s.target=?1 AND s.last_alert_at<=?3
+         WHERE s.target=?1 AND ?4>0 AND s.last_alert_at<=?3
            AND NOT EXISTS (
                SELECT 1 FROM notification_deliveries d
                WHERE d.target=s.target AND d.approval_ref=s.approval_ref AND d.approval_revision=s.approval_revision
@@ -78,6 +92,7 @@ pub(super) async fn enqueue_due(db: &SqlitePool, target: &str, hours: u32, now: 
     .bind(target)
     .bind(now)
     .bind(now - i64::from(hours) * 3600)
+    .bind(hours)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

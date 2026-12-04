@@ -4,6 +4,7 @@ test('the owner can require approvals and a project admin can review before prom
   let owner = true
   let required = 0
   let approvals = 0
+  let expired = false
   const environment = { id: 'prod', name: 'Production', project_name: 'Alpha source', runtime_engine: 'docker', branch_pattern: 'main' }
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/api'.length)
@@ -20,13 +21,18 @@ test('the owner can require approvals and a project admin can review before prom
       recent_releases: [{
         id: 'ready', project_id: 'a', project_name: 'Alpha source', environment_name: 'Production',
         commit_sha: 'abc1234', created_at: '2026-01-01T10:00:00Z', status: 'ready',
-        required_reviewers: required, approval_count: approvals, approved: approvals > 0,
-        policy_revision: 1, can_approve: required > 0, can_promote: approvals >= required,
+        required_reviewers: required, approval_count: approvals, approved: approvals > 0, approval_expired: expired,
+        policy_revision: 1, can_approve: required > 0 && !expired, can_promote: approvals >= required && !expired,
       }],
     } })
     if (path.endsWith('/approval-rule')) {
-      expect(route.request().postDataJSON()).toEqual({ required_reviewers: 1 })
+      expect(route.request().postDataJSON()).toEqual({ required_reviewers: 1, approval_expiry_hours: 72, approval_escalation_hours: 24 })
       required = 1
+      return route.fulfill({ status: 204 })
+    }
+    if (path.endsWith('/renew-approval')) {
+      approvals = 0
+      expired = false
       return route.fulfill({ status: 204 })
     }
     if (path.endsWith('/approval')) {
@@ -42,6 +48,10 @@ test('the owner can require approvals and a project admin can review before prom
   const rule = page.getByRole('dialog')
   await rule.getByRole('button', { name: /Required reviewers/ }).click()
   await rule.getByRole('option', { name: '1 approval', exact: true }).click()
+  await rule.getByLabel('Escalate after (hours)').fill('24')
+  await rule.getByLabel('Expire after (hours)').fill('24')
+  await expect(rule.getByRole('button', { name: 'Save rule' })).toBeDisabled()
+  await rule.getByLabel('Expire after (hours)').fill('72')
   await rule.getByRole('button', { name: 'Save rule' }).click()
   await expect(page.getByText('0 of 1 approvals')).toBeVisible()
 
@@ -54,4 +64,12 @@ test('the owner can require approvals and a project admin can review before prom
   await page.getByRole('dialog').getByRole('button', { name: 'Approve release' }).click()
   await expect(page.getByText('1 of 1 approvals')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Promote release' })).toBeEnabled()
+
+  owner = true
+  expired = true
+  await page.reload()
+  await expect(page.getByText('Approval expired', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Promote release' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Request fresh approval' }).click()
+  await expect(page.getByText('0 of 1 approvals')).toBeVisible()
 })

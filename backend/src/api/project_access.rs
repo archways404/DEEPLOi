@@ -1079,6 +1079,108 @@ mod tests {
         );
         jobs::run_one(&state, "test-worker").await.unwrap();
         assert_eq!(status().await.unwrap(), "active");
+
+        let (invalid, _, _) = request(
+            &app,
+            "PUT",
+            rule,
+            Some(&owner),
+            json!({"required_reviewers":1,"approval_expiry_hours":1,"approval_escalation_hours":1}),
+        )
+        .await;
+        assert_eq!(invalid, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            request(
+                &app,
+                "PUT",
+                rule,
+                Some(&owner),
+                json!({"required_reviewers":1,"approval_expiry_hours":1})
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at,requested_by)
+               VALUES ('timed','a','prod','second','main','peer','manual','ready',1,'{}',datetime('now'),datetime('now'),'peer')")
+            .execute(db).await.unwrap();
+        let base = "/project-groups/alpha/releases/timed";
+        let approve = format!("{base}/approval");
+        let deploy = format!("{base}/promote");
+        let renew = format!("{base}/renew-approval");
+        let original = json!({"policy_revision":4});
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&admin), original.clone())
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let (status, queued, _) =
+            request(&app, "POST", &deploy, Some(&operator), Value::Null).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+
+        sqlx::raw_sql(
+            "UPDATE environments SET approval_changed_at=unixepoch()-7200 WHERE id='prod';
+             UPDATE releases SET updated_at=datetime('now','-2 hours') WHERE id='timed';",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&owner), original.clone())
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&app, "POST", &deploy, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&app, "POST", &renew, Some(&admin), Value::Null)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", &renew, Some(&owner), Value::Null)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&admin), original)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        let (revision, count): (i64,i64) = sqlx::query_as("SELECT approval_revision,approval_count FROM release_approval_status WHERE release_id='timed'")
+            .fetch_one(db).await.unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &approve,
+                Some(&admin),
+                json!({"policy_revision":revision})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        jobs::run_one(&state, "test-worker").await.unwrap();
+        let release_status: String =
+            sqlx::query_scalar("SELECT status FROM releases WHERE id='timed'")
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(release_status, "ready");
+        let (status, fresh, _) = request(&app, "POST", &deploy, Some(&operator), Value::Null).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_ne!(queued["job_id"], fresh["job_id"]);
     }
 
     #[tokio::test]
@@ -1340,6 +1442,92 @@ spec:
             .0,
             StatusCode::CONFLICT
         );
+        assert_eq!(
+            request(
+                &app,
+                "PUT",
+                rule,
+                Some(&owner),
+                json!({"required_reviewers":1,"approval_expiry_hours":1})
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let review_manifest = manifest.replace("private-value", "expiry-test");
+        let (_, expiring, _) = request(
+            &app,
+            "POST",
+            submit_path,
+            Some(&owner),
+            submit(&review_manifest),
+        )
+        .await;
+        let old = expiring["approval_id"].as_str().unwrap();
+        sqlx::query("UPDATE kubernetes_deployment_requests SET created_at=datetime('now','-2 hours') WHERE id=?")
+            .bind(old).execute(db).await.unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{old}/approve"),
+                Some(&admin),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{old}/apply"),
+                Some(&operator),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        let (_, renewed, _) = request(
+            &app,
+            "POST",
+            submit_path,
+            Some(&owner),
+            submit(&review_manifest),
+        )
+        .await;
+        let current = renewed["approval_id"].as_str().unwrap();
+        assert_ne!(old, current);
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{current}/approve"),
+                Some(&admin),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{current}/apply"),
+                Some(&operator),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::ACCEPTED
+        );
+        sqlx::query("UPDATE kubernetes_deployment_requests SET created_at=datetime('now','-2 hours') WHERE id=?")
+            .bind(current).execute(db).await.unwrap();
+        jobs::run_one(&simulated, "approval-test").await.unwrap();
+        assert_eq!(state_of_app().await.unwrap(), "approval_blocked");
     }
 
     #[tokio::test]

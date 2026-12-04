@@ -161,3 +161,21 @@ through DEPLj. A changed rendered plan, Git source, rule, or deployment target
 can require a new request. The worker rechecks approvals before contacting
 the cluster. If it blocks an apply, submit the current plan again. Reviewed
 Kubernetes rollback remains an owner recovery action for retained revisions.
+
+### Escalate or expire a review
+
+Under **Environments → Approval rule**, set **Escalate after (hours)** to
+send an overdue alert through the installation’s webhook while reviewers
+are still needed. Set **Expire after (hours)** to close the review window.
+Both settings default to zero, which disables that deadline. When both are
+enabled, escalation comes before expiry.
+
+The Docker/Compose window starts when the release is ready or when its rule
+last changed, whichever is later. The Kubernetes window starts when the
+review request is submitted. Expiry applies even when the approval count
+has been met but the deployment has yet to start. An already started apply
+or promotion can finish.
+
+The installation owner can choose **Request fresh approval** on an expired,
+ready Docker/Compose release, or open the Kubernetes planner to resubmit
+an expired plan. A fresh request starts a new window with zero approvals.

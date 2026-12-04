@@ -82,10 +82,20 @@ const approvalOptions = [
 
 function ApprovalRuleDialog({ groupId, environment, onClose, refresh }) {
   const [required, setRequired] = useState(String(environment.required_reviewers ?? 0))
+  const [expiry, setExpiry] = useState(String(environment.approval_expiry_hours ?? 0))
+  const [escalation, setEscalation] = useState(String(environment.approval_escalation_hours ?? 0))
+  const invalidWindow = Number(required) > 0 && (
+    ![expiry, escalation].every((value) => Number.isInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 65535)
+    || (Number(expiry) > 0 && Number(escalation) >= Number(expiry))
+  )
   const save = useMutation({
     mutationFn: () => api(`/project-groups/${encodeURIComponent(groupId)}/environments/${encodeURIComponent(environment.id)}/approval-rule`, {
       method: 'PUT',
-      body: { required_reviewers: Number(required) },
+      body: {
+        required_reviewers: Number(required),
+        ...(required !== '0' && Number(expiry) !== Number(environment.approval_expiry_hours ?? 0) && { approval_expiry_hours: Number(expiry) }),
+        ...(required !== '0' && Number(escalation) !== Number(environment.approval_escalation_hours ?? 0) && { approval_escalation_hours: Number(escalation) }),
+      },
     }),
     onSuccess: async () => {
       await refresh()
@@ -96,10 +106,17 @@ function ApprovalRuleDialog({ groupId, environment, onClose, refresh }) {
     onClose={() => { if (!save.isPending) onClose() }}
     actions={<>
       <Button variant="secondary" disabled={save.isPending} onClick={onClose}>Cancel</Button>
-      <Button loading={save.isPending} onClick={() => save.mutate()}>Save rule</Button>
+      <Button loading={save.isPending} disabled={invalidWindow} onClick={() => save.mutate()}>Save rule</Button>
     </>}>
     <div className="space-y-3">
       <SelectField label="Required reviewers" value={required} onChange={setRequired} options={approvalOptions} disabled={save.isPending} />
+      {required !== '0' && <>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input label="Escalate after (hours)" type="number" min={0} max={65535} step={1} value={escalation} onChange={(event) => setEscalation(event.target.value)} />
+          <Input label="Expire after (hours)" type="number" min={0} max={65535} step={1} value={expiry} onChange={(event) => setExpiry(event.target.value)} />
+        </div>
+        <p className="text-sm text-muted">Use 0 to turn off either deadline. An escalation must come before expiry when both are set.</p>
+      </>}
       <p className="text-pretty text-sm text-muted">Eligible reviewers are project admins and the installation owner. Changing this rule clears the current approval count for pending releases.</p>
       {save.error && <ErrorState error={save.error} />}
     </div>
@@ -166,6 +183,13 @@ export function ProjectGroupPage() {
     promote.reset()
   }
 
+  const renewApproval = useMutation({
+    mutationFn: (id) => api(`/project-groups/${encodeURIComponent(groupId)}/releases/${encodeURIComponent(id)}/renew-approval`, { method: 'POST' }),
+    onSuccess: async () => {
+      setQueued(null)
+      await query.refetch()
+    },
+  })
   const projectLoaded = query.isSuccess
   useEffect(() => {
     if (!projectLoaded || !['#project-releases', '#kubernetes-approvals'].includes(hash)) return
@@ -260,10 +284,11 @@ export function ProjectGroupPage() {
     </section>}
 
     {!demo && environments.some((environment) => environment.runtime_engine === 'kubernetes' && Number(environment.required_reviewers) > 0) &&
-      <KubernetesApprovals key={groupId} groupId={groupId} />}
+      <KubernetesApprovals key={groupId} groupId={groupId} canResubmit={canManage} />}
 
     {releases.length > 0 && <section id="project-releases" className="space-y-3" aria-labelledby="project-releases-title">
       <h2 id="project-releases-title" className="text-lg font-semibold">Recent releases</h2>
+      {renewApproval.error && <ErrorState error={renewApproval.error} />}
       <div className="divide-y rounded-[var(--radius-lg)] border bg-surface">
         {releases.map((release) => {
           const content = <>
@@ -280,11 +305,18 @@ export function ProjectGroupPage() {
           return <div className={row} key={release.id}>{content}
             <div className="flex flex-wrap items-center gap-2">
               {protectedRelease && <>
-                <span className="text-xs text-muted">{release.approval_count} of {release.required_reviewers} approvals</span>
+                {release.approval_expired ? <>
+                  <span className="text-xs font-medium text-warning">Approval expired</span>
+                  {canManage && <Button size="sm" variant="secondary" disabled={renewApproval.isPending}
+                    onClick={() => renewApproval.mutate(release.id)}>Request fresh approval</Button>}
+                </> : <>
+                  <span className="text-xs text-muted">{release.approval_count} of {release.required_reviewers} approvals</span>
+                  {release.approval_expires_at && <span className="text-xs text-muted">Expires {formatTime(release.approval_expires_at * 1000)}</span>}
+                  {(canManage || role === 'admin') && !release.approved && !release.can_approve && <span className="text-xs text-muted">Another reviewer must approve</span>}
+                  {release.approved ? <span className="text-xs text-muted">You approved</span> :
+                    release.can_approve && <Button size="sm" variant="secondary" onClick={() => setApproval(release)}>Approve release</Button>}
+                </>}
                 {!member && <Link className={linkClass} to={detail}>Release details</Link>}
-                {(canManage || role === 'admin') && !release.approved && !release.can_approve && <span className="text-xs text-muted">Another reviewer must approve</span>}
-                {release.approved ? <span className="text-xs text-muted">You approved</span> :
-                  release.can_approve && <Button size="sm" variant="secondary" onClick={() => setApproval(release)}>Approve release</Button>}
               </>}
               {canPromote && release.can_promote && <Button size="sm" variant="secondary" disabled={queued === release.id} onClick={() => setPromotion(release)}>
                 {queued === release.id ? 'Promotion queued' : 'Promote release'}
