@@ -53,9 +53,11 @@ evidence are present in the same revision.
   checksum/digest-verified Metrics Server version by default.
 - [x] In an external cluster, never silently install Metrics Server. Offer a
   reviewed plan and explicit operator action when it is absent.
-- [ ] Prove with an acceptance workload that sustained load changes only the
-  targeted component within its configured min/max range and that it returns
-  toward the minimum after load subsides.
+- [x] Add a [live CPU autoscaling gate](deploy/lab/README.md#live-kubernetes-autoscaling)
+  for independent scale-up, return to the minimum after the stabilization
+  window, and degraded-mode reporting and recovery when Metrics Server stops.
+- [ ] Run the same workload proof against the native Full installation and
+  record the k3s version and Metrics Server lifecycle evidence.
 
 ### 4. Ship a complete managed-k3s installation mode
 
