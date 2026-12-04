@@ -35,6 +35,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { CheckGateLink, EnvironmentCheckGateDialog } from "../components/environment-checkgate";
 import { api, queries } from "../lib/api";
 import {
   Button,
@@ -898,6 +899,7 @@ export function EnvironmentsPage() {
   const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
   const [readinessEnvironment, setReadinessEnvironment] = useState(null);
+  const [checkGateEnvironment, setCheckGateEnvironment] = useState(null);
   const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
   const [form, setForm] = useState({
     name: "Development",
@@ -1070,11 +1072,13 @@ export function EnvironmentsPage() {
               </div>
               {item.runtime_engine === "kubernetes" && <div className="col-span-2 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><dt className="text-xs text-muted">Dedicated namespace</dt><dd className="mt-1 font-mono text-xs font-semibold">{item.kubernetes_namespace}</dd></div>}
             </dl>
+            {item.checkgate && <div className="mt-3"><CheckGateLink connection={item.checkgate} /></div>}
             <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
               {!publicDemo && <><Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
               <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
               {item.runtime_engine !== "kubernetes" && <Button variant="secondary" size="sm" onClick={() => setReadinessEnvironment(item)}>Readiness settings</Button>}
-              <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
+              <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>
+              <Button variant="secondary" size="sm" onClick={() => setCheckGateEnvironment(item)}>CheckGate</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
       </div>
@@ -1138,6 +1142,8 @@ export function EnvironmentsPage() {
       </Dialog>
       {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
+      {checkGateEnvironment && <EnvironmentCheckGateDialog key={checkGateEnvironment.id}
+        environment={checkGateEnvironment} projectId={project.id} onClose={() => setCheckGateEnvironment(null)} />}
       {readinessEnvironment && <DockerReadinessDialog environment={readinessEnvironment} onClose={() => setReadinessEnvironment(null)} />}
     </div>
   );
@@ -1435,6 +1441,7 @@ function ReleaseEnvironmentReview({ environment, projectId }) {
       <div><dt className="text-xs text-muted">Promotion</dt><dd className="mt-1 font-medium">{environment.approval_required || !environment.auto_deploy ? "Manual approval" : "Automatic after readiness checks"}</dd></div>
       {environment.branch_pattern && <div><dt className="text-xs text-muted">Branch variables</dt><dd className="mt-1 break-all font-mono text-xs">{environment.branch_pattern}</dd></div>}
     </dl>
+    <CheckGateLink connection={environment.checkgate} />
     <div className="border-t pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Deployment variables</h3><Link to={`/projects/${projectId}/secrets?environment=${encodeURIComponent(environment.id)}`} className="text-xs font-semibold text-accent hover:underline">Manage variables</Link></div>
       {variables.isLoading ? <p className="mt-2 text-xs text-muted" role="status">Loading variable names</p> : variables.error ? <p className="mt-2 text-xs text-warning" role="status">Variable names are unavailable. The release will use the saved configuration.</p> : variables.data.items.length ? (
@@ -1507,6 +1514,7 @@ export function ReleaseDetailPage() {
           <p className="mt-2 text-sm text-muted">
             {release.environment_name} · started by {release.actor}
           </p>
+          <CheckGateLink connection={release.checkgate} />
         </div>
         <div className="flex items-center gap-2">
           <Status value={pipeline.status || release.status} />

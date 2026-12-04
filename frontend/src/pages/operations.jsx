@@ -384,6 +384,12 @@ export function IntegrationsPage() {
               {isCheckGate && item?.checkgate_snapshot && (
                 <p className="mt-3 text-sm text-foreground">{item.checkgate_snapshot}</p>
               )}
+              {isCheckGate && item?.checkgate_environment_id && (
+                <p className="mt-1 break-all text-xs text-muted">Environment ID {item.checkgate_environment_id}</p>
+              )}
+              {isCheckGate && item?.status === "connected" && !item.checkgate_environment_id && (
+                <p className="mt-1 text-xs text-muted">Test the SDK key to verify its environment before linking it.</p>
+              )}
               {isCheckGate && item?.last_checked_at && (
                 <p className="mt-1 text-xs text-muted">Last checked {formatTime(item.last_checked_at)}</p>
               )}

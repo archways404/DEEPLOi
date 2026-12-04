@@ -203,6 +203,8 @@ pub struct CapabilityProbe {
     pub reachable: bool,
     pub capabilities: Vec<String>,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkgate_environment_id: Option<uuid::Uuid>,
 }
 
 pub async fn probe_http_integration(
@@ -241,12 +243,14 @@ pub async fn probe_http_integration(
                 reachable,
                 capabilities,
                 detail: format!("HTTP {code}"),
+                checkgate_environment_id: None,
             }
         }
         Err(error) => CapabilityProbe {
             reachable: false,
             capabilities: vec![],
             detail: error.to_string(),
+            checkgate_environment_id: None,
         },
     }
 }
@@ -258,6 +262,7 @@ async fn probe_checkgate(base_url: &str, token: Option<&str>) -> CapabilityProbe
         reachable: false,
         capabilities: vec![],
         detail: detail.into(),
+        checkgate_environment_id: None,
     };
     let Some(token) = token.filter(|value| !value.is_empty()) else {
         return failed("Add a CheckGate environment SDK key");
@@ -291,6 +296,11 @@ async fn probe_checkgate(base_url: &str, token: Option<&str>) -> CapabilityProbe
         _ => return failed("CheckGate did not return a flag snapshot. Try again later."),
     }
 
+    let environment_id = response
+        .headers()
+        .get("x-checkgate-environment-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
     let mut body = Vec::new();
     loop {
         match response.chunk().await {
@@ -322,5 +332,6 @@ async fn probe_checkgate(base_url: &str, token: Option<&str>) -> CapabilityProbe
         reachable: true,
         capabilities: vec!["flags:snapshot:read".into()],
         detail: format!("{count} {noun} in the environment snapshot"),
+        checkgate_environment_id: environment_id,
     }
 }

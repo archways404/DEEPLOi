@@ -36,6 +36,7 @@ test('Kubernetes plan submission, review and apply are separate actions', async 
     if (path === '/project-groups/alpha/kubernetes-approvals') return respond({ items: pending ? [{
       id: 'plan', application: 'app', cluster_name: 'Edge', environment_name: 'Production', namespace: 'production',
       manifest_hash: hash, required_reviewers: 1, approval_count: Number(approved), approved,
+      checkgate: { name: 'Production flags', status: 'connected', dashboard_url: 'https://flags.example.test/flags' },
       can_approve: !owner && !approved, can_apply: approved,
       summary: { images: [{ name: 'web', image }], migrations: [], components: [] },
     }] : [] })
@@ -61,6 +62,7 @@ test('Kubernetes plan submission, review and apply are separate actions', async 
   await page.reload()
   await page.getByText('Plan details', { exact: true }).click()
   await expect(page.getByText(image, { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: /CheckGate flags for Production flags/ })).toHaveAttribute('href', 'https://flags.example.test/flags')
   await page.getByRole('button', { name: 'Approve plan', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Approve plan', exact: true }).click()
   await expect(page.getByText('1 of 1 approvals')).toBeVisible()

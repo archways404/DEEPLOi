@@ -28,6 +28,25 @@ Use **Add CheckGate environment** for a separate key and connection, such as a
 staging environment. Changing the server URL requires entering a key for that
 server. Removing a connection deletes its DEPLj credential.
 
+### Link a deployment environment
+
+As the DEPLj owner, test the connection in **Integrations → CheckGate**. A
+linkable connection shows the environment ID returned by CheckGate. Test
+connections saved before this feature again to verify their IDs. Use a URL
+reachable from DEPLj and from reviewers’ browsers.
+
+Open the source's **Environments** tab, choose **CheckGate** on the
+environment, and select the tested connection. Repeat for each Docker or
+Kubernetes environment. The link appears on the environment, Docker release
+reviews, and Kubernetes approval cards. The dashboard opens with your last
+selected CheckGate project and environment. Confirm it matches the connection
+before changing flags. Project members can follow links for their own projects.
+
+After rotating an SDK key, test the connection again. DEPLj verifies that the
+new key belongs to the original CheckGate environment. To switch environments,
+create a separate connection and select it. Choose **No connection** to
+unlink before changing the server URL or deleting the connection.
+
 The integration uses the [CheckGate SDK snapshot contract](https://checkgate-sh.github.io/checkgate/api-reference).
 For an application to evaluate flags, configure a CheckGate SDK in the application
 and [set its runtime variables or Kubernetes Secret reference](deploying-applications.md#use-checkgate-feature-flags).
