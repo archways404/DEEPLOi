@@ -125,6 +125,23 @@ python3 deploy/lab/verify_full_bootstrap.py --owner lab-owner --password-file /r
 
 The first run prints the current install plan. Review its actions and pass `--confirm-plan PLAN_ID` on a second run of the same command to execute it. The runner checks host preflight, verifies k3s scheduling, networking, storage, and metrics through the typed helper, and tests the encrypted credential after registration. An unsupported host exits before preparing or executing an install.
 
+### Full preview service restart gate
+
+After the native Full bootstrap has registered a healthy cluster on a
+disposable supported Linux host, record its cluster ID and run on that host:
+
+```sh
+sudo python3 deploy/lab/verify_full_bootstrap.py \
+  --owner acceptance-owner --password-file /path/to/private-password-file \
+  --check-restarts CLUSTER_ID
+```
+
+The check restarts DEPLj, verifies that the owner session and stored cluster
+credential survive, then stops k3s and checks that DEPLj remains available.
+It starts k3s again even if a check fails and verifies the existing managed
+registration reconnects. Record this result separately from fresh-host
+backup recovery and credential rotation.
+
 ## Remove
 
 ```powershell
