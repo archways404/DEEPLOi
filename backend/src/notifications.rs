@@ -101,7 +101,7 @@ pub async fn start(state: AppState) -> Result<()> {
         tokio::spawn(async move {
             let mut next_scan = tokio::time::Instant::now();
             loop {
-                if target.approval_reminder_hours > 0 && tokio::time::Instant::now() >= next_scan {
+                if tokio::time::Instant::now() >= next_scan {
                     next_scan = tokio::time::Instant::now() + Duration::from_secs(60);
                     if let Err(error) = reminders::enqueue_due(
                         &state.db,
@@ -174,7 +174,7 @@ async fn claim(db: &SqlitePool, target: &str, now: i64) -> Result<Option<Deliver
          WHERE d.target=? AND d.status='pending' AND d.approval_ref IS NOT NULL AND d.next_at<=?
            AND NOT EXISTS (
                SELECT 1 FROM pending_approval_notifications n
-               WHERE n.event=replace(d.event,'.approval_reminder','.approval_pending') AND n.approval_ref=d.approval_ref AND n.approval_revision=d.approval_revision
+               WHERE n.event=replace(replace(d.event,'.approval_reminder','.approval_pending'),'.approval_escalated','.approval_pending') AND n.approval_ref=d.approval_ref AND n.approval_revision=d.approval_revision
            )",
     )
     .bind(target)
@@ -575,6 +575,64 @@ mod tests {
             .await
             .unwrap();
         assert!(claim(&db, "receiver", now + 24000).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn overdue_approvals_escalate_once_even_with_reminders_disabled() {
+        let db = database().await;
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','',''),('admin','admin','','member','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('group','Studio','now','now');
+             INSERT INTO project_memberships VALUES ('group','admin','admin');
+             INSERT INTO projects(id,slug,name,group_id,created_at,updated_at) VALUES ('source','studio','Studio','group','now','now');
+             INSERT INTO clusters(id,name,provider,created_at,updated_at) VALUES ('cluster','Cluster','kubernetes','now','now');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,runtime_engine,cluster_id,kubernetes_namespace,required_reviewers,approval_escalation_hours,approval_expiry_hours)
+               VALUES ('docker','source','Production','prod','main','now','now','docker',NULL,NULL,1,1,2),
+                      ('kube','source','Kubernetes','kube','main','now','now','kubernetes','cluster','prod',1,1,2);
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at)
+               VALUES ('release','source','docker','a','main','owner','manual','ready',1,'{}',datetime('now'),datetime('now'));
+             INSERT INTO kubernetes_deployment_requests(id,environment_id,cluster_id,application,namespace,manifest_hash,review_summary_json,requested_by,policy_revision,created_at)
+               VALUES ('review','kube','cluster','studio','prod','hash','{}','owner',0,datetime('now'));
+             INSERT INTO notification_target VALUES (1,'receiver');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let now = Utc::now().timestamp();
+        reminders::enqueue_due(&db, "receiver", 0, now)
+            .await
+            .unwrap();
+        assert!(claim(&db, "receiver", now).await.unwrap().is_none());
+        for _ in 0..2 {
+            reminders::enqueue_due(&db, "receiver", 0, now + 3601)
+                .await
+                .unwrap();
+        }
+        let events: Vec<String> =
+            sqlx::query_scalar("SELECT event FROM notification_deliveries ORDER BY sequence")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            events,
+            [
+                "deployment.docker.approval_escalated",
+                "deployment.kubernetes.approval_escalated"
+            ]
+        );
+        let docker = claim(&db, "receiver", now + 3601).await.unwrap().unwrap();
+        assert_eq!(docker.event, "deployment.docker.approval_escalated");
+        record_result(&db, &docker, false, None, now + 3601)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE kubernetes_deployment_requests SET created_at=datetime('now','-3 hours') WHERE id='review'")
+            .execute(&db).await.unwrap();
+        assert!(claim(&db, "receiver", now + 3601).await.unwrap().is_none());
+        reminders::enqueue_due(&db, "receiver", 0, now + 7199)
+            .await
+            .unwrap();
+        assert!(claim(&db, "receiver", now + 7199).await.unwrap().is_none());
     }
 
     type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;

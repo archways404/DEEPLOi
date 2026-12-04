@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { formatTime } from '../lib/utils'
 import { api } from '../lib/api'
 import { Button, Card, Dialog, ErrorState, LoadingState } from './ui'
 
-export function KubernetesApprovals({ groupId }) {
+export function KubernetesApprovals({ groupId, canResubmit }) {
   const path = `/project-groups/${encodeURIComponent(groupId)}/kubernetes-approvals`
   const key = ['kubernetes-approvals', groupId]
   const client = useQueryClient()
@@ -36,7 +38,11 @@ export function KubernetesApprovals({ groupId }) {
           <h3 className="break-all font-semibold">{request.application} / {request.environment_name}</h3>
           <p className="break-all text-sm text-muted">{request.cluster_name} / {request.namespace}</p>
         </div>
-        <span className="text-sm tabular-nums text-muted">{request.approval_count} of {request.required_reviewers} approvals</span>
+        {request.approval_expired ? <span className="text-sm font-medium text-warning">Approval expired</span> :
+          <div className="text-sm tabular-nums text-muted">
+            <p>{request.approval_count} of {request.required_reviewers} approvals</p>
+            {request.approval_expires_at && <p className="text-xs">Expires {formatTime(request.approval_expires_at * 1000)}</p>}
+          </div>}
       </div>
       <details className="text-sm">
         <summary className="w-fit cursor-pointer font-medium">Plan details</summary>
@@ -52,7 +58,8 @@ export function KubernetesApprovals({ groupId }) {
         </dl>
       </details>
       <div className="flex flex-wrap items-center gap-2">
-        {request.approved && <span className="text-sm text-muted">You approved</span>}
+        {request.approval_expired && canResubmit && <Link className="text-sm font-medium text-accent-strong underline" to={`/clusters?plan=true&environment=${encodeURIComponent(request.environment_id)}`}>Open planner to resubmit</Link>}
+        {!request.approval_expired && request.approved && <span className="text-sm text-muted">You approved</span>}
         {request.can_approve && <Button size="sm" variant="secondary" onClick={() => setAction({ request, operation: 'approve' })}>Approve plan</Button>}
         {request.can_apply && <Button size="sm" onClick={() => setAction({ request, operation: 'apply' })}>Apply approved plan</Button>}
       </div>

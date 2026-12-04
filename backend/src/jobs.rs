@@ -354,7 +354,7 @@ async fn authorize_cluster_application_start(
     {
         allowed = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kubernetes_deployment_review_status
             WHERE id=? AND job_id=? AND environment_id=? AND cluster_id=? AND namespace=? AND application=? AND manifest_hash=?
-              AND (started_at IS NOT NULL OR (required_reviewers>0 AND policy_revision=approval_revision AND approval_count>=required_reviewers)))")
+              AND (started_at IS NOT NULL OR (required_reviewers>0 AND NOT approval_expired AND policy_revision=approval_revision AND approval_count>=required_reviewers)))")
             .bind(request).bind(job_id).bind(environment).bind(app.get::<&str,_>("cluster_id")).bind(app.get::<&str,_>("namespace"))
             .bind(app.get::<&str,_>("application")).bind(hash).fetch_one(&mut *tx).await?;
     }
@@ -940,7 +940,7 @@ async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Resul
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let row = sqlx::query("SELECT environment_id,status,required_reviewers,approval_count FROM release_approval_status WHERE release_id=?")
+    let row = sqlx::query("SELECT environment_id,status,required_reviewers,approval_count,expires_at,approval_expired,approval_revision FROM release_approval_status WHERE release_id=?")
         .bind(release_id).fetch_one(&mut *tx).await?;
     let environment_id: String = row.get("environment_id");
     let current: String = row.get("status");
@@ -956,11 +956,16 @@ async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Resul
     if current == "ready" {
         let required: i64 = row.get("required_reviewers");
         let approvals: i64 = row.get("approval_count");
-        if required > 0 && (payload["manual"] != true || approvals < required) {
+        let expired = row.get::<bool, _>("approval_expired");
+        let matches_window = row.get::<Option<i64>, _>("expires_at").is_none()
+            || payload["approval_revision"].as_i64() == Some(row.get("approval_revision"));
+        if required > 0
+            && (payload["manual"] != true || approvals < required || expired || !matches_window)
+        {
             tx.commit().await?;
             event(state, job_id, "info", "approval_required",
                   "Promotion is on hold until the current deployment approval rule is satisfied and promotion is requested",
-                  json!({"required_reviewers":required,"approval_count":approvals})).await?;
+                  json!({"required_reviewers":required,"approval_count":approvals,"approval_expired":expired})).await?;
             return Ok(());
         }
         let message = "Promotion checks passed; switching the active deployment";
