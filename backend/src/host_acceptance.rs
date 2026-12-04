@@ -22,6 +22,8 @@ use crate::{
 #[cfg(any(unix, test))]
 const ACCEPTANCE_NAMESPACE: &str = "deplj-system-acceptance";
 #[cfg(any(unix, test))]
+const ACCEPTANCE_ACCOUNT: &str = "deplj-probe";
+#[cfg(any(unix, test))]
 const ACCEPTANCE_IMAGE: &str = "registry.k8s.io/e2e-test-images/busybox:1.36.1-1@sha256:caec39cad3b12c26600baf6e67ba811ac15d28a9288d0ccdfffb4b318992c3bb";
 #[cfg(unix)]
 const MAX_PROBE_OUTPUT_BYTES: usize = 64 * 1024;
@@ -453,6 +455,13 @@ metadata:
   name: {ACCEPTANCE_NAMESPACE}
 ---
 apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {ACCEPTANCE_ACCOUNT}
+  namespace: {ACCEPTANCE_NAMESPACE}
+automountServiceAccountToken: false
+---
+apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: evidence
@@ -486,6 +495,8 @@ metadata:
   namespace: {ACCEPTANCE_NAMESPACE}
 spec:
   restartPolicy: Never
+  serviceAccountName: {ACCEPTANCE_ACCOUNT}
+  automountServiceAccountToken: false
   containers:
     - name: probe
       image: {ACCEPTANCE_IMAGE}
@@ -558,7 +569,16 @@ mod tests {
 
     #[test]
     fn disposable_manifests_are_fixed_pinned_and_bounded() {
-        for manifest in [writer_manifest(), reader_manifest()] {
+        let writer = writer_manifest();
+        let docs: Vec<Value> = writer
+            .split("\n---\n")
+            .map(|doc| serde_yaml::from_str(doc).unwrap())
+            .collect();
+        assert_eq!(docs[0]["kind"], "Namespace");
+        assert_eq!(docs[1]["kind"], "ServiceAccount");
+        assert_eq!(docs[1]["metadata"]["name"], ACCEPTANCE_ACCOUNT);
+        assert_eq!(docs[1]["automountServiceAccountToken"], false);
+        for manifest in [writer, reader_manifest()] {
             assert!(manifest.contains(ACCEPTANCE_NAMESPACE));
             assert!(manifest.contains("@sha256:"));
             assert!(!manifest.contains(":latest"));
@@ -566,6 +586,8 @@ mod tests {
             for document in manifest.split("\n---\n") {
                 let resource: Value = serde_yaml::from_str(document).unwrap();
                 if resource["kind"] == "Pod" {
+                    assert_eq!(resource["spec"]["serviceAccountName"], ACCEPTANCE_ACCOUNT);
+                    assert_eq!(resource["spec"]["automountServiceAccountToken"], false);
                     let probe = &resource["spec"]["containers"][0];
                     assert_eq!(
                         probe["readinessProbe"]["exec"]["command"],
