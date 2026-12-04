@@ -884,11 +884,12 @@ test('settings sends a test notification and shows deployment and backup deliver
   await page.route('**/api/updates', (route) => route.fulfill({ json: {} }))
   await page.route('**/api/notifications', (route) => {
     reads++
-    return route.fulfill({ json: { configured: true, items: [
+    return route.fulfill({ json: { configured: true, approval_reminder_hours: 24, items: [
       ...(requested ? [{ id: 'test', event: 'notification.test', subject: 'DEPLj', path: '/settings', status: 'pending', attempts: 0, created_at: 1700000000 }] : []),
       { id: 'deploy', event: 'deployment.docker.active', subject: 'Studio', scope: 'Production', path: '/projects/source/releases/release', status: 'delivered', attempts: 1, created_at: 1700000000 },
       { id: 'docker-review', event: 'deployment.docker.approval_pending', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#project-releases', status: 'pending', attempts: 0, created_at: 1700000000 },
       { id: 'kube-review', event: 'deployment.kubernetes.approval_pending', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#kubernetes-approvals', status: 'delivered', attempts: 1, created_at: 1700000000 },
+      { id: 'kube-reminder', event: 'deployment.kubernetes.approval_reminder', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#kubernetes-approvals', status: 'delivered', attempts: 1, created_at: 1700000000 },
       { id: 'backup', event: 'backup.offhost.failed', subject: 'Studio', path: '/projects/groups/group', status: 'failed', attempts: 4, last_error: 'Receiver returned HTTP 503', created_at: 1700000000 },
     ] } })
   })
@@ -912,6 +913,9 @@ test('settings sends a test notification and shows deployment and backup deliver
   await expect(dockerApproval.getByRole('link')).toHaveAttribute('href', '/projects/groups/group#project-releases')
   const kubeApproval = items.getByRole('listitem').filter({ hasText: 'Kubernetes plan needs reviewers' })
   await expect(kubeApproval.getByRole('link')).toHaveAttribute('href', '/projects/groups/group#kubernetes-approvals')
+  await expect(page.getByText('Pending approval reminders repeat every 24 hours.')).toBeVisible()
+  const reminder = items.getByRole('listitem').filter({ hasText: 'Kubernetes approval reminder' })
+  await expect(reminder.getByRole('link')).toHaveAttribute('href', '/projects/groups/group#kubernetes-approvals')
   const backup = items.getByRole('listitem').filter({ hasText: 'Off-host backup failed' })
   await expect(backup).toContainText('Receiver returned HTTP 503')
   await expect(backup.getByRole('link')).toHaveAttribute('href', '/projects/groups/group')

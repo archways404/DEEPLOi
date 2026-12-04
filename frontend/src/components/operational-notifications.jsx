@@ -7,10 +7,12 @@ import { Button, Card, ErrorState, LoadingState } from './ui'
 
 const events = {
   'deployment.docker.active': 'Docker or Compose release promoted',
+  'deployment.docker.approval_reminder': 'Docker or Compose approval reminder',
   'deployment.docker.approval_pending': 'Docker or Compose release needs reviewers',
   'deployment.docker.ready': 'Docker or Compose release awaits approval',
   'deployment.docker.failed': 'Docker or Compose release failed',
   'deployment.docker.promotion_failed': 'Docker or Compose promotion failed',
+  'deployment.kubernetes.approval_reminder': 'Kubernetes approval reminder',
   'deployment.kubernetes.approval_pending': 'Kubernetes plan needs reviewers',
   'deployment.kubernetes.approval_blocked': 'Kubernetes deployment held for approval',
   'deployment.kubernetes.succeeded': 'Kubernetes deployment succeeded',
@@ -52,6 +54,11 @@ export function OperationalNotifications() {
                 : <p className="break-words text-sm text-muted">Set <code>DEPLJ_NOTIFICATIONS_WEBHOOK_URL</code> on this installation to enable delivery.</p>}
               {history.data.configured && <Button variant="secondary" size="sm" loading={test.isPending} onClick={() => test.mutate()}>Send test notification</Button>}
             </div>
+            {history.data.configured && Number.isInteger(history.data.approval_reminder_hours) && <p className="text-sm text-muted">
+              {history.data.approval_reminder_hours === 0
+                ? 'Approval reminders are disabled.'
+                : `Pending approval reminders repeat every ${history.data.approval_reminder_hours} ${history.data.approval_reminder_hours === 1 ? 'hour' : 'hours'}.`}
+            </p>}
             {test.error && <ErrorState error={test.error} />}
             {test.isSuccess && <p role="status" className="text-sm text-success">Test notification queued.</p>}
             {history.data.items.length === 0 ? <p className="text-sm text-muted">No deliveries recorded yet.</p>
