@@ -1,5 +1,5 @@
 use super::{
-    ApiError, ApiResult, AppState, UserSession, audit, enqueue_promotion, jobs, require_auth,
+    ApiError, ApiResult, AppState, UserSession, audit, enqueue_promotion, jobs,
     require_auth_with_demo_policy, rows_json, validate_credentials,
 };
 use axum::{
@@ -43,6 +43,7 @@ pub(super) fn routes() -> Router<AppState> {
 enum Role {
     Viewer,
     Operator,
+    Admin,
 }
 
 impl Role {
@@ -50,6 +51,7 @@ impl Role {
         match self {
             Self::Viewer => "viewer",
             Self::Operator => "operator",
+            Self::Admin => "admin",
         }
     }
 }
@@ -67,18 +69,45 @@ pub(super) async fn membership(
         .ok_or_else(|| ApiError::not_found("Project not found"))
 }
 
+async fn require_access_manager(
+    connection: &mut SqliteConnection,
+    group: &str,
+    user: &UserSession,
+) -> ApiResult<()> {
+    if user.role == "owner" {
+        return super::ensure_project_group_exists(connection, Some(group)).await;
+    }
+    if user.role == "member" && membership(connection, group, &user.user_id).await? == "admin" {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "Project administrator access is required",
+    ))
+}
+
+fn restrict_admin_role(user: &UserSession, role: &str) -> ApiResult<()> {
+    if role == "admin" && user.role != "owner" {
+        return Err(ApiError::forbidden(
+            "Only the installation owner manages project administrators",
+        ));
+    }
+    Ok(())
+}
+
 async fn list_access(
     headers: HeaderMap,
     State(state): State<AppState>,
     Path(group): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    require_auth(&headers, &state, false).await?;
+    let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
+    let mut tx = state.db.begin().await?;
+    require_access_manager(&mut tx, &group, &user).await?;
     let members = sqlx::query(
         "SELECT u.id,u.username,m.role FROM project_memberships m JOIN users u ON u.id=m.user_id
          WHERE m.group_id=? ORDER BY u.username",
     )
     .bind(&group)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
     let invitations = sqlx::query(
         "SELECT id,username,role,expires_at FROM project_invitations
@@ -86,8 +115,9 @@ async fn list_access(
     )
     .bind(&group)
     .bind(Utc::now().to_rfc3339())
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(Json(json!({
         "members": rows_json(members, &["id","username","role"]),
         "invitations": rows_json(invitations, &["id","username","role","expires_at"]),
@@ -107,19 +137,29 @@ async fn grant_access(
     Path(group): Path<String>,
     Json(input): Json<GrantInput>,
 ) -> ApiResult<Response> {
-    let owner = require_auth(&headers, &state, true).await?;
+    let actor = require_auth_with_demo_policy(&headers, &state, true, false).await?;
     let username = input.username.trim();
     if !(3..=64).contains(&username.len()) || username.chars().any(char::is_control) {
         return Err(ApiError::bad_request("Username must be 3 to 64 characters"));
     }
     let role = input.role.as_str();
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    super::ensure_project_group_exists(&mut tx, Some(&group)).await?;
+    require_access_manager(&mut tx, &group, &actor).await?;
+    restrict_admin_role(&actor, role)?;
     let account =
         sqlx::query_as::<_, (String, String)>("SELECT id,role FROM users WHERE username=?")
             .bind(username)
             .fetch_optional(&mut *tx)
             .await?;
+    let reserved_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM project_invitations WHERE group_id=? AND username=? AND expires_at>?",
+    )
+    .bind(&group)
+    .bind(username)
+    .bind(Utc::now().to_rfc3339())
+    .fetch_optional(&mut *tx)
+    .await?;
+    restrict_admin_role(&actor, reserved_role.as_deref().unwrap_or_default())?;
     let now = Utc::now();
     sqlx::query(
         "DELETE FROM project_invitations WHERE expires_at<=? OR (group_id=? AND username=?)",
@@ -171,7 +211,7 @@ async fn grant_access(
     };
     record_access(
         &mut tx,
-        &owner,
+        &actor,
         action,
         &group,
         json!({"username":username,"role":role}),
@@ -284,9 +324,13 @@ async fn set_role(
     Path((group, user)): Path<(String, String)>,
     Json(input): Json<RoleInput>,
 ) -> ApiResult<StatusCode> {
-    let owner = require_auth(&headers, &state, true).await?;
+    let actor = require_auth_with_demo_policy(&headers, &state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    require_access_manager(&mut tx, &group, &actor).await?;
     let role = input.role.as_str();
+    restrict_admin_role(&actor, role)?;
+    let previous = membership(&mut tx, &group, &user).await?;
+    restrict_admin_role(&actor, &previous)?;
     let changed =
         sqlx::query("UPDATE project_memberships SET role=? WHERE group_id=? AND user_id=?")
             .bind(role)
@@ -299,7 +343,7 @@ async fn set_role(
     }
     record_access(
         &mut tx,
-        &owner,
+        &actor,
         "project_access.role",
         &group,
         json!({"user_id":user,"role":role}),
@@ -314,8 +358,11 @@ async fn revoke_member(
     State(state): State<AppState>,
     Path((group, user)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let owner = require_auth(&headers, &state, true).await?;
+    let actor = require_auth_with_demo_policy(&headers, &state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    require_access_manager(&mut tx, &group, &actor).await?;
+    let previous = membership(&mut tx, &group, &user).await?;
+    restrict_admin_role(&actor, &previous)?;
     let removed = sqlx::query("DELETE FROM project_memberships WHERE group_id=? AND user_id=?")
         .bind(&group)
         .bind(&user)
@@ -326,7 +373,7 @@ async fn revoke_member(
     }
     record_access(
         &mut tx,
-        &owner,
+        &actor,
         "project_access.revoke",
         &group,
         json!({"user_id":user}),
@@ -341,19 +388,21 @@ async fn revoke_invitation(
     State(state): State<AppState>,
     Path((group, invite)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let owner = require_auth(&headers, &state, true).await?;
+    let actor = require_auth_with_demo_policy(&headers, &state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let username: String = sqlx::query_scalar(
-        "DELETE FROM project_invitations WHERE group_id=? AND id=? RETURNING username",
+    require_access_manager(&mut tx, &group, &actor).await?;
+    let (username, role): (String, String) = sqlx::query_as(
+        "DELETE FROM project_invitations WHERE group_id=? AND id=? RETURNING username,role",
     )
     .bind(&group)
     .bind(&invite)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("Invitation not found"))?;
+    restrict_admin_role(&actor, &role)?;
     record_access(
         &mut tx,
-        &owner,
+        &actor,
         "project_access.invitation_revoke",
         &group,
         json!({"username":username}),
@@ -392,7 +441,10 @@ async fn promote(
     let user = require_auth_with_demo_policy(&headers, &state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     if user.role == "member" {
-        if membership(&mut tx, &group, &user.user_id).await? != "operator" {
+        if !matches!(
+            membership(&mut tx, &group, &user.user_id).await?.as_str(),
+            "operator" | "admin"
+        ) {
             return Err(ApiError::forbidden(
                 "Only a project operator can promote a release",
             ));
@@ -785,6 +837,248 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(jobs, 1);
+    }
+
+    #[tokio::test]
+    async fn project_admins_and_approval_rules_guard_activation() {
+        let (_directory, state) = fixture(false).await;
+        let app = crate::api::router(state.clone());
+        let db = &state.db;
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','',''),('admin','admin','','member','',''),
+                      ('operator','operator','','member','',''),('peer','peer','','member','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('alpha','Alpha','',''),('beta','Beta','','');
+             INSERT INTO project_memberships VALUES ('alpha','admin','admin'),('alpha','operator','operator'),('alpha','peer','admin');
+             INSERT INTO projects(id,group_id,slug,name,created_at,updated_at)
+               VALUES ('a','alpha','a','Alpha source','','');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,auto_deploy,approval_required)
+               VALUES ('prod','a','Production','prod','main','','',1,0);
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at,requested_by)
+               VALUES ('ready','a','prod','a','main','peer','manual','ready',1,'{}','','','peer');
+             INSERT INTO deployments(id,release_id,environment_id,engine,runtime_name,status,candidate,created_at,updated_at)
+               VALUES ('candidate','ready','prod','docker','candidate','ready',1,'','');",
+        )
+        .execute(db).await.unwrap();
+
+        async fn session(state: &AppState, id: &str) -> Session {
+            let (token, csrf) = crate::api::create_session(state, id).await.unwrap();
+            Session {
+                cookie: format!("deplj_session={token}"),
+                csrf,
+            }
+        }
+
+        let owner = session(&state, "owner").await;
+        let admin = session(&state, "admin").await;
+        let operator = session(&state, "operator").await;
+        let peer = session(&state, "peer").await;
+        let access = "/project-groups/alpha/access";
+        let binding = |role| json!({"username":"newcomer","role":role});
+        assert_eq!(
+            request(&app, "POST", access, Some(&admin), binding("viewer"))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            request(&app, "POST", access, Some(&admin), binding("admin"))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", access, Some(&owner), binding("admin"))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            request(&app, "POST", access, Some(&admin), binding("viewer"))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(
+                &app,
+                "DELETE",
+                "/project-groups/alpha/access/members/peer",
+                Some(&admin),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                "/project-groups/beta/access",
+                Some(&admin),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+
+        let rule = "/project-groups/alpha/environments/prod/approval-rule";
+        let data = json!({"required_reviewers":2});
+        assert_eq!(
+            request(&app, "PUT", rule, Some(&admin), data.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "PUT", rule, Some(&owner), data).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let release = "/project-groups/alpha/releases/ready";
+        let promote = format!("{release}/promote");
+        let review = format!("{release}/approval");
+        let vote = json!({"policy_revision":1});
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/releases/ready/promote",
+                Some(&owner),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/releases/ready/rollback",
+                Some(&owner),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        jobs::enqueue(
+            &state,
+            "release.promote",
+            json!({"release_id":"ready"}),
+            "old-auto",
+        )
+        .await
+        .unwrap();
+        jobs::run_one(&state, "test-worker").await.unwrap();
+        let status = || {
+            sqlx::query_scalar::<_, String>("SELECT status FROM releases WHERE id='ready'")
+                .fetch_one(db)
+        };
+        assert_eq!(status().await.unwrap(), "ready");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &review,
+                Some(&admin),
+                json!({"policy_revision":0})
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&app, "POST", &review, Some(&operator), vote.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", &review, Some(&peer), vote.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        for _ in 0..2 {
+            let (_, result, _) = request(&app, "POST", &review, Some(&admin), vote.clone()).await;
+            assert_eq!(result["approval_count"], 1);
+        }
+        assert_eq!(
+            request(&app, "POST", &promote, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&app, "POST", &review, Some(&owner), vote.clone())
+                .await
+                .1["approval_count"],
+            2
+        );
+        // Temporary changes in the rule invalidate earlier votes, even if the previous threshold returns.
+        for required in [1, 2] {
+            assert_eq!(
+                request(
+                    &app,
+                    "PUT",
+                    rule,
+                    Some(&owner),
+                    json!({"required_reviewers":required})
+                )
+                .await
+                .0,
+                StatusCode::NO_CONTENT
+            );
+        }
+        assert_eq!(
+            request(&app, "POST", &promote, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        let vote = json!({"policy_revision":3});
+        for reviewer in [&admin, &owner] {
+            assert_eq!(
+                request(&app, "POST", &review, Some(reviewer), vote.clone())
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            request(&app, "POST", &promote, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::ACCEPTED
+        );
+
+        let member = "/project-groups/alpha/access/members/admin";
+        for role in ["operator", "admin"] {
+            assert_eq!(
+                request(&app, "PUT", member, Some(&owner), json!({"role":role}))
+                    .await
+                    .0,
+                StatusCode::NO_CONTENT
+            );
+        }
+        jobs::run_one(&state, "test-worker").await.unwrap();
+        assert_eq!(status().await.unwrap(), "ready");
+        assert_eq!(
+            request(&app, "POST", &review, Some(&admin), vote).await.1["approval_count"],
+            2
+        );
+        assert_eq!(
+            request(&app, "POST", &promote, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::ACCEPTED
+        );
+        jobs::run_one(&state, "test-worker").await.unwrap();
+        assert_eq!(status().await.unwrap(), "active");
     }
 
     #[tokio::test]

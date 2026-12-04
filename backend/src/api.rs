@@ -45,6 +45,7 @@ use crate::{
     },
 };
 
+mod deployment_approvals;
 mod project_access;
 
 pub fn router(state: AppState) -> Router {
@@ -60,6 +61,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .merge(project_access::routes())
+        .merge(deployment_approvals::routes())
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
@@ -991,7 +993,7 @@ async fn dashboard(
         sqlx::query_scalar("SELECT COUNT(*) FROM clusters WHERE status='connected'")
             .fetch_one(&state.db)
             .await?;
-    let releases = recent_project_releases(&state.db, None).await?;
+    let releases = recent_project_releases(&state.db, None, None).await?;
     let groups = project_group_summaries(&state.db, None, None).await?;
     Ok(axum::Json(
         json!({"demo_mode":state.config.demo_mode,"counts":{"projects":projects,"active_deployments":active,"failed_jobs":failed,"running_jobs":running,"connected_clusters":clusters},"recent_releases":releases,"project_groups":groups}),
@@ -5825,21 +5827,35 @@ async fn project_sources<'a>(
 async fn recent_project_releases<'a>(
     db: impl sqlx::SqliteExecutor<'a>,
     group_id: Option<&str>,
+    reviewer: Option<&str>,
 ) -> ApiResult<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT r.id,r.commit_sha,r.status,r.created_at,p.id project_id,p.name project_name,
-                p.group_id,g.name group_name,e.name environment_name,
-                (r.status='ready' AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id)) can_promote
-         FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id
-         LEFT JOIN project_groups g ON g.id=p.group_id
-         WHERE (?1 IS NULL OR p.group_id=?1) ORDER BY r.created_at DESC,r.id DESC LIMIT 8",
+        "WITH candidates AS (
+           SELECT r.id,r.commit_sha,r.status,r.created_at,p.id project_id,p.name project_name,
+                  p.group_id,g.name group_name,e.name environment_name, e.required_reviewers,
+                  e.approval_revision, r.requested_by,
+                  NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) regular,
+                  ROW_NUMBER() OVER (ORDER BY r.created_at DESC,r.id DESC) position
+           FROM releases r JOIN projects p ON p.id=r.project_id
+           JOIN environments e ON e.id=r.environment_id AND e.project_id=p.id
+           LEFT JOIN project_groups g ON g.id=p.group_id WHERE (?1 IS NULL OR p.group_id=?1)
+         )
+         SELECT c.*, s.approval_count,
+                EXISTS(SELECT 1 FROM release_approvals a WHERE a.release_id=c.id AND a.policy_revision=c.approval_revision AND a.reviewer_id=?2) approved
+         FROM candidates c JOIN release_approval_status s ON s.release_id=c.id
+         WHERE c.position<=8 OR (?1 IS NOT NULL AND c.regular AND c.required_reviewers>0 AND c.status='ready')
+         ORDER BY c.position",
     )
     .bind(group_id)
+    .bind(reviewer)
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
         .map(|row| {
+            let ready = row.get::<String, _>("status") == "ready" && row.get::<bool, _>("regular");
+            let required = row.get::<i64, _>("required_reviewers");
+            let count = row.get::<i64, _>("approval_count");
             json!({
                 "id":row.get::<String,_>("id"),
                 "commit_sha":row.get::<String,_>("commit_sha"),
@@ -5850,7 +5866,13 @@ async fn recent_project_releases<'a>(
                 "group_id":row.get::<Option<String>,_>("group_id"),
                 "group_name":row.get::<Option<String>,_>("group_name"),
                 "environment_name":row.get::<String,_>("environment_name"),
-                "can_promote":row.get::<bool,_>("can_promote"),
+                "can_promote":ready && count >= required,
+                "required_reviewers":required,
+                "approval_count":count,
+                "policy_revision":row.get::<i64,_>("approval_revision"),
+                "approved":row.get::<bool,_>("approved"),
+                "can_approve":ready && required > 0 && reviewer.is_some()
+                    && reviewer != row.get::<Option<&str>,_>("requested_by"),
             })
         })
         .collect())
@@ -5919,7 +5941,7 @@ async fn get_project_group(
     let role = if user.role == "member" {
         Some(project_access::membership(&mut tx, &id, &user.user_id).await?)
     } else {
-        require_owner(user)?;
+        require_owner(user.clone())?;
         None
     };
     let project = project_group_summaries(&mut *tx, Some(&id), None)
@@ -5933,9 +5955,12 @@ async fn get_project_group(
             source["source_strategy"] = json!({"image":image});
         }
     }
-    let releases = recent_project_releases(&mut *tx, Some(&id)).await?;
+    let reviewer =
+        (user.role == "owner" || role.as_deref() == Some("admin")).then_some(user.user_id.as_str());
+    let releases = recent_project_releases(&mut *tx, Some(&id), reviewer).await?;
     let environments = sqlx::query(
-        "SELECT e.id,e.name,e.slug,e.branch_pattern,e.runtime_engine,e.trigger_mode,p.id project_id,p.name project_name
+        "SELECT e.id,e.name,e.slug,e.branch_pattern,e.runtime_engine,e.trigger_mode, CASE WHEN EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id)
+                  THEN NULL ELSE CAST(e.required_reviewers AS TEXT) END required_reviewers,p.id project_id,p.name project_name
          FROM environments e JOIN projects p ON p.id=e.project_id
          WHERE p.group_id=? AND p.status!='pending_deletion' ORDER BY e.name,p.name,e.id",
     ).bind(&id).fetch_all(&mut *tx).await?;
@@ -5945,7 +5970,7 @@ async fn get_project_group(
         "role": role,
         "sources": sources,
         "recent_releases": releases,
-        "environments": rows_json(environments, &["id","name","slug","branch_pattern","runtime_engine","trigger_mode","project_id","project_name"]),
+        "environments": rows_json(environments, &["id","name","slug","branch_pattern","runtime_engine","trigger_mode","required_reviewers","project_id","project_name"]),
     })))
 }
 
@@ -7523,8 +7548,8 @@ async fn create_release(
         .as_deref()
         .filter(|name| !name.is_empty() && *name != "manual");
     let secret_snapshot = secret_snapshot(&state, &i.environment_id, branch).await?;
-    let result=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await;
+    let result=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at,requested_by) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)")
+        .bind(&id).bind(&project_id).bind(&i.environment_id).bind(i.commit_sha.to_ascii_lowercase()).bind(i.ref_name.as_deref().unwrap_or("manual")).bind(i.actor.as_deref().unwrap_or(&user.username)).bind(i.trigger_kind.as_deref().unwrap_or("manual")).bind(version).bind(snapshot).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).bind(&user.user_id).execute(&state.db).await;
     if let Err(error) = result {
         if error.to_string().contains("UNIQUE") {
             return Err(ApiError::conflict(
@@ -7613,6 +7638,14 @@ async fn get_release(
     let branch_preview: bool = row.get("branch_preview");
     let mut release = release_json(row);
     release["branch_preview"] = json!(branch_preview);
+    let review: Option<(i64, i64, Option<String>)> = sqlx::query_as(
+        "SELECT required_reviewers,approval_count,group_id FROM release_approval_status WHERE release_id=?",
+    ).bind(&id).fetch_optional(&state.db).await?;
+    if let Some((required, count, group)) = review {
+        release["required_reviewers"] = json!(required);
+        release["approval_count"] = json!(count);
+        release["group_id"] = json!(group);
+    }
     let events=sqlx::query("SELECT id,from_status,to_status,message,metadata_json,created_at FROM release_events WHERE release_id=? ORDER BY id").bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<i64,_>("id"),"from_status":x.get::<Option<String>,_>("from_status"),"to_status":x.get::<String,_>("to_status"),"message":x.get::<String,_>("message"),"metadata":serde_json::from_str::<Value>(&x.get::<String,_>("metadata_json")).unwrap_or(json!({})),"created_at":x.get::<String,_>("created_at")})).collect::<Vec<_>>();
     let jobs=sqlx::query("SELECT id,job_type,status,attempts,max_attempts,next_retry_at,error_category,error_message,created_at,updated_at,finished_at FROM jobs WHERE json_extract(payload_json,'$.release_id')=? ORDER BY created_at")
         .bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<String,_>("id"),"job_type":x.get::<String,_>("job_type"),"status":x.get::<String,_>("status"),"attempts":x.get::<i64,_>("attempts"),"max_attempts":x.get::<i64,_>("max_attempts"),"next_retry_at":x.get::<Option<String>,_>("next_retry_at"),"error_category":x.get::<Option<String>,_>("error_category"),"error_message":x.get::<Option<String>,_>("error_message"),"created_at":x.get::<String,_>("created_at"),"updated_at":x.get::<String,_>("updated_at"),"finished_at":x.get::<Option<String>,_>("finished_at")})).collect::<Vec<_>>();
@@ -7798,11 +7831,26 @@ async fn enqueue_promotion(
             "Only a healthy ready release can be promoted",
         ));
     }
+    let approved: bool = sqlx::query_scalar(
+        "SELECT approval_count >= required_reviewers FROM release_approval_status WHERE release_id=?",
+    ).bind(id).fetch_one(&mut *connection).await?;
+    if !approved {
+        return Err(ApiError::conflict(
+            "This release needs more deployment approvals",
+        ));
+    }
+    let pending: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM jobs WHERE job_type='release.promote' AND json_extract(payload_json,'$.release_id')=?
+         AND json_extract(payload_json,'$.manual')=1 AND status IN ('queued','running','retrying') AND cancellation_requested=0 LIMIT 1",
+    ).bind(id).fetch_optional(&mut *connection).await?;
+    if let Some(job) = pending {
+        return Ok(job);
+    }
     let job = jobs::enqueue_on(
         connection,
         "release.promote",
-        json!({"release_id":id}),
-        &format!("release.promote:{id}"),
+        json!({"release_id":id,"manual":true}),
+        &format!("release.promote:{id}:{}", Uuid::now_v7()),
     )
     .await?;
     audit(
@@ -7826,10 +7874,13 @@ async fn rollback_release(
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
     require_regular_release(&state, &id).await?;
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE release_id=?")
-        .bind(&id)
-        .fetch_one(&state.db)
-        .await?;
+    let exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM deployments d JOIN releases r ON r.id=d.release_id
+        WHERE r.id=? AND r.status IN ('retired','rolled_back') AND d.active=0",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await?;
     if exists == 0 {
         return Err(ApiError::conflict(
             "The release has no retained deployment to reactivate",

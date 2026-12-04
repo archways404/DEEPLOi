@@ -1473,6 +1473,7 @@ export function ReleaseDetailPage() {
     job_events: jobEvents,
     pipeline = { stages: [], active_stage: null, status: release.status },
   } = query.data;
+  const awaitingApprovals = release.approval_count < release.required_reviewers;
   const activeStage =
     pipeline.stages.find((stage) => stage.id === pipeline.active_stage) ||
     pipeline.stages.find((stage) => stage.state === "running") ||
@@ -1511,6 +1512,7 @@ export function ReleaseDetailPage() {
           <Status value={pipeline.status || release.status} />
           {!publicDemo && !release.branch_preview && release.status === "ready" && (
             <Button
+              disabled={awaitingApprovals}
               loading={promote.isPending}
               onClick={() => promote.mutate()}
             >
@@ -1530,6 +1532,12 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
+      {release.status === "ready" && release.required_reviewers > 0 && (
+        <Card className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm">{release.approval_count} of {release.required_reviewers} deployment approvals recorded</p>
+          {release.group_id && <Link className="text-sm font-semibold text-accent-strong underline" to={`/projects/groups/${release.group_id}#project-releases`}>Open project approvals</Link>}
+        </Card>
+      )}
       {(promote.error || rollback.error) && (
         <ErrorState error={promote.error || rollback.error} />
       )}

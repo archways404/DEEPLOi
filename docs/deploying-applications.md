@@ -115,3 +115,36 @@ The installation owner manages pending invitations, role changes, and removal
 from the same panel. Changes take effect on the next request, including in an
 existing session. Work already queued continues. The owner manages variables,
 credentials, backups, runtime settings, and deployment configuration.
+
+### Project administrators
+
+The installation owner can assign the **Project admin** role. Project admins can
+invite, change, and remove Viewers and Operators in their own project. The
+installation owner manages administrator roles and administrator invitations.
+Project admins can also review Docker/Compose releases and can promote them
+once the applicable rule is satisfied.
+
+### Require deployment approvals
+
+As the installation owner, go to **Projects → your project → Environments** and
+select **Approval rule** on a Docker/Compose environment. Choose zero to three
+required reviewers. Zero keeps the existing environment promotion settings.
+With a rule enabled, a verified release waits for approval even when the
+environment would normally promote automatically.
+
+Project admins and the installation owner can approve a ready release under
+**Recent releases** on the project page. Each eligible reviewer counts once.
+A DEPLj user who created the release cannot count toward its approval rule.
+For webhook releases, the GitHub sender is kept as provenance and reviews are
+recorded using DEPLj accounts. After the threshold is met, an Operator, Project
+admin, or installation owner can promote the release.
+
+Changing the rule, moving the source to another project, or changing the Docker
+destination invalidates pending approvals. Removing or downgrading an admin
+removes their approvals from the project. The worker checks the rule again
+before beginning promotion. A promotion that has already started can finish.
+
+These rules cover Docker/Compose release promotion. Branch previews still
+expire and deploy automatically, and Kubernetes still uses reviewed application
+plans. The installation owner can roll back to a previously active retained
+release as an emergency recovery action.
