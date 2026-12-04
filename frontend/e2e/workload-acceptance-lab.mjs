@@ -66,7 +66,7 @@ export async function runWorkloadLab(run, { withDocker = true } = {}) {
     const kubeconfig = compose('exec', '-T', 'k3s', 'cat', '/etc/rancher/k3s/k3s.yaml').replace('https://127.0.0.1:6443', 'https://k3s:6443')
     const { id: clusterId } = await owner('POST', '/clusters', { name: 'Acceptance k3s', provider: 'kubernetes', distribution: 'k3s', kubeconfig }, 201)
     const connected = await owner('POST', `/clusters/${clusterId}/test`)
-    assert.equal(connected.reachable, true)
+    assert.equal(connected.reachable, true, connected.detail)
 
     // Timing fixtures target only the new stack's SQLite volume. Application
     // writes and worker execution still go through the running control plane.

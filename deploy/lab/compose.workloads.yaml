@@ -24,6 +24,7 @@ services:
       - docker_data:/var/lib/docker
       - docker_socket:/run/acceptance-docker
   k3s:
+    hostname: k3s
     image: rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
     privileged: true
     command: [server, --disable=traefik,servicelb, --tls-san=k3s]
