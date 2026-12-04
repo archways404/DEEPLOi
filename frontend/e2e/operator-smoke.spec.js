@@ -1090,8 +1090,13 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
 
   await page.goto('/clusters')
   await expect(page.getByRole('heading', { name: 'Kubernetes' })).toBeVisible()
-  await expect(page.getByText('External · k3s', { exact: true })).toBeVisible()
-  await expect(page.getByText('Observed · Server Version', { exact: true })).toBeVisible()
+  await expect(page.getByText('External / k3s', { exact: true })).toBeVisible()
+  const actions = page.getByRole('group', { name: 'Cluster actions' })
+  await expect(actions.getByRole('button', { name: 'Test connection' })).toBeVisible()
+  await expect(actions.getByRole('button', { name: 'Refresh' })).toBeVisible()
+  await expect(page.getByText('Observed / Server Version', { exact: true })).toBeHidden()
+  await page.getByText('Connection details', { exact: true }).click()
+  await expect(page.getByText('Observed / Server Version', { exact: true })).toBeVisible()
   await expect(page.getByText('19 of 20 pods are ready')).toBeVisible()
   await expect(page.getByText('Worker is below target')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Automatic scaling' })).toBeVisible()
@@ -1199,7 +1204,7 @@ test('cluster connection validates embedded credentials and records external own
   await dialog.getByRole('textbox', { name: /^Kubeconfig Embedded token/ }).fill('apiVersion: v1\nkind: Config\ncurrent-context: lab\nclusters:\n- name: lab\n  cluster:\n    server: https://192.0.2.10:6443\n    certificate-authority-data: Y2E=\ncontexts:\n- name: lab\n  context:\n    cluster: lab\n    user: operator\nusers:\n- name: operator\n  user:\n    token: test-token')
   await dialog.getByRole('button', { name: 'Validate and connect' }).click()
   await expect(dialog).toBeHidden()
-  await expect(page.getByText('External · k3s', { exact: true })).toBeVisible()
+  await expect(page.getByText('External / k3s', { exact: true })).toBeVisible()
 })
 
 test('disconnecting a cluster is explicit and never claims to destroy workloads', async ({ page }) => {
@@ -1233,9 +1238,9 @@ test('managed cluster ownership cannot fall through the external disconnect path
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 1, ready: 1 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0 }, capacity: { metrics_available: true, cpu_percent: 8, memory_percent: 14 }, namespaces: [], workloads: [], nodes: [{ name: 'managed-home', ready: true, pods: 0 }], pods: [], issues: [] } }))
 
   await page.goto('/clusters')
-  await expect(page.getByText('Managed · k3s', { exact: true })).toBeVisible()
-  await expect(page.getByText('Lifecycle · Healthy', { exact: true })).toBeVisible()
-  await expect(page.getByText('Backup · Required', { exact: true })).toBeVisible()
+  await expect(page.getByText('Managed / k3s', { exact: true })).toBeVisible()
+  await expect(page.getByText('Lifecycle healthy', { exact: true })).toBeVisible()
+  await expect(page.getByText('Backup required', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Disconnect' })).toBeDisabled()
 })
 

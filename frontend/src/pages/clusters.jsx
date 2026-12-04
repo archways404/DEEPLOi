@@ -2,7 +2,7 @@ import { useCallback, useId, useState } from 'react'
 import { KubernetesReleaseHistory } from '../components/kubernetes-release-history'
 import { Link, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Boxes, Check, CheckCircle2, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Unplug, Workflow } from 'lucide-react'
+import { AlertTriangle, Boxes, Check, CheckCircle2, ChevronDown, CloudCog, Copy, Cpu, Database, ExternalLink, FileCode2, Gauge, Layers3, MemoryStick, Network, PlugZap, Plus, RefreshCw, Route, ShieldCheck, TerminalSquare, Unplug, Workflow } from 'lucide-react'
 import { api, queries } from '../lib/api'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
@@ -75,6 +75,7 @@ export function ClustersPage() {
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
       <ClusterCommandBar publicDemo={publicDemo} clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all'); setSelectedPod(null) }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
 
+      {test.error && <ErrorState error={test.error} />}
       <ManagedApplicationsPanel query={applications} cluster={selectedCluster} overview={overview.error ? null : overview.data} onPlan={() => setPlannerRequested(true)} />
 
       {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} onInspectPod={setSelectedPod} />}
@@ -145,17 +146,49 @@ function ComponentScaling({ item, component, overview }) {
 
 function ClusterCommandBar({ publicDemo, clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing, onDisconnect }) {
   const managed = cluster?.ownership_class === 'managed'
-  const namespaceOptions = [{ value: 'all', label: managed ? 'Granted namespaces' : 'All namespaces', detail: managed ? 'Namespaces this connection can observe' : 'Everything in this cluster' }, ...(overview?.namespaces || []).map((item) => ({ value: item.name, label: item.name, detail: `${item.workloads} workloads · ${item.pods} pods` }))]
-  const distributionDetection = cluster?.connection_capabilities?.distribution_detection
-  const managedLifecycle = cluster?.managed_lifecycle
-  return <Card tone="raised" className="grid gap-4 p-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(15rem,0.65fr)_minmax(0,1fr)_auto] xl:items-end">
-    <SelectField label="Cluster" value={selectedId} onChange={onSelect} options={clusters.map((item) => ({ value: item.id, label: item.name, detail: `${item.ownership_class || 'external'} · ${item.distribution || item.provider} · ${item.kubernetes_version || 'version unknown'}` }))} />
-    <SelectField label="Namespace" value={namespace} onChange={onNamespace} options={namespaceOptions} />
-    <div className="min-w-0 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2"><Status value={cluster?.status || 'not_tested'} /><span className="rounded-full bg-info-soft px-2 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-info">{titleCase(cluster?.ownership_class || 'external')} · {cluster?.distribution || 'generic'}</span><span className="font-mono text-xs font-semibold">{cluster?.kubernetes_version || 'Not probed'}</span><span className="text-xs text-muted">{cluster?.node_count ?? overview?.summary.nodes.total ?? 0} nodes</span>{distributionDetection?.source && <span className="rounded-full border bg-surface px-2 py-1 font-mono text-[0.625rem] text-muted">{distributionDetection.confidence === 'strong' ? 'Observed' : titleCase(distributionDetection.confidence)} · {titleCase(distributionDetection.source)}</span>}{managedLifecycle && <span className="rounded-full bg-success-soft px-2 py-1 font-mono text-[0.625rem] font-semibold text-success">Lifecycle · {titleCase(managedLifecycle.status)}</span>}{managedLifecycle && <span className={`rounded-full px-2 py-1 font-mono text-[0.625rem] font-semibold ${managedLifecycle.last_backup_at ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}>Backup · {managedLifecycle.last_backup_at ? formatTime(managedLifecycle.last_backup_at) : 'Required'}</span>}</div>
-      <p className="mt-1 truncate text-xs text-muted">{cluster?.server_url || 'API endpoint stored in kubeconfig'} · checked {cluster?.last_checked_at ? formatTime(cluster.last_checked_at) : 'never'}</p>
+  const namespaceOptions = [{ value: 'all', label: managed ? 'Granted namespaces' : 'All namespaces', detail: managed ? 'Namespaces this connection can observe' : 'Everything in this cluster' }, ...(overview?.namespaces || []).map((item) => ({ value: item.name, label: item.name, detail: `${item.workloads} workloads / ${item.pods} pods` }))]
+  const connectionType = (item) => item.project_group_id ? 'Dedicated'
+    : item.id === 'bundled-local-k3s' ? 'Bundled' : titleCase(item.ownership_class || 'external')
+  const detection = cluster?.connection_capabilities?.distribution_detection
+  const lifecycle = cluster?.managed_lifecycle
+  const count = cluster?.node_count ?? overview?.summary.nodes.total ?? 0
+
+  return <Card tone="raised" className="space-y-3 p-4">
+    <div className="grid gap-3 sm:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_auto] sm:items-end">
+      <SelectField label="Cluster" value={selectedId} onChange={onSelect} options={clusters.map((item) => ({ value: item.id, label: item.name, detail: `${connectionType(item)} / ${item.distribution || item.provider} / ${item.kubernetes_version || 'Version unknown'}` }))} />
+      <SelectField label="Namespace" value={namespace} onChange={onNamespace} options={namespaceOptions} />
+      <div role="group" aria-label="Cluster actions" className="flex items-center gap-1">
+        {!publicDemo && <Button variant="ghost" size="sm" className="min-h-10 w-10 p-0" aria-label="Test connection" title="Test connection" loading={testing} onClick={onTest}>
+          {!testing && <PlugZap className="size-4" aria-hidden="true" />}
+        </Button>}
+        <Button variant="ghost" size="sm" className="min-h-10 w-10 p-0" aria-label="Refresh" title="Refresh resources" loading={refreshing} onClick={onRefresh}>
+          {!refreshing && <RefreshCw className="size-4" aria-hidden="true" />}
+        </Button>
+        {!publicDemo && !cluster?.project_group_id && <Button variant="ghost" size="sm" className="min-h-10 w-10 p-0" disabled={managed} aria-label="Disconnect"
+          title={managed ? 'Managed clusters require backup and the reviewed uninstall lifecycle.' : 'Disconnect cluster'} onClick={onDisconnect}>
+          <Unplug className="size-4" aria-hidden="true" />
+        </Button>}
+      </div>
     </div>
-    <div className="flex flex-wrap gap-2">{!publicDemo && <Button variant="secondary" size="sm" loading={testing} onClick={onTest}>Test connection</Button>}<Button variant="secondary" size="sm" loading={refreshing} onClick={onRefresh}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button>{!publicDemo && !cluster?.project_group_id && <Button variant="ghost" size="sm" disabled={cluster?.ownership_class === 'managed'} title={cluster?.ownership_class === 'managed' ? 'Managed clusters require backup and the reviewed uninstall lifecycle.' : undefined} onClick={onDisconnect}><Unplug className="size-3.5" aria-hidden="true" />Disconnect</Button>}</div>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2">
+      <Status value={cluster?.status || 'not_tested'} />
+      {cluster && <span className="text-xs text-muted">{connectionType(cluster)} / {cluster.distribution || 'generic'}</span>}
+      <span className="font-mono text-xs font-medium">{cluster?.kubernetes_version || 'Version unknown'}</span>
+      <span className="text-xs text-muted">{count} {count === 1 ? 'node' : 'nodes'}</span>
+      {lifecycle && <>
+        <span className="text-xs text-muted">Lifecycle {titleCase(lifecycle.status).toLowerCase()}</span>
+        <span className={cn('text-xs font-medium', lifecycle.last_backup_at ? 'text-muted' : 'text-warning')}>{lifecycle.last_backup_at ? 'Backup recorded' : 'Backup required'}</span>
+      </>}
+      {cluster && <details className="group text-xs text-muted open:w-full">
+        <summary className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded px-1 hover:text-foreground"><ChevronDown className="size-3.5 group-open:rotate-180" aria-hidden="true" />Connection details</summary>
+        <dl className="mt-1 grid gap-x-4 gap-y-1 break-words sm:grid-cols-[auto_minmax(0,1fr)]">
+          <dt className="font-semibold">API endpoint</dt><dd>{cluster.server_url || 'Stored in kubeconfig'}</dd>
+          <dt className="font-semibold">Last checked</dt><dd>{cluster.last_checked_at ? formatTime(cluster.last_checked_at) : 'Never'}</dd>
+          {detection?.source && <><dt className="font-semibold">Distribution evidence</dt><dd>{detection.confidence === 'strong' ? 'Observed' : titleCase(detection.confidence)} / {titleCase(detection.source)}</dd></>}
+          {lifecycle?.last_backup_at && <><dt className="font-semibold">Last backup</dt><dd>{formatTime(lifecycle.last_backup_at)}</dd></>}
+        </dl>
+      </details>}
+    </div>
   </Card>
 }
 
