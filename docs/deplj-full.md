@@ -30,6 +30,17 @@ datastore and default local-path volume data while retaining the current
 DEPLj account and deployment records.
 
 
+### Native repair and retirement
+
+The [repair and uninstall guide](../deploy/full/README.md#reviewed-repair-and-uninstall)
+covers reviewed offline repair of the current k3s pin and removal of the
+native runtime. Repair leaves the datastore and volumes in place. Uninstall
+moves the native files and data into reviewed retention paths while keeping
+the DEPLj console and external destinations available after maintenance.
+Both commands use the same cold backup format and host lock as native
+maintenance.
+
+
 ## Implemented foundation
 
 `deplj-host-helper preflight` is a separate binary and the first host-side contract. It performs no mutation and emits human-readable or stable JSON output. Required checks cover:
@@ -174,9 +185,24 @@ its granted namespace access before revocation, and Kubernetes rejected
 it afterward. The final credential reconnected through the stored
 kubeconfig and retained the namespace grant.
 
+### Native repair and uninstall drill
+
+On a disposable Debian 13 AMD64 VM, the lab damaged the k3s binary and
+configuration and removed its service unit. It interrupted repair after
+the first file replacement and resumed with the same confirmation. The
+original owner signed in, the stored managed connection worked, and a
+restarted Pod read its original local-path PVC marker.
+
+The lab took a fresh encrypted checkpoint and verified its SHA-256 off-host.
+Uninstall rejected the earlier checkpoint and an incorrect confirmation. An
+interruption after the first move resumed with the same review. The k3s
+service and original runtime paths were absent afterward. The retained
+SQLite datastore and PVC marker were present, and DEPLj returned with the
+original owner and external destination fixture available.
+
 ## Remaining acceptance
 
 The installer, guided bootstrap, service restart gate, offline recovery,
-native maintenance, and reviewed credential rotation have been verified on
-Debian 13 AMD64. Repair, uninstall, node enrollment, live autoscaling on
-native Full, and control-plane HA are tracked in [TODO.md](../TODO.md).
+native maintenance, credential rotation, repair, and uninstall have been
+verified on Debian 13 AMD64. Node enrollment, live autoscaling on native
+Full, and control-plane HA are tracked in [TODO.md](../TODO.md).

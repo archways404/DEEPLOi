@@ -42,6 +42,7 @@ jobs:
         run: |
           python3 -B deploy/lab/test_full_recovery.py
           python3 -B deploy/lab/test_full_maintenance.py
+          python3 -B deploy/lab/test_full_lifecycle.py
 
   frontend:
     runs-on: ubuntu-latest

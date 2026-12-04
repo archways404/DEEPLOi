@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from recovery import (
-    DATA, K3S, UNITS, bundle_artifacts, bundle_identity, command, digest,
+    DATA, NATIVE_LIFECYCLE_JOURNAL, K3S, UNITS, bundle_artifacts, bundle_identity, command, digest,
     host_identity, installed_identity, managed_cluster, native_location,
     offline_environment, offline_source, require, stage_backup, sync_directory,
 )
@@ -44,15 +44,16 @@ def load_journal():
     return journal
 
 
-def save_journal(journal):
-    with tempfile.NamedTemporaryFile(mode="w", dir=JOURNAL.parent, delete=False) as pending:
+def save_journal(journal, destination=None):
+    destination = JOURNAL if destination is None else destination
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as pending:
         path = Path(pending.name)
         try:
             json.dump(journal, pending, indent=2)
             pending.flush()
             os.fsync(pending.fileno())
-            path.replace(JOURNAL)
-            sync_directory(JOURNAL.parent)
+            path.replace(destination)
+            sync_directory(destination.parent)
         finally:
             path.unlink(missing_ok=True)
 
@@ -251,7 +252,7 @@ def verify_k3s(node, version):
         kubectl("-n", "kube-system", "rollout", "status", f"deployment/{deployment}", "--timeout=180s")
 
 
-def record_cluster(plan, identity, status):
+def record_cluster(plan, identity, status, *, connection_status="not_tested", operation_status=None):
     timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
     version = identity["k3s_version"] if identity else None
     checksum = identity["k3s_sha256"] if identity else None
@@ -264,21 +265,28 @@ def record_cluster(plan, identity, status):
             "current_operation_json = ?, last_backup_id = ?, last_backup_at = ?, "
             "upgrade_version = ?, updated_at = ? WHERE cluster_id = ?",
             (status, version, checksum,
-             json.dumps({"operation": plan["operation"], "status": status, "confirmation": plan["confirmation"]}),
+             json.dumps({"operation": plan["operation"], "status": operation_status or status, "confirmation": plan["confirmation"]}),
              plan["backup_sha256"], plan["backup_created_at"], UPGRADES.get(version),
              timestamp, plan["cluster_id"]),
         )
         require(updated.rowcount == 1, "The managed registration disappeared during maintenance.")
         db.execute(
             "UPDATE clusters SET kubernetes_version = COALESCE(?, kubernetes_version), "
-            "status = 'not_tested', last_checked_at = NULL, last_error = NULL, updated_at = ? "
+            "status = ?, last_checked_at = NULL, last_error = NULL, updated_at = ? "
             "WHERE id = ? AND ownership_class = 'managed'",
-            (version, timestamp, plan["cluster_id"]),
+            (version, connection_status, timestamp, plan["cluster_id"]),
         )
     for suffix in ("-wal", "-shm"):
         sidecar = DATABASE.with_name(DATABASE.name + suffix)
         if os.path.lexists(sidecar):
             os.chown(sidecar, owner.st_uid, owner.st_gid, follow_symlinks=False)
+
+
+def start_full_services(units):
+    command("systemctl", "enable", "--now", "--no-block", *units)
+    command("curl", "--silent", "--show-error", "--fail", "--retry", "30",
+            "--retry-connrefused", "--retry-delay", "2", "--max-time", "2",
+            "http://127.0.0.1:8080/health/ready", stdout=subprocess.DEVNULL, timeout=125)
 
 
 def apply_transition(plan, checkpoint, identity, artifact, data, journal):
@@ -299,13 +307,21 @@ def apply_transition(plan, checkpoint, identity, artifact, data, journal):
     install_pin(artifact, identity)
     verify_k3s(plan["node_name"], identity["k3s_version"])
     record_cluster(plan, identity, "healthy")
-    command("systemctl", "enable", "--now", "--no-block", *UNITS)
-    command("curl", "--silent", "--show-error", "--fail", "--retry", "30",
-            "--retry-connrefused", "--retry-delay", "2", "--max-time", "2",
-            "http://127.0.0.1:8080/health/ready", stdout=subprocess.DEVNULL, timeout=125)
+    start_full_services(UNITS)
     journal["phase"] = "upgraded" if action == "upgrade" else "rolled_back"
     save_journal(journal)
     print(f"Native k3s is ready on {identity['k3s_version']}. Verify the managed connection and workloads.")
+
+
+def require_no_pending_lifecycle():
+    path = NATIVE_LIFECYCLE_JOURNAL
+    if not os.path.lexists(path):
+        return
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 32768,
+            "The native lifecycle journal is invalid.")
+    entry = json.loads(path.read_text())
+    require(entry.get("schema") == 1 and entry.get("phase") == "completed",
+            "Complete the pending native repair or uninstall before changing the k3s version.")
 
 
 def main():
@@ -316,6 +332,7 @@ def main():
     parser.add_argument("--confirm", help="Exact confirmation returned by a successful review.")
     args = parser.parse_args()
     with offline_environment() as scratch:
+        require_no_pending_lifecycle()
         offline_source(tuple(RUNTIME.values()))
         artifacts = bundle_artifacts()
         data, metadata, checksum = stage_backup(args, scratch)
