@@ -53,9 +53,13 @@ import { useAuth } from "../app/providers";
 import { ProjectXray } from "../components/project-xray";
 import { LiveTerminal } from "../components/live-terminal";
 import { releaseTerminalEntries } from "../lib/release-terminal";
-import { ProjectGroupCard, ProjectGroupForm } from "./project-groups";
+import { AssignedProjectsPage, ProjectGroupCard, ProjectGroupForm } from "./project-groups";
 
 export function ProjectsPage() {
+  return useAuth().user?.role === 'member' ? <AssignedProjectsPage /> : <OwnerProjectsPage />
+}
+
+function OwnerProjectsPage() {
   const auth = useAuth();
   const demoMode = Boolean(auth.bootstrap?.demo_mode);
   const navigate = useNavigate();

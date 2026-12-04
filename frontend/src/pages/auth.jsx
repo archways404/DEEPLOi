@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { useMutation } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, Check, ShieldCheck } from 'lucide-react'
 import { api } from '../lib/api'
@@ -11,9 +12,42 @@ function AuthShell({ eyebrow, title, description, children }) {
 
 export function AuthPage() {
   const auth = useAuth()
-  const [form, setForm] = useState({ username: '', password: '' })
+  const location = useLocation()
+  const [form, setForm] = useState({ username: location.state?.username || '', password: '' })
   const mutation = useMutation({ mutationFn: () => api('/auth/login', { method: 'POST', body: form }), onSuccess: auth.completeAuth })
-  return <AuthShell eyebrow="Operator access" title="Deploy with evidence, not assumptions." description="Sign in to inspect builds, verify candidates, switch traffic, and recover failed work from one durable timeline."><div><p className="text-sm font-semibold text-accent">Welcome back</p><h2 className="mt-2 text-3xl font-semibold tracking-tight">Sign in</h2><p className="mt-2 text-sm leading-6 text-muted">Use the owner account created during initial setup.</p>{mutation.error && <div className="mt-5"><ErrorState error={mutation.error} /></div>}<form className="mt-7 grid gap-5" onSubmit={(event) => { event.preventDefault(); mutation.mutate() }}><Input label="Username" autoComplete="username" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} required /><Input label="Password" type="password" autoComplete="current-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required /><Button type="submit" size="lg" loading={mutation.isPending}>Sign in</Button></form></div></AuthShell>
+  return <AuthShell eyebrow="Operator access" title="Deploy with evidence, not assumptions." description="Sign in to inspect builds, verify candidates, switch traffic, and recover failed work from one durable timeline."><div><p className="text-sm font-semibold text-accent">Welcome back</p><h2 className="mt-2 text-3xl font-semibold tracking-tight">Sign in</h2><p className="mt-2 text-sm leading-6 text-muted">Sign in with your DEPLj account.</p>{mutation.error && <div className="mt-5"><ErrorState error={mutation.error} /></div>}<form className="mt-7 grid gap-5" onSubmit={(event) => { event.preventDefault(); mutation.mutate() }}><Input label="Username" autoComplete="username" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} required /><Input label="Password" type="password" autoComplete="current-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required /><Button type="submit" size="lg" loading={mutation.isPending}>Sign in</Button></form></div></AuthShell>
+}
+
+export function InvitationPage() {
+  const auth = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const token = new URLSearchParams(location.hash.slice(1)).get('token')
+  const [password, setPassword] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const mutation = useMutation({
+    mutationFn: () => api('/auth/accept-invitation', { method: 'POST', body: { token, password } }),
+    onSuccess: ({ username }) => navigate('/login', { replace: true, state: { username } }),
+  })
+  const signOut = useMutation({ mutationFn: auth.signOut })
+  const error = mutation.error || signOut.error
+  return <AuthShell eyebrow="Project access" title="Join a project" description="Accept an invitation from the DEPLj installation owner.">
+    <h2 className="text-3xl font-semibold">Accept invitation</h2>
+    <div className="mt-4 grid gap-4">
+      {error && <ErrorState error={error} />}
+      {!token ? <p className="text-sm text-muted">Open the invitation link provided by the owner.</p> : auth.user ?
+        <><p className="text-sm text-muted">Sign out of {auth.user.username} to create your invited account.</p><Button variant="secondary" loading={signOut.isPending} onClick={() => signOut.mutate()}>Sign out</Button></> :
+        <form className="grid gap-4" onSubmit={(event) => {
+          event.preventDefault()
+          if (password === confirmation) mutation.mutate()
+        }}>
+          <Input label="Choose a password" type="password" autoComplete="new-password" value={password} minLength={12} maxLength={256} onChange={(event) => setPassword(event.target.value)} required />
+          <Input label="Confirm password" type="password" autoComplete="new-password" value={confirmation} error={confirmation && password !== confirmation ? 'Passwords must match' : undefined} onChange={(event) => setConfirmation(event.target.value)} required />
+          <Button type="submit" loading={mutation.isPending} disabled={password !== confirmation}>Create account</Button>
+        </form>}
+      <Link to="/login" className="w-fit text-sm font-medium text-accent-strong underline">Back to sign in</Link>
+    </div>
+  </AuthShell>
 }
 
 const setupSteps = ['Owner account', 'Connection']

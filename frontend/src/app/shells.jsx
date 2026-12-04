@@ -16,12 +16,16 @@ export function AppGate() {
   if (auth.loading) return <div className="grid min-h-screen place-items-center"><LoadingState label="Starting DEPLj" /></div>
   if (auth.error) return <div className="mx-auto max-w-xl p-6"><ErrorState error={auth.error} /></div>
   if (auth.configured === false && location.pathname !== '/setup') return <Navigate to="/setup" replace />
+  if (location.pathname === '/invite' && !auth.bootstrap?.demo_mode) return <Outlet />
   if (auth.configured === true && !auth.user && location.pathname !== '/login') {
     return <Navigate to="/login" state={{ returnTo: createPath(location) }} replace />
   }
   if (auth.user && ['/login', '/setup'].includes(location.pathname)) {
     const destination = location.pathname === '/setup' ? auth.setupDestination : internalDestination(location.state?.returnTo)
     return <Navigate to={destination || '/dashboard'} replace />
+  }
+  if (auth.user?.role === 'member' && !/^\/projects(?:\/groups\/[^/]+)?\/?$/i.test(location.pathname)) {
+    return <Navigate to="/projects" replace />
   }
   if (auth.bootstrap?.public_demo && /^\/(?:settings|integrations|projects\/import|projects\/[^/]+\/(?:secrets|settings))\/?$/i.test(location.pathname)) {
     return <Navigate to="/dashboard" replace />
@@ -46,6 +50,39 @@ const navigationGroups = [
 const routeTitles = { dashboard: 'Overview', applications: 'Application control', projects: 'Projects', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
 
 export function AppLayout() {
+  const { user } = useAuth()
+  return user?.role === 'member' ? <ProjectMemberLayout /> : <OwnerLayout />
+}
+
+function ProjectMemberLayout() {
+  const auth = useAuth()
+  const [theme, setTheme] = useState(() => localStorage.getItem('deplj-theme') || 'dark')
+  const [signOutError, setSignOutError] = useState(null)
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('deplj-theme', theme)
+  }, [theme])
+  return <div className="min-h-dvh bg-canvas text-foreground">
+    <header className="border-b bg-surface">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-8">
+        <Brand home="/projects" />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="break-all px-2 text-sm text-muted">{auth.user.username}</span>
+          <Button size="sm" variant="ghost" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => auth.signOut().catch(setSignOutError)}>Sign out</Button>
+        </div>
+      </div>
+    </header>
+    <main className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-10">
+      {signOutError && <ErrorState error={signOutError} />}
+      <Outlet />
+    </main>
+  </div>
+}
+
+function OwnerLayout() {
   const [open, setOpen] = useState(false)
   const mainContent = useRef(null)
   const [terminalOpen, setTerminalOpen] = useState(false)
@@ -167,9 +204,9 @@ export function AppLayout() {
   </TerminalPanelContext.Provider>
 }
 
-function Brand({ inverse = false }) {
+function Brand({ inverse = false, home = "/dashboard" }) {
   const version = useAuth().bootstrap?.version
-  return <NavLink to="/dashboard" className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative shrink-0"><img src="/deplj-logo.png" alt="" width="32" height="32" className="size-8" /><span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-sidebar bg-success" aria-hidden="true" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>{version && `v${version}`}</span></NavLink>
+  return <NavLink to={home} className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative shrink-0"><img src="/deplj-logo.png" alt="" width="32" height="32" className="size-8" /><span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-sidebar bg-success" aria-hidden="true" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>{version && `v${version}`}</span></NavLink>
 }
 
 const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Variables'], ['settings', 'Settings']]

@@ -541,8 +541,8 @@ async fn seed_homelab_demo_data(pool: &SqlitePool) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn audit(
-    pool: &SqlitePool,
+pub async fn audit<'a>(
+    executor: impl sqlx::SqliteExecutor<'a>,
     actor_type: &str,
     actor_id: Option<&str>,
     action: &str,
@@ -562,7 +562,7 @@ pub async fn audit(
     .bind(outcome)
     .bind(detail.to_string())
     .bind(Utc::now().to_rfc3339())
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
