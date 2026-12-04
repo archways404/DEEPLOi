@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, Row, SqliteConnection};
 use uuid::Uuid;
 
-use crate::{AppState, adapters::run_safe, application_manifest, jobs, runtime};
+use crate::{
+    AppState, adapters::run_safe, application_manifest, jobs, kubernetes_variables, runtime,
+};
 
 pub(crate) const JOB_TYPE: &str = "cluster.application.prepare";
 const MANIFEST_PATH: &str = "deplj.yaml";
@@ -132,8 +134,17 @@ pub(crate) async fn prepare(state: &AppState, job_id: &str, payload: &Value) -> 
         plan.production_ready,
         "Pin every image in deplj.yaml by SHA-256 digest"
     );
-    sqlx::query("UPDATE kubernetes_branch_reviews SET resolved_sha=?,manifest_yaml=? WHERE id=? AND job_id=? AND resolved_sha IS NULL")
-        .bind(sha).bind(manifest).bind(review_id).bind(job_id).execute(&state.db).await?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let defaults = kubernetes_variables::resolve(
+        &mut transaction,
+        Some(&source.environment_id),
+        Some(&source.branch),
+    )
+    .await?;
+    sqlx::query("UPDATE kubernetes_branch_reviews SET resolved_sha=?,manifest_yaml=?,scoped_variables_json=? WHERE id=? AND job_id=? AND resolved_sha IS NULL")
+        .bind(sha).bind(manifest).bind(serde_json::to_string(&defaults)?)
+        .bind(review_id).bind(job_id).execute(&mut *transaction).await?;
+    transaction.commit().await?;
     Ok(())
 }
 

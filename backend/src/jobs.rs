@@ -57,8 +57,10 @@ pub(crate) fn announce_queued(state: &AppState, id: &str) {
 }
 
 pub fn spawn(state: AppState) {
+    crate::project_backup_scheduler::spawn(state.clone());
     tokio::spawn(async move {
         let worker_id = format!("worker-{}", Uuid::new_v4());
+        crate::deplj_updates::spawn(state.clone());
         loop {
             state.touch_worker();
             if let Err(error) = run_one(&state, &worker_id).await {
@@ -1011,7 +1013,11 @@ async fn run_project_cleanup(state: &AppState, job_id: &str, payload: &Value) ->
     .bind(project_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM secrets WHERE (scope_type='project' AND scope_id=?) OR (scope_type='environment_variable' AND scope_id IN (SELECT id FROM environments WHERE project_id=?))")
+    sqlx::query("DELETE FROM deployment_variable_links WHERE project_id=?")
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM secrets WHERE (scope_type IN ('project','project_variable') AND scope_id=?) OR (scope_type='environment_variable' AND scope_id IN (SELECT id FROM environments WHERE project_id=?))")
         .bind(project_id)
         .bind(project_id)
         .execute(&mut *tx)

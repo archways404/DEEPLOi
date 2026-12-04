@@ -2,14 +2,23 @@
 
 Connect runs on a Docker host and can use the local engine, a configured remote Docker context, or an existing Kubernetes cluster. This guide assumes Docker Engine, the Compose plugin, OpenSSL for generating setup credentials, and a TLS reverse proxy for the control plane.
 
+## Runtime requirements
+
+| Runtime | What Connect uses |
+| --- | --- |
+| Local Docker | The image ships the Docker CLI and Compose plugin. The supplied stacks mount `/var/run/docker.sock` so DEPLj can reach the host’s running Docker daemon. An isolated container started without that mount can run the console, but its local Docker destination will show as unavailable. |
+| Kubernetes | The image ships `kubectl`. Bring a running cluster and connect it with a kubeconfig whose HTTPS endpoint is reachable from the DEPLj container. For a guided k3s installation on a dedicated Linux host, see the [DEPLj Full preview](deplj-full.md). |
+
 ## Choose an image
+
+To try DEPLj with its own Docker engine and k3s cluster, use the [bundled runtime preview](bundled-runtimes.md).
 
 The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. Set `DEPLJ_IMAGE` to the release channel, version, or digest you want to run.
 
 | Reference | Use |
 | --- | --- |
 | `ghcr.io/archways404/deplj:latest` | Follow stable releases promoted to `main`. The existing `:main` alias follows the same channel. |
-| `ghcr.io/archways404/deplj:dev` | Follow preview builds from `dev`. Use a separate stack and data volumes to try them. |
+| `ghcr.io/archways404/deplj:dev` | Follow manually published preview builds from `dev`. Use a separate stack and data volumes to try them. [Publish a preview](release-checklist.md). |
 | `ghcr.io/archways404/deplj:<version>` | Install a specific published build, such as `1.0.0`, `1.1.0-rc.1`, or `1.0.0-dev.42`. |
 | `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
 
@@ -95,6 +104,14 @@ The supplied stacks persist Docker CLI configuration under `/root/.docker`. Prot
 
 Open **Kubernetes → Connect cluster** and supply an HTTPS kubeconfig with an embedded token or client certificate and key. Give the credential only the permissions needed to inspect or deploy to its assigned namespaces. See [connection requirements](kubernetes-connections.md) and [namespace isolation](kubernetes-isolation.md).
 
+## Check for DEPLj updates
+
+**Settings → DEPLj updates** shows the installed version, the latest stable GitHub release, and its release notes. The console checks periodically and lists newer releases under **Issues → Updates**. Set `DEPLJ_CHECK_UPDATES=false` to turn checks off.
+
+To use **Review update → Update DEPLj**, enable a stack webhook for the DEPLj stack in Portainer Business Edition. Set `DEPLJ_PORTAINER_UPDATE_WEBHOOK` to its HTTPS URL and keep it private. The stack must use the `DEPLJ_IMAGE` variable shown in the supplied Compose files. The button requests a redeploy with the reviewed version’s exact image tag. Save your control-plane backup and master key before requesting the update, then confirm the installed version when the console comes back.
+
+For a stack without a webhook, use the displayed image tag to redeploy through your existing Compose or Portainer workflow.
+
 ## Backup, upgrade, and restore
 
 Keep a consistent SQLite backup, the matching master key, and the stack configuration. In **Settings → Readiness and recovery**, download a consistent SQLite snapshot. Store it as sensitive data and keep the key separately. You can also copy the complete data volume while DEPLj is stopped.
@@ -102,6 +119,8 @@ Keep a consistent SQLite backup, the matching master key, and the stack configur
 If you use remote Docker, separately back up the secret-bearing Docker configuration and any transport credentials. Back up application data and workload volumes through their own storage and database procedures.
 
 Before upgrading, save the current image reference and take a backup. Restore into a clean volume by stopping DEPLj, restoring the database and matching key, providing the stack and transport configuration, and starting the same or a migration-compatible newer build. Check that the owner can sign in, destinations reconnect, and encrypted settings can be used before promoting a release.
+
+For bundled installs, see the [fresh-host project recovery runbook](off-host-recovery.md). For version 2.0.0, see the [migration and release guide](v2-release.md).
 
 | Endpoint | Checks |
 | --- | --- |

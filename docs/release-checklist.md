@@ -2,6 +2,8 @@
 
 This checklist governs the initial DEPLj Connect release. The planned public candidate is `1.0.0-rc.1`. DEPLj Full remains a [separate preview](deplj-full.md).
 
+See the [2.0.0 release guide](v2-release.md) for the next stable release.
+
 ## Release candidate status
 
 Historical checks below record evidence from earlier candidates. The Linux AMD64 and ARM64 Kubernetes acceptance noted below ran on `36a0665`. Before tagging stable, capture fresh evidence on one clean release commit.
@@ -13,6 +15,10 @@ Historical checks below record evidence from earlier candidates. The Linux AMD64
 - [ ] Record the registry platform list from a successful run. The workflow builds and smoke-tests Linux AMD64 and ARM64 separately before publishing the combined manifest.
 
 The [release workflow](../.github/workflows/release.yml) publishes the version specified in a `dev` to `main` pull request after merge. Version tags such as `v1.0.0-rc.1` also trigger publishing. Mark the stable release ready once the required checks pass on its exact commit.
+
+To publish a development image, open **Actions → Release image → Run workflow**, select the `dev` branch, and run it. The manual trigger becomes available once the workflow change reaches `main`. The workflow runs verification before publishing the exact development version. It advances `:dev` only if the tested commit is still at the tip of `dev`.
+
+PR checks still run when a pull request opens or changes. When a new commit starts another run on the same PR, CI cancels the superseded run.
 
 ## Automated gates
 

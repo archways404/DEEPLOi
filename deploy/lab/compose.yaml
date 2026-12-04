@@ -24,7 +24,7 @@ services:
       - ./compose-fixture:/opt/deplj/compose-fixture:ro
       - /var/run/docker.sock:/var/run/docker.sock
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://127.0.0.1:8080/health/live"]
       interval: 10s
@@ -56,7 +56,7 @@ services:
       - remote_docker_certs:/certs/remote-client:ro
       - ./artifacts:/restore-source:ro
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://127.0.0.1:8080/health/ready"]
       interval: 5s

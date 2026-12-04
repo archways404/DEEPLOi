@@ -1,8 +1,20 @@
 import { expect, test } from '@playwright/test'
 
-const routes = ['/applications', '/destinations', '/clusters', '/topology', '/issues', '/deployments', '/settings', '/projects/project-1', '/projects/project-1/releases/release-1']
+const routes = [
+  ['/applications', 'heading', 'Traffic destinations'],
+  ['/destinations', 'heading', 'This DEPLj host', 3],
+  ['/clusters', 'heading', '12 of 12 pods are ready'],
+  ['/topology', 'button', 'List'],
+  ['/issues', 'heading', 'app.example.test needs an operator action'],
+  ['/deployments', 'button', 'Inspect'],
+  ['/settings', 'heading', 'Required release checks'],
+  ['/projects/project-1', 'heading', 'Production'],
+  ['/projects/project-1/releases/release-1', 'heading', 'Step timeline'],
+]
 
 test.beforeEach(async ({ page }) => {
+  await page.route('**/api/events', (route) => route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n\n' }))
+  await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '1.0.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
@@ -108,9 +120,13 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'launchpad', namespace: 'launchpad-prod', manifest_hash: 'abc123def456', components: [{ name: 'web' }, { name: 'api' }], migrations: ['launchpad-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
 })
 
-for (const route of routes) {
-  test(`${route} meets rendered contrast and target-size gates`, async ({ page }) => {
+for (const [route, role, name, level] of routes) {
+  for (const theme of ['light', 'dark']) test(`${route} meets rendered contrast and target-size gates in ${theme} mode`, async ({ page }) => {
+    await page.addInitScript((theme) => localStorage.setItem('deplj-theme', theme), theme)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto(route)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect(page.getByRole(role, { name, level, exact: true })).toBeVisible()
 
     const contrastFailures = await page.locator('body').evaluate((body) => {
       const channel = (value) => {
@@ -182,6 +198,7 @@ for (const route of routes) {
     for (const width of [320, 414]) {
       await page.setViewportSize({ width, height: 800 })
       await page.goto(route)
+      await expect(page.getByRole(role, { name, level, exact: true })).toBeVisible()
       const overflow = await page.locator('html').evaluate((element) => element.scrollWidth - element.clientWidth)
       expect(overflow, `${route} overflowed at ${width}px`).toBeLessThanOrEqual(1)
     }
@@ -211,4 +228,71 @@ test('skip link reaches the main content', async ({ page }) => {
   await expect(skipLink).toBeFocused()
   await skipLink.press('Enter')
   await expect(page.locator('#main-content')).toBeFocused()
+})
+
+for (const theme of ['light', 'dark']) test(`Kubernetes connection keeps the title and actions visible in ${theme} mode`, async ({ page }) => {
+  await page.addInitScript((theme) => localStorage.setItem('deplj-theme', theme), theme)
+  await page.setViewportSize(theme === 'light' ? { width: 320, height: 480 } : { width: 1280, height: 560 })
+  await page.goto('/clusters')
+  const trigger = page.getByRole('button', { name: 'Connect cluster', exact: true })
+  await trigger.click()
+  const modal = page.getByRole('dialog', { name: 'Connect a Kubernetes control plane' })
+  const title = modal.getByRole('heading', { name: 'Connect a Kubernetes control plane' })
+  const action = modal.getByRole('button', { name: 'Validate and connect' })
+  await expect(title).toBeInViewport({ ratio: 1 })
+  await expect(action).toBeInViewport({ ratio: 1 })
+  expect(await title.evaluate((heading) => {
+    const { x, y, width, height } = heading.getBoundingClientRect()
+    return heading.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+  })).toBe(true)
+  await modal.getByRole('radio', { name: 'Connect k3s' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(modal.getByRole('radio', { name: 'Existing cluster' })).toBeChecked()
+  await page.keyboard.press('ArrowLeft')
+  await expect(modal.getByRole('radio', { name: 'Connect k3s' })).toBeChecked()
+  await expect(modal.getByRole('button', { name: 'Copy Download the installer' })).toBeHidden()
+  await modal.getByText('Need to install k3s first?').click()
+  await expect(modal.getByRole('button', { name: 'Copy Download the installer' })).toBeVisible()
+
+  const kubeconfig = modal.locator('textarea').and(modal.getByRole('textbox', { name: /^Kubeconfig/ }))
+  await kubeconfig.scrollIntoViewIfNeeded()
+  await kubeconfig.pressSequentially('fixture')
+  await expect(kubeconfig).toHaveValue('fixture')
+  await expect(kubeconfig).toBeFocused()
+  await expect(title).toBeInViewport({ ratio: 1 })
+  await expect(action).toBeInViewport({ ratio: 1 })
+
+  await page.keyboard.press('Control+k')
+  await expect(modal).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Command center' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeHidden()
+  await expect(trigger).toBeFocused()
+})
+
+test('mobile theme persists and the navigation restores focus on Escape', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/clusters')
+  const light = page.getByRole('button', { name: 'Use light theme' })
+  await light.click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.reload()
+  const dark = page.getByRole('button', { name: 'Use dark theme' })
+  await expect(dark).toBeVisible()
+
+  const nav = page.locator('#primary-navigation')
+  const open = page.getByRole('button', { name: 'Open navigation' })
+  const close = nav.getByRole('button', { name: 'Close navigation' })
+  await expect(nav).toBeHidden()
+  await open.press('Enter')
+  await expect(close).toBeFocused()
+  const lightBackground = await nav.evaluate((element) => getComputedStyle(element).backgroundColor)
+  await page.keyboard.press('Escape')
+  await expect(nav).toBeHidden()
+  await expect(open).toBeFocused()
+
+  await dark.click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await open.click()
+  expect(await nav.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(lightBackground)
 })

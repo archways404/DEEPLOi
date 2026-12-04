@@ -2,7 +2,13 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
-## Unreleased
+## Unreleased (2.0.0)
+
+- Added a bundled Docker engine and single-node k3s clusters that can be provisioned, stopped, and deleted per project.
+- Added encrypted project cluster backups, scheduled S3-compatible uploads, retention, failure alerts, and isolated restore drills. A restored cluster can move to a new Docker subnet.
+- Added reviewed k3s upgrades and rollback to the pre-upgrade restore point, with encrypted recovery copies in both directions.
+- Added a stable-version update notice and a reviewed redeploy option for Portainer Business Edition stacks with a configured webhook.
+- Added Kubernetes environment variable inheritance and bulk import, application release history, and reviewed application rollback.
 
 - Added a bulk `.env` editor for encrypted Docker and Compose variables. Project and source defaults can be overridden per branch and environment. Each release records the versions it uses.
 - Enabled project creation, editing, and source organization in the demo. Simplified route details and runtime log overlays, and fixed Activity when no job is selected.

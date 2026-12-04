@@ -1,8 +1,9 @@
 name: Release image
 
 on:
+  workflow_dispatch:
   push:
-    branches: [dev, main]
+    branches: [main]
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
@@ -20,6 +21,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -32,7 +34,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "$GITHUB_REF" == refs/heads/dev ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             version=$(python3 deploy/release_version.py dev backend/Cargo.toml "$GITHUB_RUN_NUMBER")
           elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version=$(python3 deploy/release_version.py tag "$GITHUB_REF_NAME")

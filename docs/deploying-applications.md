@@ -6,6 +6,12 @@ Open **Projects → Create project** and attach a GitHub repository, a digest-pi
 
 The project page shows its sources, environments, and recent releases. **Overview** spans projects, and **Issues** links to individual failures and affected resources.
 
+### Attach repositories from GitHub accounts
+
+Open **Integrations → Add GitHub account**. Give the connection a name and a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with read-only **Contents** permission on the repositories you want to deploy. Repeat for other accounts or repository sets. Test each connection in **Integrations**.
+
+On a project page, choose **Add repository → Browse GitHub repositories**. Select a connection and repository. DEPLj fills the repository URL, visibility, and default branch. The selected credential stays with that source and is used to fetch code for Docker and Kubernetes workflows. You can rotate the token in **Integrations** and change the connection in source settings. To deploy when GitHub receives a push, configure the [push webhook](#connect-github-push-events) for that source.
+
 ## Docker and Compose
 
 Choose a local Docker engine or a connected Docker context. DEPLj can build a Dockerfile or supported Compose application from an exact Git commit, or pull a digest-pinned image. For private repositories, select a GitHub connection in source settings.
@@ -16,7 +22,7 @@ Compose uses managed ports and secret bindings. Images for services DEPLj does n
 
 ### Configure Docker and Compose variables
 
-Open **Project variables** for values shared across a project’s repositories. Open a source’s **Variables** tab for source defaults, branch values, or environment overrides. The `.env` text area accepts batches of `KEY=value` lines.
+From a project’s **Environments** page, open **Variables** on the Docker environment. Add a single variable, or select **Import .env** and paste up to 64 single-line `KEY=value` assignments. Review which keys will replace saved values before importing.
 
 ```dotenv
 APP_ENV=development
@@ -24,19 +30,21 @@ LOG_LEVEL=debug
 API_BASE_URL=https://api.dev.example.test
 ```
 
-From highest to lowest priority, DEPLj resolves each key in this order:
+An import saves all supplied keys together. New keys are runtime variables, and replacements keep the saved runtime or BuildKit mode. Comments and quoted values are supported. Variable references such as `$APP_ENV` are stored literally. To store a multiline BuildKit secret, add it individually with **Use as a BuildKit secret** selected.
 
-1. Environment override
-2. Source branch value
-3. Project branch value
-4. Source default
-5. Project default
+DEPLj encrypts saved values and versions the bindings used by new releases. Use **Shared vault values** to store a project secret and link it to specific environments.
 
-Saving updates the supplied keys together. Remove a key explicitly to fall back to its inherited value. Saved plaintext stays hidden. DEPLj stores it encrypted and records the resolved version for each new release. Runtime values must fit on one line. Select **Save as BuildKit secrets** to save values for build steps, including multiline values.
+Use **Project variables** on the project page to share defaults across its sources. To set a value for one source, open its **Variables → Source and branch variables**. In either editor, select **Docker / Compose** and leave **Variable branch** empty for a default or enter an exact branch name such as `feature/api`, then open that scope. Select **Import .env** to preview and save a batch in the selected scope. Matching keys are replaced in that scope and keep their Runtime or BuildKit setting. New keys are runtime variables, and omitted keys stay saved. A GitHub push uses the pushed branch, and a manual release from the UI uses the environment’s configured branch. The release review lists the effective variable names and where each comes from.
+
+When a name appears in several scopes, DEPLj uses the environment value first, followed by the source’s branch value, the project’s branch value, the source default, and the project default. Removing a value lets the next matching scope supply it. Existing releases retain their original values. Saved values are write-only in the editors. These scopes apply to Docker and Compose releases.
 
 ### Connect GitHub push events
 
 In source **Settings → GitHub push webhook**, copy the payload URL and set a shared secret in DEPLj and GitHub. Configure GitHub to send push events as `application/json`. A matching Docker or Compose branch can queue a release when the environment uses the push trigger. For Kubernetes, a matching push prepares a review for the exact commit. You apply that review explicitly.
+
+### Configure Docker readiness
+
+Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
 
 ## Kubernetes
 
@@ -46,7 +54,15 @@ Connect an existing cluster in **Kubernetes** or open the local k3s preview from
 - **Start from a branch.** Add a Kubernetes repository source and place `deplj.yaml` at the root of its deployment branch. The import review gives the application name and namespace to use. Open **Review deployment → Prepare branch**, inspect the generated plan, and select **Apply to cluster**.
 - **Start from a manifest.** Open **Kubernetes → Managed applications → Plan application**. Paste a `deplj.io/v1alpha1` Application and review the generated YAML. The schema supports stateless Deployment components, singleton StatefulSets with persistent storage, and one-shot migration Jobs.
 
-Define Kubernetes environment values in the manifest and reference existing Kubernetes Secret names and keys for sensitive data. Keep Secret values in the destination namespace. Each environment follows its own branch, so Development and Production can use different manifests and Secret references.
+After **Validate and render**, open **Environment variables → Edit variables** for a component. Add plain settings or reference an existing Kubernetes Secret by name and key in the application’s namespace. **Update plan** refreshes the generated YAML and secret prerequisites. **Apply to cluster** deploys the reviewed changes. Plain values appear in the generated YAML.
+
+To share settings, open **Project variables** on the project page or **Variables → Source and branch variables** on a source, and select **Kubernetes**. Leave the branch blank for defaults or enter an exact branch name. These variables apply to service components in Kubernetes environments linked to that project or source. A Secret reference must exist in each destination namespace that uses it.
+
+Use **Import .env** in either editor to preview up to 64 uppercase `NAME=value` assignments. Imports merge plain values and preserve existing Secret references in the edited scope. The component editor stages the changes for **Update plan**, while the scoped editor saves the batch together. Plain imports also let you override inherited values in a component.
+
+The planner shows inherited names and their origin. Each component’s `environment` and `secrets` take precedence, followed by source branch, project branch, source defaults, and project defaults. Migration jobs take their settings from the manifest.
+
+Manual plans use the environment’s configured branch. If a scope edit changes the generated resources, validate the plan again before applying. Git reviews snapshot the inherited values when they’re prepared. Prepare a new review to pick up later edits, or use **Edit as draft** to make a manual plan. Standalone applications use variables defined in their manifest.
 
 DEPLj asks the cluster for a server-side dry run before applying with a dedicated field manager. Ownership conflicts prevent application. Review the app’s ServiceAccount, quotas, resource defaults, network policy, and Secret prerequisites in the plan. See [namespace isolation](kubernetes-isolation.md) and [component scaling](kubernetes-scaling.md).
 
@@ -54,6 +70,14 @@ The **Kubernetes** screen shows cluster health, namespace inventory, and rollout
 
 ## Routes and observability
 
-Managed routes use Nginx UI to point a host and path at a Docker-backed service. The integration needs a scoped service token and an allowed backend address. Route reconciliation waits for the managed ingress generation before switching traffic. VoidAuth-protected routes show **Blocked** and expose the guided manual steps in **Route details**. Kubernetes Service routing is configured separately from this promotion flow. See [integration contracts](integration-contracts.md).
+Managed routes use Nginx UI to point a host and path at a Docker-backed service. In **Routes → Add route**, choose a domain and TLS policy and select **Check route readiness** to see DNS addresses from the DEPLj host, Nginx UI connectivity, and active release status. Verify the issued certificate and HTTPS response after the route is applied. The integration needs a scoped service token and an allowed backend address. Route reconciliation waits for the managed ingress generation before switching traffic. VoidAuth-protected routes show **Blocked** and expose the guided manual steps in **Route details**. Kubernetes Service routing is configured separately from this promotion flow. See [integration contracts](integration-contracts.md).
+
+### Reapply a healthy Kubernetes revision
+
+From **Kubernetes → Managed applications**, open **Release history** on the application. DEPLj lists up to 20 revisions that passed readiness checks. Select **Review rollback** on an earlier revision and confirm to queue it through Kubernetes validation, apply, and readiness checks.
+
+Reviewed rollback supports stateless deployments with the same environment and resource layout. Changes to the layout, persistent volumes, or migrations need a reviewed application plan and any separate data recovery before redeploying.
 
 Open **Deployments → Logs** for an individual runtime, or **Observability** for request metadata, the combined runtime stream, and process, Docker, and SQLite metrics. Kubernetes pod logs are available directly from the assigned cluster and namespace. Use **Activity** for the audit trail and background jobs.
+
+In **Activity → Audit log**, use **Older** and **Newer** to browse the audit history. Search and outcome filters apply to the current page and stay selected as you move between pages.

@@ -1,0 +1,97 @@
+name: deplj-bundled
+
+services:
+  deplj:
+    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
+    restart: unless-stopped
+    environment:
+      DEPLJ_CHECK_UPDATES: "${DEPLJ_CHECK_UPDATES:-true}"
+      DEPLJ_PORTAINER_UPDATE_WEBHOOK: "${DEPLJ_PORTAINER_UPDATE_WEBHOOK:-}"
+      DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:-http://localhost:8080}"
+      DEPLJ_HOST_ADDRESS: 127.0.0.1
+      DEPLJ_DOCKER_BIND_ADDRESS: 0.0.0.0
+      DEPLJ_PORT_RANGE: 22000-22049
+      DEPLJ_BUNDLED_RUNTIMES: "true"
+      DOCKER_HOST: unix:///run/deplj-docker/docker.sock
+      DEPLJ_PROJECT_BACKUP_BUCKET: "${DEPLJ_PROJECT_BACKUP_BUCKET:-}"
+      RCLONE_CONFIG_OFFSITE_TYPE: s3
+      RCLONE_CONFIG_OFFSITE_PROVIDER: "${DEPLJ_PROJECT_BACKUP_S3_PROVIDER:-Other}"
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: "${DEPLJ_PROJECT_BACKUP_S3_ENDPOINT:-}"
+      RCLONE_CONFIG_OFFSITE_REGION: "${DEPLJ_PROJECT_BACKUP_S3_REGION:-}"
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: "${DEPLJ_PROJECT_BACKUP_S3_ACCESS_KEY_ID:-}"
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: "${DEPLJ_PROJECT_BACKUP_S3_SECRET_ACCESS_KEY:-}"
+    ports:
+      - "${DEPLJ_PUBLISH_ADDRESS:-127.0.0.1}:${DEPLJ_PUBLISH_PORT:-8080}:8080"
+      - "${DEPLJ_PUBLISH_ADDRESS:-127.0.0.1}:22000-22049:22000-22049"
+    volumes:
+      - control_plane_data:/var/lib/deplj
+      - docker_socket:/run/deplj-docker
+      - cluster_connection:/run/deplj-k3s:ro
+      - runtime_control:/run/deplj-runtimes
+      - project_backups:/var/lib/deplj-project-backups:ro
+    secrets: [deplj_master_key, deplj_setup_token]
+    security_opt: [no-new-privileges=true]
+
+  runtime-docker:
+    image: docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+    privileged: true
+    restart: unless-stopped
+    network_mode: service:deplj
+    command: [dockerd, --host=unix:///run/deplj-docker/docker.sock]
+    volumes:
+      - docker_data:/var/lib/docker
+      - docker_socket:/run/deplj-docker
+    stop_grace_period: 30s
+
+  runtime-k3s:
+    image: &bundled-k3s-image rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+    privileged: true
+    restart: unless-stopped
+    hostname: deplj-bundled-k3s
+    command:
+      - server
+      - --disable=traefik,servicelb
+      - --tls-san=runtime-k3s
+      - --write-kubeconfig=/run/deplj-k3s/kubeconfig
+    volumes:
+      - cluster_data:/var/lib/rancher/k3s
+      - cluster_node:/etc/rancher/node
+      - cluster_connection:/run/deplj-k3s
+    stop_grace_period: 30s
+
+  runtime-controller:
+    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
+    restart: unless-stopped
+    network_mode: none
+    healthcheck:
+      disable: true
+    tmpfs:
+      - /var/lib/deplj
+      - /run/deplj-backup-key:mode=0700
+    environment:
+      BUNDLED_K3S_IMAGE: *bundled-k3s-image
+      DEPLJ_PROJECT_K3S_UPGRADE_IMAGE: "${DEPLJ_PROJECT_K3S_UPGRADE_IMAGE:-}"
+      DEPLJ_PROJECT_BACKUP_AGE_KEY: "${DEPLJ_PROJECT_BACKUP_AGE_KEY:-}"
+    stop_grace_period: 60s
+    depends_on: [runtime-docker, runtime-k3s]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runtime_control:/run/deplj-runtimes
+      - project_backups:/var/lib/deplj-project-backups
+    entrypoint: ["/bin/sh", "/opt/deplj/bin/runtime-controller.sh"]
+
+volumes:
+  control_plane_data:
+  docker_data:
+  docker_socket:
+  cluster_data:
+  cluster_node:
+  cluster_connection:
+  runtime_control:
+  project_backups:
+
+secrets:
+  deplj_master_key:
+    file: ./deplj_master_key
+  deplj_setup_token:
+    file: ./deplj_setup_token

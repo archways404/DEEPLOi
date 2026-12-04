@@ -8,6 +8,8 @@ services:
         published: "${DEPLJ_PUBLISH_PORT:-8080}"
         host_ip: "${DEPLJ_PUBLISH_ADDRESS:-0.0.0.0}"
     environment:
+      DEPLJ_CHECK_UPDATES: "${DEPLJ_CHECK_UPDATES:-true}"
+      DEPLJ_PORTAINER_UPDATE_WEBHOOK: "${DEPLJ_PORTAINER_UPDATE_WEBHOOK:-}"
       DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:?Set the public DEPLj URL}"
       DEPLJ_HOST_ADDRESS: "${DEPLJ_HOST_ADDRESS:?Set the Docker host IPv4 address}"
       DEPLJ_DOCKER_BIND_ADDRESS: "${DEPLJ_DOCKER_BIND_ADDRESS:-${DEPLJ_HOST_ADDRESS}}"
@@ -22,7 +24,7 @@ services:
       - deplj_master_key
       - deplj_setup_token
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
 
 volumes:
   deplj_data:

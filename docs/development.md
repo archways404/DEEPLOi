@@ -42,9 +42,11 @@ Run `bash deploy/smoke-connect-image.sh IMAGE` to check a local or published ima
 
 Run `bash deploy/smoke-public-demo.sh IMAGE` to verify guest access, sample data, and rejection of deployment and credential requests in the public demo.
 
-The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [release checklist](release-checklist.md) records the evidence required for a release candidate.
+The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [2.0.0 release checklist](v2-release.md) records the evidence required for the next candidate.
 
 ## Skip CI for a documentation-only commit
+
+For a pull request that changes only `docs/` or the root README, changelog, contributor guide, security policy, or TODO, CI skips the Docker image build and both image smoke tests. Backend and frontend checks still run. A pull request that also changes code, configuration, or workflow files still builds the image.
 
 For a one-off edit limited to documentation, add `[skip ci]` to the commit message.
 

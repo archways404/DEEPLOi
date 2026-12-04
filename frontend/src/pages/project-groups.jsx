@@ -5,6 +5,8 @@ import { Link, useParams } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
+import { ProjectK3s } from '../components/project-k3s'
+import { ScopedVariables } from '../components/scoped-variables'
 import { formatTime, shortSha } from '../lib/utils'
 
 const linkClass = 'inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-xs font-semibold hover:bg-surface-muted'
@@ -36,16 +38,21 @@ export function ProjectGroupForm({ project, onClose, onSaved }) {
       onSaved(id)
     },
   })
-  return <Dialog open onClose={onClose} title={project ? 'Project settings' : 'Create project'} actions={<>
-    <Button variant="secondary" onClick={onClose}>Cancel</Button>
+  function dismiss() {
+    if (!save.isPending) onClose()
+  }
+
+  return <Dialog open onClose={dismiss} size="sm" title={project ? 'Project settings' : 'Create project'}
+    description={project ? undefined : 'Group related repositories and environments.'} actions={<>
+    <Button variant="ghost" onClick={dismiss} disabled={save.isPending}>Cancel</Button>
     <Button type="submit" form="project-group-form" loading={save.isPending} disabled={!name.trim()}>{project ? 'Save project' : 'Create project'}</Button>
   </>}>
     <form id="project-group-form" className="grid gap-4" onSubmit={(event) => {
       event.preventDefault()
       if (name.trim() && !save.isPending) save.mutate()
     }}>
-      <Input label="Project name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} placeholder="ORBYTE" required />
-      <Textarea label="Description (optional)" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={512} />
+      <Input label="Project name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />
+      <Textarea label="Description (optional)" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={512} rows={2} className="min-h-20 bg-surface font-sans" />
       {save.error && <ErrorState error={save.error} />}
     </form>
   </Dialog>
@@ -60,6 +67,7 @@ export function ProjectGroupPage() {
   const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
   const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: !demo })
   const [editing, setEditing] = useState(false)
+  const [showVariables, setShowVariables] = useState(false)
   const closeSettings = useCallback(() => setEditing(false), [])
   const [selectedSource, setSelectedSource] = useState('')
   const move = useMutation({
@@ -89,10 +97,19 @@ export function ProjectGroupPage() {
         </div>
         {!demo && <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
-          <Link to={importUrl} className={`${linkClass} border-accent bg-accent text-accent-ink hover:bg-accent-strong`}><Plus className="size-4" aria-hidden="true" />Add repository</Link>
+          <Button variant="secondary" aria-expanded={showVariables} aria-controls="project-variable-panel" onClick={() => setShowVariables(!showVariables)}>Project variables</Button>
+          <Link to={importUrl} className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-4 text-sm font-semibold text-accent-ink hover:border-accent-strong hover:bg-accent-strong"><Plus className="size-4" aria-hidden="true" />Add repository</Link>
         </div>}
       </div>
     </header>
+    <div id="project-variable-panel" hidden={!showVariables}>
+      {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
+    </div>
+
+    {!demo && auth.bootstrap?.bundled_runtimes && <div className="space-y-2">
+      <ProjectK3s key={groupId} groupId={groupId} />
+      <Link to="/destinations#bundled-host-capacity" className="inline-flex min-h-9 items-center text-sm font-medium text-accent-strong underline">Check host capacity</Link>
+    </div>}
 
     <section className="space-y-3" aria-labelledby="project-sources">
       <h2 id="project-sources" className="text-lg font-semibold">Repositories and images</h2>

@@ -23,6 +23,7 @@ pub struct Config {
     pub demo_mode: bool,
     pub public_demo: bool,
     pub full_setup: bool,
+    pub bundled_runtimes: bool,
 }
 
 impl Config {
@@ -70,6 +71,7 @@ impl Config {
             demo_mode,
             public_demo,
             full_setup: !demo_mode && bool_var("DEPLJ_FULL_SETUP", false)?,
+            bundled_runtimes: !demo_mode && bool_var("DEPLJ_BUNDLED_RUNTIMES", false)?,
         })
     }
 }

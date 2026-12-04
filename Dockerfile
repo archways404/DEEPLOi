@@ -14,8 +14,10 @@ COPY backend/Cargo.toml backend/Cargo.toml
 COPY backend/migrations backend/migrations
 COPY backend/src backend/src
 ARG DEPLJ_VERSION
+# Shared target caches can hold a DEPLj binary from a newer checkout.
 RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=deplj-cargo-target,target=/build/target \
+    --mount=type=cache,id=deplj-cargo-target,target=/build/target,sharing=locked \
+    cargo clean --release --package deplj && \
     cargo build --locked --release --package deplj --bin deplj --bin deplj-host-helper && \
     cp /build/target/release/deplj /build/deplj && \
     cp /build/target/release/deplj-host-helper /build/deplj-host-helper
@@ -33,10 +35,11 @@ LABEL org.opencontainers.image.title="DEPLj" \
       org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/archways404/DEPLj"
-RUN apk add --no-cache ca-certificates curl docker-cli-compose git kubectl tzdata
+RUN apk add --no-cache age ca-certificates curl docker-cli-compose git jq kubectl rclone tzdata
 WORKDIR /opt/deplj
 COPY --from=backend /build/deplj /usr/local/bin/deplj
 COPY --from=frontend /build/frontend/dist /opt/deplj/frontend/dist
+COPY deploy/runtime-controller.sh deploy/project-k3s-backups.sh deploy/project-k3s-drill.sh deploy/project-k3s-upgrade.sh deploy/project-k3s-start.sh /opt/deplj/bin/
 RUN mkdir -p /var/lib/deplj
 ENV DEPLJ_BIND=0.0.0.0:8080 \
     DEPLJ_DATABASE_URL="sqlite:///var/lib/deplj/deplj.db?mode=rwc" \

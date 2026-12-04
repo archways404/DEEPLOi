@@ -1,6 +1,9 @@
+import { GitHubRepositoryPicker } from "../components/github-repository-picker";
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useOutletContext, useParams, useSearchParams, Link } from "react-router";
+import { DockerVariableImportDialog } from "../components/docker-variable-import";
+import { ScopedVariables } from "../components/scoped-variables";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -47,6 +50,7 @@ import { formatTime, shortSha, titleCase } from "../lib/utils";
 import { useAuth } from "../app/providers";
 import { ProjectXray } from "../components/project-xray";
 import { LiveTerminal } from "../components/live-terminal";
+import { releaseTerminalEntries } from "../lib/release-terminal";
 import { ProjectGroupCard, ProjectGroupForm } from "./project-groups";
 
 export function ProjectsPage() {
@@ -127,6 +131,7 @@ const strategyOptions = [
 ];
 
 export function ImportProjectPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedStrategy = searchParams.get("strategy");
@@ -163,11 +168,13 @@ export function ImportProjectPage() {
   });
   const [error, setError] = useState(null);
   const [grantedTarget, setGrantedTarget] = useState(null);
+  const [showRepositories, setShowRepositories] = useState(false);
   const kubernetes = form.strategy === "kubernetes";
   const imageSource = form.strategy === "image";
   const clusterQuery = useQuery({ queryKey: ["clusters"], queryFn: queries.clusters, enabled: kubernetes });
-  const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: !imageSource && form.private });
-  const connected = (clusterQuery.data?.items || []).filter((cluster) => cluster.status === "connected");
+  const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: !publicDemo && !imageSource && step === 1 });
+  const githubAccounts = (integrations.data?.items || []).filter((item) => item.kind === "github");
+  const connected = (clusterQuery.data?.items || []).filter((cluster) => cluster.status === "connected" && (!cluster.project_group_id || cluster.project_group_id === groupId));
   const clusterId = form.cluster_id || (connected.length === 1 ? connected[0].id : "");
   const cluster = connected.find((item) => item.id === clusterId);
   const namespace = (form.kubernetes_namespace ?? `${form.slug.slice(0, 62 - form.environment_slug.length).replace(/-+$/, "")}-${form.environment_slug}`).trim();
@@ -193,6 +200,23 @@ export function ImportProjectPage() {
       next.branch_pattern = "dev";
     }
     setForm(next);
+  }
+  function selectRepository(repository, integrationId) {
+    const owner = repository.owner.login;
+    setForm((current) => ({
+      ...current,
+      name: current.name || repository.name,
+      slug: current.slug || sourceSlug(current.name || repository.name),
+      owner,
+      repository: repository.name,
+      clone_url: `https://github.com/${owner}/${repository.name}.git`,
+      default_branch: repository.default_branch,
+      branch_pattern: current.branch_pattern === current.default_branch ? repository.default_branch : current.branch_pattern,
+      private: repository.private,
+      integration_id: integrationId,
+    }));
+    setError(null);
+    setShowRepositories(false);
   }
   const mutation = useMutation({
     mutationFn: async () => {
@@ -242,7 +266,7 @@ export function ImportProjectPage() {
             clone_url: imageSource ? `oci://${form.image.trim()}` : form.clone_url,
             default_branch: imageSource ? "digest" : form.default_branch,
             private: !imageSource && form.private,
-            integration_id: !imageSource && form.private ? form.integration_id || null : null,
+            integration_id: !imageSource ? form.integration_id || null : null,
           },
           source_strategy: kubernetes ? null : strategies[form.strategy],
           initial_environment: {
@@ -375,6 +399,13 @@ export function ImportProjectPage() {
                   required
                 />
               ) : <>
+                {!publicDemo && <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                  {githubAccounts.length > 0
+                    ? <Button variant="secondary" onClick={() => setShowRepositories(true)}>Browse GitHub repositories</Button>
+                    : <Link to="/integrations" target="_blank" rel="noopener" className="inline-flex min-h-10 items-center text-sm font-medium text-accent-strong underline">Connect a GitHub account (new tab)</Link>}
+                </div>}
+                {integrations.error && <div className="sm:col-span-2"><ErrorState error={integrations.error} retry={integrations.refetch} /></div>}
+                {showRepositories && <GitHubRepositoryPicker accounts={githubAccounts} onClose={() => setShowRepositories(false)} onSelect={selectRepository} />}
                 <Input label="GitHub owner" value={form.owner} onChange={(e) => update("owner", e.target.value)} required />
                 <Input label="Repository" value={form.repository} onChange={(e) => update("repository", e.target.value)} required />
                 <Input className="sm:col-span-2" label="HTTPS clone URL" type="url" value={form.clone_url} onChange={(e) => update("clone_url", e.target.value)} required />
@@ -383,11 +414,10 @@ export function ImportProjectPage() {
                   <input type="checkbox" className="size-5" checked={form.private} onChange={(event) => update("private", event.target.checked)} />
                   Private repository
                 </label>
-                {form.private && <SelectField label="GitHub connection" value={form.integration_id}
+                {(form.private || form.integration_id) && <SelectField label="GitHub connection" value={form.integration_id}
                   onChange={(value) => update("integration_id", value)}
-                  options={(integrations.data?.items || []).filter((item) => item.kind === "github").map((item) => ({ value: item.id, label: item.name }))}
-                  hint="Select an existing connection or configure one later in source settings." />}
-                {form.private && integrations.error && <ErrorState error={integrations.error} retry={integrations.refetch} />}
+                  options={[{ value: "", label: "No connection" }, ...githubAccounts.map(({ id, name }) => ({ value: id, label: name }))]}
+                  hint="DEPLj uses this connection to fetch repository contents for releases." />}
 
               </>}
             </div>
@@ -860,6 +890,7 @@ export function EnvironmentsPage() {
   const [open, setOpen] = useState(false);
   const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
+  const [readinessEnvironment, setReadinessEnvironment] = useState(null);
   const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
   const [form, setForm] = useState({
     name: "Development",
@@ -944,7 +975,7 @@ export function EnvironmentsPage() {
   if (query.error || destinations.error || clusters.error)
     return <ErrorState error={query.error || destinations.error || clusters.error} />;
   const editing = query.data.items.find((item) => item.id === editedId);
-  const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected");
+  const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected" && (!cluster.project_group_id || cluster.project_group_id === project.group_id));
   const formCluster = connectedClusters.find((cluster) => cluster.id === form.cluster_id);
   const createNeedsGrant = form.runtime_engine === "kubernetes" && formCluster?.ownership_class === "managed";
   function openNewEnvironment() {
@@ -1006,7 +1037,8 @@ export function EnvironmentsPage() {
               {item.runtime_engine !== "kubernetes" && <><div>
                 <dt className="text-xs text-muted">Readiness</dt>
                 <dd className="mt-1 font-medium">
-                  {item.readiness_timeout_seconds}s
+                  <span className="break-all font-mono text-xs">{item.health_path || "/health"}</span>
+                  <span className="block text-xs text-muted">{item.readiness_timeout_seconds ?? 120}s timeout</span>
                 </dd>
               </div>
               <div>
@@ -1033,6 +1065,7 @@ export function EnvironmentsPage() {
             <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
               {!publicDemo && <><Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
               <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
+              {item.runtime_engine !== "kubernetes" && <Button variant="secondary" size="sm" onClick={() => setReadinessEnvironment(item)}>Readiness settings</Button>}
               <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
@@ -1097,8 +1130,41 @@ export function EnvironmentsPage() {
       </Dialog>
       {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
+      {readinessEnvironment && <DockerReadinessDialog environment={readinessEnvironment} onClose={() => setReadinessEnvironment(null)} />}
     </div>
   );
+}
+
+function DockerReadinessDialog({ environment, onClose }) {
+  const [path, setPath] = useState(environment.health_path || "/health");
+  const [timeout, setTimeout] = useState(String(environment.readiness_timeout_seconds ?? 120));
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: () => api(`/environments/${encodeURIComponent(environment.id)}/readiness`, {
+      method: "PUT", body: { health_path: path.trim(), readiness_timeout_seconds: Number(timeout) },
+    }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["environments"] });
+      void client.invalidateQueries({ queryKey: ["project-xray"] });
+      onClose();
+    },
+  });
+  return <Dialog open onClose={onClose} title={`${environment.name} readiness settings`}
+    description="DEPLj uses this HTTP check when starting a Docker candidate." actions={<>
+      <Button variant="secondary" onClick={onClose}>Cancel</Button>
+      <Button type="submit" form="docker-readiness-form" loading={save.isPending}>Save readiness</Button>
+    </>}>
+    <form id="docker-readiness-form" className="grid gap-4" onSubmit={(event) => {
+      event.preventDefault();
+      if (!save.isPending) save.mutate();
+    }}>
+      <Input label="Health check path" value={path} onChange={(event) => setPath(event.target.value)} required maxLength={2048}
+        hint="Enter a path on the application, such as /health/ready." />
+      <Input label="Readiness timeout (seconds)" type="number" value={timeout} onChange={(event) => setTimeout(event.target.value)}
+        min={1} max={900} step={1} required hint="How long to wait for the candidate to pass readiness." />
+      {save.error && <ErrorState error={save.error} />}
+    </form>
+  </Dialog>;
 }
 
 function EnvironmentBranchDialog({ environment, onClose }) {
@@ -1172,6 +1238,7 @@ function NamespaceGrantReview({ clusterId, namespace, onReady }) {
 export function ReleasesPage() {
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const { project } = useOutletContext();
+  const navigate = useNavigate();
   const imageDigest = project.source_strategy?.kind === "image"
     ? project.source_strategy.image.split("@sha256:")[1] || ""
     : "";
@@ -1191,16 +1258,20 @@ export function ReleasesPage() {
     mutationFn: () =>
       api(`/projects/${project.id}/releases`, {
         method: "POST",
-        body: { ...form, ref_name: "manual", trigger_kind: "manual" },
+        body: { ...form, commit_sha: form.commit_sha.trim(), ref_name: "manual", trigger_kind: "manual" },
       }),
-    onSuccess: () => {
+    onSuccess: ({ id }) => {
       client.invalidateQueries({ queryKey: ["releases", project.id] });
       setOpen(false);
+      void navigate(`/projects/${project.id}/releases/${encodeURIComponent(id)}`);
     },
   });
   if (query.isLoading || envs.isLoading) return <LoadingState />;
+  if (query.error || envs.error) return <ErrorState error={query.error || envs.error} />;
   const dockerEnvironments = envs.data.items.filter((environment) => environment.runtime_engine !== "kubernetes");
   const kubernetesEnvironments = envs.data.items.filter((environment) => environment.runtime_engine === "kubernetes");
+  const selectedEnvironment = dockerEnvironments.find((environment) => environment.id === form.environment_id);
+  const validRevision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(form.commit_sha.trim());
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
@@ -1215,6 +1286,7 @@ export function ReleasesPage() {
         {!publicDemo && <Button
           disabled={!dockerEnvironments.length}
           onClick={() => {
+            mutation.reset();
             setForm({ environment_id: dockerEnvironments[0]?.id || "", commit_sha: imageDigest });
             setOpen(true);
           }}
@@ -1260,7 +1332,7 @@ export function ReleasesPage() {
                     <td>
                       <Link
                         className="block px-4 py-4 font-mono font-semibold hover:text-accent"
-                        to={`releases/${r.id}`}
+                        to={encodeURIComponent(r.id)}
                       >
                         {shortSha(r.commit_sha)}
                       </Link>
@@ -1302,6 +1374,7 @@ export function ReleasesPage() {
             </Button>
             <Button
               loading={mutation.isPending}
+              disabled={!selectedEnvironment || !validRevision}
               onClick={() => mutation.mutate()}
             >
               Queue release
@@ -1310,36 +1383,57 @@ export function ReleasesPage() {
         }
       >
         <div className="grid gap-4">
-          <div>
-            <p className="mb-2 text-sm font-medium">Environment</p>
-            <div className="grid gap-2" role="radiogroup">
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium">Environment</legend>
+            <div className="grid gap-2">
               {dockerEnvironments.map((e) => (
-                <button
+                <label
                   key={e.id}
-                  role="radio"
-                  aria-checked={form.environment_id === e.id}
-                  className={`flex min-h-11 items-center justify-between rounded-[var(--radius-sm)] border px-3 text-sm ${form.environment_id === e.id ? "border-accent bg-accent-soft" : "bg-surface"}`}
-                  onClick={() => setForm({ ...form, environment_id: e.id })}
+                  className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-[var(--radius-sm)] border px-3 text-sm ${form.environment_id === e.id ? "border-accent bg-accent-soft" : "bg-surface"}`}
                 >
+                  <input type="radio" name="release-environment" checked={form.environment_id === e.id}
+                    onChange={() => setForm({ ...form, environment_id: e.id })} disabled={mutation.isPending} />
                   {e.name}
-                  {form.environment_id === e.id && <Check className="size-4" />}
-                </button>
+                </label>
               ))}
             </div>
-          </div>
+          </fieldset>
+          {open && selectedEnvironment && <ReleaseEnvironmentReview environment={selectedEnvironment} projectId={project.id} />}
           <Input
             label={imageDigest ? "Image sha256 digest" : "Full commit SHA"}
             className="font-mono"
             value={form.commit_sha}
             onChange={(e) => setForm({ ...form, commit_sha: e.target.value })}
-            minLength={40}
-            maxLength={64}
+            readOnly={Boolean(imageDigest)}
+            hint={imageDigest ? "This digest is pinned by the project's source configuration." : "Use the full 40- or 64-character hexadecimal commit SHA."}
           />
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>
       </Dialog>
     </div>
   );
+}
+
+function ReleaseEnvironmentReview({ environment, projectId }) {
+  const originLabels = { environment: "Environment override", project_branch: "Source branch", group_branch: "Project branch", project_default: "Source default", group_default: "Project default" };
+  const variables = useQuery({
+    queryKey: ["effective-variables", environment.id],
+    queryFn: () => queries.effectiveVariables(environment.id),
+  });
+  return <section className="space-y-3 rounded-[var(--radius-md)] border bg-surface-inset p-4" aria-label="Release configuration">
+    <dl className="grid gap-3 text-sm sm:grid-cols-2">
+      <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{environment.docker_destination_name || "This DEPLj host"}</dd></div>
+      <div><dt className="text-xs text-muted">Readiness check</dt><dd className="mt-1 break-all font-mono text-xs">{environment.health_path || "/health"} ({environment.readiness_timeout_seconds ?? 120}s timeout)</dd></div>
+      <div><dt className="text-xs text-muted">Promotion</dt><dd className="mt-1 font-medium">{environment.approval_required || !environment.auto_deploy ? "Manual approval" : "Automatic after readiness checks"}</dd></div>
+      {environment.branch_pattern && <div><dt className="text-xs text-muted">Branch variables</dt><dd className="mt-1 break-all font-mono text-xs">{environment.branch_pattern}</dd></div>}
+    </dl>
+    <div className="border-t pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Deployment variables</h3><Link to={`/projects/${projectId}/secrets?environment=${encodeURIComponent(environment.id)}`} className="text-xs font-semibold text-accent hover:underline">Manage variables</Link></div>
+      {variables.isLoading ? <p className="mt-2 text-xs text-muted" role="status">Loading variable names</p> : variables.error ? <p className="mt-2 text-xs text-warning" role="status">Variable names are unavailable. The release will use the saved configuration.</p> : variables.data.items.length ? (
+        <ul className="mt-2 flex flex-wrap gap-2">{variables.data.items.map((item) => <li key={item.runtime_name} className="break-all rounded border px-2 py-1 text-xs"><code>{item.runtime_name}</code> <span className="text-muted">{item.use_at_build ? "BuildKit secret" : "Runtime"}{originLabels[item.origin] && ` / ${originLabels[item.origin]}`}</span></li>)}</ul>
+      ) : <p className="mt-2 text-xs text-muted">No variables configured for this environment.</p>}
+    </div>
+  </section>;
 }
 
 export function ReleaseDetailPage() {
@@ -1487,6 +1581,7 @@ export function ReleaseDetailPage() {
             initialEntries={terminalEntries}
             title={`release.${shortSha(release.commit_sha)}${selectedStage === "all" ? ".all" : `.${selectedStage}`}`}
             polling
+            releaseOutput={{ releaseId, stage: selectedStage }}
           />
         </div>
         <div className="grid content-start gap-5">
@@ -1598,23 +1693,6 @@ function PipelineStageIcon({ state }) {
   return <CircleDashed className={`${className} text-muted`} aria-hidden="true" />;
 }
 
-function releaseTerminalEntries(release, stages, jobEvents, selectedStage) {
-  const visibleStages = selectedStage === "all" ? stages : stages.filter((stage) => stage.id === selectedStage);
-  return visibleStages.map((stage) => {
-    const events = jobEvents.filter((event) => event.stage === stage.id);
-    return {
-      source: stage.id,
-      project_name: shortSha(release.commit_sha),
-      environment_name: release.environment_name,
-      available: true,
-      logs: events.map((event) => {
-        const program = event.metadata?.program ? `${event.metadata.program}${event.metadata.stream ? `:${event.metadata.stream}` : ""}` : event.event_type;
-        const exitCode = Number.isInteger(event.metadata?.exit_code) ? ` exit code=${event.metadata.exit_code}` : "";
-        return `${event.created_at} ${event.level.toUpperCase()} [${stage.id}] ${program}${exitCode} ${event.message}`;
-      }).join("\n"),
-    };
-  });
-}
 
 function formatDuration(durationMs) {
   if (durationMs == null) return "Not started";
@@ -1633,6 +1711,7 @@ function releaseElapsed(release) {
 
 export function ProjectSecretsPage() {
   const { project } = useOutletContext();
+  const [showScopes, setShowScopes] = useState(false);
   const [params, setParams] = useSearchParams();
   const environments = useQuery({
     queryKey: ["environments", project.id],
@@ -1649,11 +1728,13 @@ export function ProjectSecretsPage() {
         options={items.map((item) => ({ value: item.id, label: item.name }))}
         onChange={(id) => setParams({ environment: id }, { replace: true })} /></div>}
     </div>
+    <Button variant="secondary" size="sm" aria-expanded={showScopes} onClick={() => setShowScopes(!showScopes)}>Source and branch variables</Button>
+    {showScopes && <ScopedVariables scope="project" ownerId={project.id} title="Source and branch variables" initialRuntime={selected?.runtime_engine === "kubernetes" ? "kubernetes" : "docker"} />}
     {!selected ? <EmptyState icon={KeyRound} title="Add an environment first"
       action={<Link to={`/projects/${project.id}/environments`} className="inline-flex min-h-9 items-center text-sm font-semibold text-accent">Open environments</Link>} />
       : selected.runtime_engine === "kubernetes" ? <Card>
         <h3 className="font-semibold">{selected.name}</h3>
-        <p className="mt-2 text-sm text-muted">Set runtime values in the application manifest. Reference Kubernetes Secrets for sensitive values.</p>
+        <p className="mt-2 text-sm text-muted">Review inherited variables in the application planner. Set per-component overrides in the manifest or planner.</p>
         <Link to={`/clusters?plan=true&environment=${encodeURIComponent(selected.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(selected.kubernetes_namespace)}`}
           className="mt-3 inline-flex min-h-9 items-center text-sm font-semibold text-accent">Open application planner</Link>
       </Card> : <EnvironmentVariables key={selected.id} environment={selected} project={project} />}
@@ -1666,12 +1747,14 @@ function EnvironmentVariables({ environment, project }) {
   const client = useQueryClient();
   const [variable, setVariable] = useState(emptyVariable);
   const [saved, setSaved] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
   const links = useQuery({
     queryKey: ["environment-secrets", environment.id],
     queryFn: () => queries.environmentSecrets(environment.id),
   });
   async function refresh() {
     await client.invalidateQueries({ queryKey: ["environment-secrets", environment.id] });
+    void client.invalidateQueries({ queryKey: ["effective-variables", environment.id] });
     void client.invalidateQueries({ queryKey: ["project-xray", project.id] });
   }
   const save = useMutation({
@@ -1715,7 +1798,10 @@ function EnvironmentVariables({ environment, project }) {
         {remove.error && <div className="p-4"><ErrorState error={remove.error} /></div>}
       </Card>
       <Card>
-        <h3 className="font-semibold">Add or replace a variable</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">Add or replace a variable</h3>
+          <Button variant="secondary" size="sm" disabled={!links.data || links.isError} onClick={() => setImportOpen(true)}>Import .env</Button>
+        </div>
         <form className="mt-4 grid gap-4" onSubmit={(event) => {
           event.preventDefault();
           if (nameValid && !save.isPending) { setSaved(""); save.mutate(variable); }
@@ -1736,6 +1822,12 @@ function EnvironmentVariables({ environment, project }) {
         </form>
       </Card>
     </div>
+    {importOpen && <DockerVariableImportDialog destination={environment.name} path={`/environments/${encodeURIComponent(environment.id)}/variables`} existing={links.data.items}
+      onClose={() => setImportOpen(false)} onSaved={async (count) => {
+        await refresh();
+        setImportOpen(false);
+        setSaved(`${count} variable${count === 1 ? "" : "s"} imported for ${environment.name}.`);
+      }} />}
     <VaultBindings projectId={project.id} environmentId={environment.id} onChange={refresh} />
   </>;
 }

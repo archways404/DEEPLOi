@@ -1,6 +1,8 @@
+import { DepljUpdates } from '../components/deplj-updates';
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
+import { RoutePreflight } from '../components/route-preflight';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router";
 import {
   AlertTriangle,
   Check,
@@ -39,7 +41,7 @@ import { formatTime, titleCase } from "../lib/utils";
 import { LiveTerminal } from "../components/live-terminal";
 
 export function DeploymentsPage({ embedded = false }) {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const deployments = useQuery({
     queryKey: ["deployments"],
     queryFn: queries.deployments,
@@ -50,7 +52,15 @@ export function DeploymentsPage({ embedded = false }) {
     queryFn: queries.jobs,
     refetchInterval: 3000,
   });
-  const [selected, setSelected] = useState(() => searchParams.get("focus"));
+  const inspected = searchParams.get("inspect");
+  const selected = inspected ? null : searchParams.get("focus");
+  function selectDeployment(id, view = "focus") {
+    const next = new URLSearchParams(searchParams);
+    next.delete("focus");
+    next.delete("inspect");
+    if (id) next.set(view, id);
+    setSearchParams(next, { replace: !id, preventScrollReset: true });
+  }
   const logs = useQuery({
     queryKey: ["deployment-logs", selected],
     queryFn: () => queries.deploymentLogs(selected, 500),
@@ -107,14 +117,13 @@ export function DeploymentsPage({ embedded = false }) {
                     {item.service_count === 1 ? "" : "s"}
                   </p>
                 </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSelected(item.id)}
-                >
-                  <TerminalSquare className="size-3.5" />
-                  Logs
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" size="sm" onClick={() => selectDeployment(item.id, "inspect")}>Inspect</Button>
+                  <Button variant="secondary" size="sm" onClick={() => selectDeployment(item.id)}>
+                    <TerminalSquare className="size-3.5" aria-hidden="true" />
+                    Logs
+                  </Button>
+                </div>
               </Card>
             ))
           ) : (
@@ -185,7 +194,7 @@ export function DeploymentsPage({ embedded = false }) {
       </section>
       <Dialog
         open={Boolean(selected)}
-        onClose={() => setSelected(null)}
+        onClose={() => selectDeployment(null)}
         title={selectedDeployment ? `${selectedDeployment.project_name} runtime` : "Deployment runtime"}
         description="Live output from every service in this deployment. Pause, filter, follow, copy, or save without exposing stored secret values."
         size="xl"
@@ -197,14 +206,54 @@ export function DeploymentsPage({ embedded = false }) {
         ) : (
           <LiveTerminal
             key={selected}
+            onDock={() => selectDeployment(null)}
             title={`${selectedDeployment?.project_name || 'deployment'}.${selectedDeployment?.environment_name || 'runtime'}`}
             initialEntries={logs.data?.items || [{ source: selectedDeployment?.project_name || 'runtime', available: true, logs: logs.data?.logs || '' }]}
-            streamUrl={`/api/deployments/${selected}/logs/events?tail=500`}
+            streamUrl={`/api/deployments/${encodeURIComponent(selected)}/logs/events?tail=500`}
           />
         )}
       </Dialog>
+      {inspected && <RuntimeInspection key={inspected} deploymentId={inspected}
+        projectId={deployments.data.items.find((item) => item.id === inspected)?.project_id}
+        onClose={() => selectDeployment(null)} onLogs={() => selectDeployment(inspected)} />}
     </div>
   );
+}
+
+function RuntimeInspection({ deploymentId, projectId, onClose, onLogs }) {
+  const query = useQuery({
+    queryKey: ["deployment", deploymentId],
+    queryFn: () => queries.deployment(deploymentId),
+    refetchInterval: 10000,
+  });
+  const deployment = query.data?.deployment;
+  return <Dialog open onClose={onClose} title={deployment ? `${deployment.project_name} deployment` : "Inspect deployment"}
+    description="Recorded runtime placement, service ports, and readiness checks." size="lg"
+    actions={<><Button variant="secondary" onClick={onLogs}>Open logs</Button><Button onClick={onClose}>Done</Button></>}>
+    {query.isLoading ? <LoadingState label="Reading deployment" /> : query.error ? <ErrorState error={query.error} retry={query.refetch} /> : <div className="space-y-5">
+      <dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-sm sm:grid-cols-2">
+        <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{deployment.docker_destination_name}</dd></div>
+        <div><dt className="text-xs text-muted">Environment</dt><dd className="mt-1 font-medium">{deployment.environment_name}</dd></div>
+        <div><dt className="text-xs text-muted">Runtime</dt><dd className="mt-1 break-all font-mono text-xs">{deployment.runtime_name}</dd></div>
+        <div><dt className="text-xs text-muted">Status</dt><dd className="mt-1"><Status value={deployment.status} /></dd></div>
+      </dl>
+      {projectId && <Link className="text-sm font-semibold text-accent hover:underline" to={`/projects/${encodeURIComponent(projectId)}/releases/${encodeURIComponent(deployment.release_id)}`}>Open release</Link>}
+      <section aria-label="Deployment services">
+        <h3 className="mb-2 text-sm font-semibold">Services</h3>
+        {query.data.services.length ? <ul className="divide-y rounded-[var(--radius-sm)] border">{query.data.services.map((service) => <li key={service.id} className="flex flex-wrap items-start justify-between gap-2 p-3">
+          <div className="min-w-0"><p className="break-all font-mono text-sm font-medium">{service.name}</p><p className="mt-1 break-all text-xs text-muted">{service.host_port > 0 ? `${service.host_address}:${service.host_port} → ${service.internal_port}` : "No published port"}</p></div>
+          <Status value={service.health_status} />
+        </li>)}</ul> : <p className="text-sm text-muted">No services recorded yet.</p>}
+      </section>
+      <section aria-label="Readiness checks">
+        <h3 className="mb-2 text-sm font-semibold">Readiness checks</h3>
+        {query.data.health_checks.length ? <ul className="divide-y rounded-[var(--radius-sm)] border">{query.data.health_checks.map((check) => <li key={check.id} className="flex flex-wrap items-start justify-between gap-2 p-3">
+          <div className="min-w-0"><p className="break-all font-mono text-xs">{check.target}</p><p className="mt-1 text-xs text-muted">{formatTime(check.checked_at)}{check.status_code != null && ` / HTTP ${check.status_code}`}{check.latency_ms != null && ` / ${check.latency_ms} ms`}</p>{check.detail && <p className="mt-1 break-words text-xs text-muted">{check.detail}</p>}</div>
+          <Status value={check.status} />
+        </li>)}</ul> : <p className="text-sm text-muted">No readiness checks recorded yet.</p>}
+      </section>
+    </div>}
+  </Dialog>;
 }
 
 const integrationTypes = [
@@ -212,7 +261,7 @@ const integrationTypes = [
     kind: "github",
     name: "GitHub",
     icon: GitBranch,
-    description: "Repository access, webhooks, and commit status reporting.",
+    description: "Connect a GitHub account to browse repositories and fetch code for deployments.",
   },
   {
     kind: "nginx_ui",
@@ -230,6 +279,7 @@ const integrationTypes = [
 ];
 
 export function IntegrationsPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const query = useQuery({
     queryKey: ["integrations"],
     queryFn: queries.integrations,
@@ -243,11 +293,28 @@ export function IntegrationsPage() {
     base_url: "https://api.github.com",
     credential: "",
   });
+  function configure(type, item) {
+    save.reset();
+    setForm({
+      id: item?.id,
+      kind: type.kind,
+      name: item?.name || (type.kind === "github" ? "" : type.name),
+      base_url: item?.base_url || (type.kind === "github" ? "https://api.github.com" : ""),
+      credential: "",
+    });
+    setEditing(type);
+  }
+  function closeEditor() {
+    setEditing(null);
+    setForm((current) => ({ ...current, credential: "" }));
+  }
   const save = useMutation({
-    mutationFn: () => api("/integrations", { method: "POST", body: form }),
+    gcTime: 0,
+    mutationFn: () => api("/integrations", { method: "POST", body: { ...form, credential: form.credential.trim() } }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["integrations"] });
-      setEditing(null);
+      if (form.id) client.removeQueries({ queryKey: ["github-repositories", form.id] });
+      closeEditor();
     },
   });
   const test = useMutation({
@@ -256,12 +323,14 @@ export function IntegrationsPage() {
   });
   const remove = useMutation({
     mutationFn: (id) => api(`/integrations/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
       setRemoving(null);
       client.invalidateQueries({ queryKey: ["integrations"] });
+      client.removeQueries({ queryKey: ["github-repositories", id] });
     },
   });
   if (query.isLoading) return <LoadingState />;
+  if (query.error) return <ErrorState error={query.error} retry={query.refetch} />;
   return (
     <div>
       <Header
@@ -269,19 +338,24 @@ export function IntegrationsPage() {
         title="Integrations"
         description="Connections are tested for capabilities. Reachability never implies permission to mutate resources."
       />
-      <div className="mt-7 grid gap-4 lg:grid-cols-3">
-        {integrationTypes.map((type) => {
-          const item = query.data.items.find((i) => i.kind === type.kind);
+      {!publicDemo && <Button className="mt-5" onClick={() => configure(integrationTypes[0])}>
+        <Plus className="size-4" aria-hidden="true" />Add GitHub account
+      </Button>}
+      <div className="mt-5 grid gap-4 lg:grid-cols-3">
+        {integrationTypes.flatMap((type) => {
+          const matching = query.data.items.filter((item) => item.kind === type.kind);
+          return (matching.length ? matching : [null]).map((item) => ({ type, item }));
+        }).map(({ type, item }) => {
           const Icon = type.icon;
           return (
-            <Card key={type.kind} className="flex min-h-64 flex-col">
+            <Card key={item?.id || type.kind} className="flex min-h-64 flex-col">
               <div className="flex items-start justify-between">
                 <span className="grid size-10 place-items-center rounded-[var(--radius-sm)] bg-surface-muted">
                   <Icon className="size-5" />
                 </span>
                 <Status value={item?.status || "not_configured"} />
               </div>
-              <h2 className="mt-5 text-lg font-semibold">{type.name}</h2>
+              <h2 className="mt-5 break-words text-lg font-semibold">{type.kind === "github" && item ? item.name : type.name}</h2>
               <p className="mt-2 text-sm leading-6 text-muted">
                 {type.description}
               </p>
@@ -289,26 +363,9 @@ export function IntegrationsPage() {
                 <p className="mt-3 text-xs text-danger">{item.last_error}</p>
               )}
               <div className="mt-auto flex gap-2 pt-5">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    setForm({
-                      id: item?.id,
-                      kind: type.kind,
-                      name: type.name,
-                      base_url:
-                        item?.base_url ||
-                        (type.kind === "github"
-                          ? "https://api.github.com"
-                          : ""),
-                      credential: "",
-                    });
-                    setEditing(type);
-                  }}
-                >
+                {(item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
                   {item ? "Configure" : "Connect"}
-                </Button>
+                </Button>}
                 {item && (
                   <Button
                     size="sm"
@@ -344,15 +401,15 @@ export function IntegrationsPage() {
       </Card>
       <Dialog
         open={Boolean(editing)}
-        onClose={() => setEditing(null)}
-        title={`Configure ${editing?.name || "integration"}`}
+        onClose={() => { if (!save.isPending) closeEditor(); }}
+        title={editing?.kind === "github" && !form.id ? "Add GitHub account" : `Configure ${editing?.name || "integration"}`}
         description="Credentials are encrypted at rest and never returned by the API."
         actions={
           <>
-            <Button variant="secondary" onClick={() => setEditing(null)}>
+            <Button variant="secondary" onClick={closeEditor} disabled={save.isPending}>
               Cancel
             </Button>
-            <Button loading={save.isPending} onClick={() => save.mutate()}>
+            <Button loading={save.isPending} disabled={!form.name.trim() || (form.kind === "github" && !form.id && !form.credential.trim())} onClick={() => save.mutate()}>
               Save connection
             </Button>
           </>
@@ -364,18 +421,19 @@ export function IntegrationsPage() {
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
-          <Input
+          {form.kind !== "github" && <Input
             label="Base URL"
             type="url"
             value={form.base_url}
             onChange={(e) => setForm({ ...form, base_url: e.target.value })}
-          />
+          />}
           <Input
-            label="Service token or credential"
+            label={form.kind === "github" ? "GitHub personal access token" : "Service token or credential"}
+            autoComplete="new-password"
             type="password"
             value={form.credential}
             onChange={(e) => setForm({ ...form, credential: e.target.value })}
-            hint="Leave blank to keep the existing encrypted value."
+            hint={form.kind === "github" ? (form.id ? "Leave blank to keep the current token." : "Use a fine-grained token with read-only Contents access to the repositories you want to deploy.") : "Leave blank to keep the existing encrypted value."}
           />
           {save.error && <ErrorState error={save.error} />}
         </div>
@@ -403,7 +461,8 @@ export function IntegrationsPage() {
 }
 
 export function RoutesPage({ embedded = false }) {
-  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
+  const { bootstrap } = useAuth();
+  const publicDemo = Boolean(bootstrap?.public_demo);
   const [searchParams] = useSearchParams();
   const focusedRouteId = searchParams.get("focus");
   const routes = useQuery({ queryKey: ["routes"], queryFn: queries.routes });
@@ -588,6 +647,9 @@ export function RoutesPage({ embedded = false }) {
               hint="Use the numeric ID shown on the certificate detail page."
             />
           )}
+          {!bootstrap?.demo_mode && open && <RoutePreflight
+            key={`${form.environment_id}:${form.domain}:${form.tls_mode}`}
+            environmentId={form.environment_id} domain={form.domain} tlsMode={form.tls_mode} />}
           <div>
             <p className="mb-2 text-sm font-medium">Access policy</p>
             <div className="grid grid-cols-2 gap-2">
@@ -791,11 +853,6 @@ function ManagedRouteCard({ route, focused = false, publicDemo }) {
 export function ActivityPage() {
   const [searchParams] = useSearchParams();
   const focusedJobId = searchParams.get("focus");
-  const audit = useQuery({
-    queryKey: ["audit"],
-    queryFn: queries.audit,
-    refetchInterval: 10000,
-  });
   const jobs = useQuery({
     queryKey: ["jobs"],
     queryFn: queries.jobs,
@@ -807,8 +864,8 @@ export function ActivityPage() {
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
     target?.focus({ preventScroll: true });
   }, [focusedJobId, jobs.data]);
-  if (audit.isLoading || jobs.isLoading) return <LoadingState />;
-  if (audit.error || jobs.error) return <ErrorState error={audit.error || jobs.error} />;
+  if (jobs.isLoading) return <LoadingState />;
+  if (jobs.error) return <ErrorState error={jobs.error} />;
   const operationalJobs = jobs.data.items.filter((job) => job.status !== "succeeded");
   const focusedJob = jobs.data.items.find((job) => job.id === focusedJobId);
   const prioritizedJobs = focusedJob
@@ -835,7 +892,61 @@ export function ActivityPage() {
           </Card>;
         })}</div> : <EmptyState icon={Check} title="No durable work needs attention" description="Failed, retrying, and running jobs appear here with their latest failure context." />}
       </section>
-      <div className="mt-6 overflow-hidden rounded-[var(--radius-lg)] border">
+      <AuditLog />
+    </div>
+  );
+}
+
+function AuditLog() {
+  const [cursors, setCursors] = useState([null]);
+  const before = cursors.at(-1);
+  const audit = useQuery({
+    queryKey: ["audit", before],
+    queryFn: () => queries.audit(before),
+    placeholderData: keepPreviousData,
+    refetchInterval: before === null ? 10000 : false,
+  });
+  const [search, setSearch] = useState("");
+  const [outcome, setOutcome] = useState("");
+  const events = audit.data?.items || [];
+  const nextBefore = audit.data?.next_before;
+  const needle = search.trim().toLowerCase();
+  const outcomes = [...new Set(events.map((event) => event.outcome).concat(outcome))].filter(Boolean).sort();
+  const visibleEvents = events.filter((event) => {
+    if (outcome && event.outcome !== outcome) return false;
+    return !needle || [event.action, event.target_type, event.target_id, event.actor_type, event.actor_id]
+      .some((value) => value?.toLowerCase().includes(needle));
+  });
+
+  function clearFilters() {
+    setSearch("");
+    setOutcome("");
+  }
+
+  return (
+    <section className="mt-8" aria-labelledby="audit-log-heading">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="audit-log-heading" className="text-xl font-semibold">Audit log</h2>
+        {(before || nextBefore) && <div role="group" aria-label="Audit history pages" className="flex items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={!before || audit.isPlaceholderData} onClick={() => setCursors((pages) => pages.slice(0, -1))}>Newer</Button>
+          <span className="text-xs text-muted" aria-live="polite">Page {cursors.length}</span>
+          <Button size="sm" variant="secondary" disabled={!nextBefore || audit.isPlaceholderData} onClick={() => setCursors((pages) => [...pages, nextBefore])}>Older</Button>
+        </div>}
+      </div>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <div className="min-w-0 flex-1 basis-56">
+          <Input label="Search audit events" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Action, target, or actor" />
+        </div>
+        <div className="w-full sm:w-48">
+          <SelectField label="Outcome" value={outcome} onChange={setOutcome} options={[
+            { value: "", label: "All outcomes" },
+            ...outcomes.map((value) => ({ value, label: titleCase(value) })),
+          ]} />
+        </div>
+        <Button variant="ghost" onClick={clearFilters} disabled={!search && !outcome}>Clear filters</Button>
+      </div>
+      <p className="my-3 text-xs text-muted" role="status">{audit.isLoading || audit.isPlaceholderData ? "Loading audit events" : audit.data ? `${visibleEvents.length} of ${events.length} ${before ? "events on this page" : "recent events"}` : ""}</p>
+      {audit.error ? <ErrorState error={audit.error} retry={audit.refetch} /> : audit.isLoading || audit.isPlaceholderData ? <LoadingState label="Reading audit history" /> : visibleEvents.length ? <div className="overflow-hidden rounded-[var(--radius-lg)] border">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[48rem] text-left text-sm">
             <thead className="bg-surface-muted text-xs text-muted">
@@ -848,7 +959,7 @@ export function ActivityPage() {
               </tr>
             </thead>
             <tbody className="divide-y bg-surface">
-              {audit.data.items.map((event) => (
+              {visibleEvents.map((event) => (
                 <tr key={event.id}>
                   <td className="whitespace-nowrap px-4 py-4 text-xs text-muted">
                     {formatTime(event.created_at)}
@@ -869,13 +980,14 @@ export function ActivityPage() {
             </tbody>
           </table>
         </div>
-      </div>
-    </div>
+      </div> : <EmptyState icon={FileSearch} title={events.length ? "No matching audit events" : "No audit events on this page"} description={events.length ? "Change or clear the filters, or check another page." : "Account and deployment changes appear in the audit log as they happen."} />}
+    </section>
   );
 }
 
 export function SettingsPage() {
   const client = useQueryClient();
+  const { bootstrap } = useAuth();
   const [boundaryDraft, setBoundaryDraft] = useState(null);
   const diagnostics = useQuery({
     queryKey: ["diagnostics"],
@@ -941,6 +1053,7 @@ export function SettingsPage() {
         title="Readiness and recovery"
         description="DEPLj keeps release blockers explicit and gives operators a consistent control-plane snapshot without exposing the master key."
       />
+      {!bootstrap?.demo_mode && <div className="mt-7"><DepljUpdates /></div>}
       <Card className="mt-7" tone={data.release_ready ? "default" : "accent"}>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>

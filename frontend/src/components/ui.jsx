@@ -1,5 +1,6 @@
-import { forwardRef, useEffect, useId, useRef, useState } from 'react'
-import { AlertCircle, Check, CheckCircle2, ChevronDown, Circle, Clock3, LoaderCircle, X, XCircle } from 'lucide-react'
+import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { AlertCircle, Check, CheckCircle2, ChevronDown, Circle, Clock3, LoaderCircle, XCircle } from 'lucide-react'
 import { cn, titleCase } from '../lib/utils'
 
 export const Button = forwardRef(function Button({ className, variant = 'primary', size = 'md', loading = false, children, disabled, ...props }, ref) {
@@ -49,7 +50,6 @@ export function SelectField({ label, value, onChange, options, placeholder = 'Ch
   function choose(option) { onChange(option.value); setOpen(false) }
   function onKeyDown(event) {
     if (unavailable) return
-    if (event.key === 'Escape') { setOpen(false); return }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       setOpen(true)
@@ -57,7 +57,12 @@ export function SelectField({ label, value, onChange, options, placeholder = 'Ch
     }
     if ((event.key === 'Enter' || event.key === ' ') && open) { event.preventDefault(); choose(options[active]) }
   }
-  return <div ref={rootRef} className="relative grid min-w-0 content-start gap-2 text-sm font-medium">
+  return <div ref={rootRef} className="relative grid min-w-0 content-start gap-2 text-sm font-medium" onKeyDown={(event) => {
+    if (event.key !== 'Escape' || !open) return
+    event.preventDefault()
+    setOpen(false)
+    rootRef.current?.querySelector('button')?.focus()
+  }}>
     <span id={`${id}-label`}>{label}</span>
     <button type="button" disabled={unavailable} aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="listbox" aria-expanded={open && !unavailable} aria-controls={`${id}-listbox`} onClick={() => setOpen((current) => !current)} onKeyDown={onKeyDown} className="flex h-[var(--control-lg)] w-full min-w-0 items-center justify-between gap-3 rounded-[var(--radius-sm)] border bg-surface-raised px-3 text-left transition-colors duration-[var(--duration-fast)] hover:border-border-strong disabled:bg-surface-muted disabled:text-subtle">
       <span id={`${id}-value`} className={cn('truncate', !selected && 'text-subtle')}>{selected?.label || placeholder}</span><ChevronDown className={cn('size-4 shrink-0 text-muted transition-transform duration-[var(--duration-fast)]', open && 'rotate-180')} aria-hidden="true" />
@@ -103,30 +108,57 @@ export function ErrorState({ error, retry }) {
 
 export function Dialog({ open, onClose, title, description, children, actions, destructive = false, size = 'md', bodyClassName }) {
   const panelRef = useRef(null)
+  const backdropPressed = useRef(false)
   const titleId = useId()
   const descriptionId = useId()
-  const previousFocus = useRef(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return
-    previousFocus.current = document.activeElement
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    panelRef.current?.focus()
-    const onKey = (event) => {
-      if (event.key === 'Escape') onClose()
-      if (event.key === 'Tab') {
-        const focusable = [...panelRef.current.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
-        if (!focusable.length) return
-        const first = focusable[0]
-        const last = focusable[focusable.length - 1]
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
-        if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
-      }
+    const panel = panelRef.current
+    const previousFocus = document.activeElement
+    panel.showModal()
+    return () => {
+      panel.close()
+      // React may remove the dialog before the browser restores the trigger.
+      queueMicrotask(() => {
+        if (!(previousFocus instanceof HTMLElement) || !previousFocus.isConnected) return
+        if (document.activeElement === document.body || panel.contains(document.activeElement)) {
+          previousFocus.focus({ preventScroll: true })
+        }
+      })
     }
-    document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = previousOverflow; previousFocus.current?.focus?.() }
-  }, [open, onClose])
+  }, [open])
   if (!open) return null
   const sizes = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-3xl', xl: 'max-w-6xl' }
-  return <div className="fixed inset-0 z-50 grid place-items-center bg-[var(--overlay)] p-4" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose() }}><div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} tabIndex={-1} className={cn('max-h-[calc(100vh-2rem)] w-full overflow-y-auto rounded-[var(--radius-lg)] border bg-surface-raised p-6 shadow-[var(--shadow-float)] scroll-cue', sizes[size] || sizes.md)}><div className="flex items-start justify-between gap-4"><div><h2 id={titleId} className="text-xl font-semibold tracking-tight">{title}</h2>{description && <p id={descriptionId} className={cn('mt-2 max-w-[65ch] text-sm leading-6', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}</div><Button variant="ghost" size="sm" aria-label="Close dialog" onClick={onClose}><X className="size-4" /></Button></div><div className={cn('mt-5', bodyClassName)}>{children}</div>{actions && <div className="mt-6 flex flex-wrap justify-end gap-2 border-t pt-5">{actions}</div>}</div></div>
+  return createPortal(<dialog
+    ref={panelRef} aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined}
+    className={cn('workspace-dialog fixed inset-0 m-auto h-fit max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-surface-raised text-foreground shadow-[var(--shadow-float)] backdrop:bg-[var(--overlay)] open:flex sm:max-h-[calc(100dvh-3rem)] sm:w-[calc(100%-3rem)]', sizes[size] || sizes.md)}
+    onCancel={(event) => {
+      if (event.target !== event.currentTarget) return
+      event.preventDefault()
+      onClose()
+    }}
+    onPointerDown={(event) => { backdropPressed.current = isDialogBackdrop(event) }}
+    onPointerCancel={() => { backdropPressed.current = false }}
+    onClick={(event) => {
+      const dismiss = backdropPressed.current && isDialogBackdrop(event)
+      backdropPressed.current = false
+      if (dismiss) onClose()
+    }}
+  >
+    <header className="min-w-0 shrink-0 border-b px-4 py-3 sm:px-6 sm:py-4">
+      <h2 id={titleId} className="break-words text-lg font-semibold tracking-tight sm:text-xl">{title}</h2>
+      {description && <p id={descriptionId} className={cn('mt-1 break-words text-sm leading-5', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}
+    </header>
+    <div className="scroll-cue min-h-0 min-w-0 overflow-y-auto overscroll-contain">
+      <div className={cn('min-w-0 p-4 sm:p-6', bodyClassName)}>{children}</div>
+    </div>
+    {actions && <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t px-4 py-3 sm:px-6">{actions}</footer>}
+  </dialog>, document.body)
+}
+
+
+function isDialogBackdrop(event) {
+  if (event.target !== event.currentTarget) return false
+  const { top, right, bottom, left } = event.currentTarget.getBoundingClientRect()
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom
 }
