@@ -5,9 +5,10 @@ DEPLj can send a JSON webhook when deployments, pending approvals, or scheduled 
 ```dotenv
 DEPLJ_NOTIFICATIONS_WEBHOOK_URL=https://notifications.example.com/deplj
 DEPLJ_NOTIFICATIONS_WEBHOOK_TOKEN=
+DEPLJ_NOTIFICATIONS_APPROVAL_REMINDER_HOURS=24
 ```
 
-The repository’s Compose and Portainer stacks pass both variables to the service. In a custom stack, add them to the DEPLj service’s `environment` as well as the stack’s environment values.
+The repository’s Compose and Portainer stacks pass these variables to the service. In a custom stack, add them to the DEPLj service’s `environment` as well as the stack’s environment values.
 
 The URL must use HTTPS. The token is optional and is sent as a bearer credential. Use an endpoint you control or trust, since it receives application names and links to your installation. A receiver must understand the generic payload below. Use a webhook relay to transform it for services with their own payload formats.
 
@@ -18,8 +19,8 @@ Open **Settings → Deployment and backup notifications**, then select **Send te
 | Workflow | Events |
 | --- | --- |
 | Docker and Compose | `deployment.docker.ready` for the manual promotion setting, `deployment.docker.active` after promotion, `deployment.docker.failed` on release failure, and `deployment.docker.promotion_failed` after promotion retries are exhausted |
-| Docker and Compose approval rules | `deployment.docker.approval_pending` when a ready release needs reviews, including after a rule change |
-| Kubernetes | `deployment.kubernetes.approval_pending` when a plan is submitted for review, `deployment.kubernetes.succeeded` or `deployment.kubernetes.failed` after apply, and `deployment.kubernetes.approval_blocked` when the worker holds an apply that no longer meets its rule |
+| Docker and Compose approval rules | `deployment.docker.approval_pending` when a ready release needs reviews, including after a rule change, and `deployment.docker.approval_reminder` while a review is still pending |
+| Kubernetes | `deployment.kubernetes.approval_pending` when a plan is submitted for review, `deployment.kubernetes.approval_reminder` while reviews are still needed, `deployment.kubernetes.succeeded` or `deployment.kubernetes.failed` after apply, and `deployment.kubernetes.approval_blocked` when the worker holds an apply that no longer meets its rule |
 | Scheduled off-host project backups | `backup.offhost.ready` after upload, `backup.offhost.retrying` on the first upload failure for a run, `backup.offhost.failed` if the run fails, and `backup.offhost.missed` if a scheduled run could not start |
 | Control-plane backup | `backup.database.ready` when DEPLj creates a SQLite snapshot for download |
 
@@ -29,6 +30,21 @@ the receiver is configured. If a request is approved, superseded, or otherwise
 resolved before an attempt, DEPLj drops the queued alert. Deployment alerts
 share the installation’s webhook, so use a receiver intended for the teams
 that review releases.
+
+### Approval reminders
+
+`DEPLJ_NOTIFICATIONS_APPROVAL_REMINDER_HOURS` sets the delay before the first
+reminder and the interval between reminders. The default is **24 hours**.
+Use a positive whole number of hours to change it, or **0** to disable reminders.
+The initial approval alert is still sent when reminders are disabled.
+
+Reminders use the configured webhook and apply to Docker/Compose and Kubernetes
+environments with a reviewer rule. The timer survives restarts. Approvals
+already waiting when reminders are enabled use their recorded alert time
+when available, or start their timer when first observed. After downtime,
+DEPLj queues one due reminder per pending approval. Each delivery uses the
+same retry and deduplication behavior as other alerts. Reminders stop once
+enough reviewers approve, the request is superseded, or the rule changes.
 
 A scheduled run requested through **Run now** follows the same off-host notification flow. Manual local k3s snapshots, restores, and restore drills report their status in the project’s **Backups** panel.
 

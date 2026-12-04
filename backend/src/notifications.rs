@@ -11,6 +11,8 @@ use url::Url;
 
 use crate::AppState;
 
+mod reminders;
+
 const MAX_ATTEMPTS: i64 = 4;
 const CLAIM_SECONDS: i64 = 30;
 const EXPIRE_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -20,6 +22,7 @@ pub(crate) struct Target {
     url: Url,
     token: Option<SecretString>,
     fingerprint: String,
+    approval_reminder_hours: u32,
 }
 
 impl Target {
@@ -29,12 +32,17 @@ impl Target {
             return None;
         }
         let token = std::env::var("DEPLJ_NOTIFICATIONS_WEBHOOK_TOKEN").ok();
-        Self::new(&endpoint, token).or_else(|| {
-            tracing::warn!(
-                "Operational notifications disabled because the webhook settings are invalid"
-            );
-            None
-        })
+        Self::new(&endpoint, token)
+            .map(|mut target| {
+                target.approval_reminder_hours = reminders::interval_hours();
+                target
+            })
+            .or_else(|| {
+                tracing::warn!(
+                    "Operational notifications disabled because the webhook settings are invalid"
+                );
+                None
+            })
     }
 
     fn new(endpoint: &str, token: Option<String>) -> Option<Self> {
@@ -58,6 +66,7 @@ impl Target {
             url,
             token: token.map(SecretString::from),
             fingerprint,
+            approval_reminder_hours: reminders::DEFAULT_HOURS,
         })
     }
 }
@@ -75,6 +84,13 @@ pub async fn start(state: AppState) -> Result<()> {
     }
     sqlx::query("UPDATE notification_deliveries SET status='failed',finished_at=unixepoch(),last_error='Webhook receiver changed or was disabled' WHERE status='pending' AND target NOT IN (SELECT fingerprint FROM notification_target)")
         .execute(&mut *tx).await?;
+    if let Some(target) = &target
+        && target.approval_reminder_hours == 0
+    {
+        sqlx::query("DELETE FROM notification_deliveries WHERE target=? AND status='pending'
+            AND event IN ('deployment.docker.approval_reminder','deployment.kubernetes.approval_reminder')")
+            .bind(&target.fingerprint).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     if let Some(target) = target {
         let client = reqwest::Client::builder()
@@ -83,7 +99,21 @@ pub async fn start(state: AppState) -> Result<()> {
             .timeout(Duration::from_secs(10))
             .build()?;
         tokio::spawn(async move {
+            let mut next_scan = tokio::time::Instant::now();
             loop {
+                if target.approval_reminder_hours > 0 && tokio::time::Instant::now() >= next_scan {
+                    next_scan = tokio::time::Instant::now() + Duration::from_secs(60);
+                    if let Err(error) = reminders::enqueue_due(
+                        &state.db,
+                        &target.fingerprint,
+                        target.approval_reminder_hours,
+                        Utc::now().timestamp(),
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, "approval reminder scan failed");
+                    }
+                }
                 match deliver_one(&state, &client, &target).await {
                     Ok(true) => continue,
                     Ok(false) => {}
@@ -116,7 +146,14 @@ pub(crate) async fn history(state: &AppState) -> Result<Value> {
     )
     .fetch_all(&state.db)
     .await?;
-    Ok(json!({"configured":state.config.notification_target.is_some(),"items":items}))
+    let reminder_hours = state
+        .config
+        .notification_target
+        .as_ref()
+        .map(|target| target.approval_reminder_hours);
+    Ok(
+        json!({"configured":state.config.notification_target.is_some(),"items":items,"approval_reminder_hours":reminder_hours}),
+    )
 }
 
 pub(crate) async fn test_delivery(db: &SqlitePool) -> Result<bool> {
@@ -137,7 +174,7 @@ async fn claim(db: &SqlitePool, target: &str, now: i64) -> Result<Option<Deliver
          WHERE d.target=? AND d.status='pending' AND d.approval_ref IS NOT NULL AND d.next_at<=?
            AND NOT EXISTS (
                SELECT 1 FROM pending_approval_notifications n
-               WHERE n.event=d.event AND n.approval_ref=d.approval_ref AND n.approval_revision=d.approval_revision
+               WHERE n.event=replace(d.event,'.approval_reminder','.approval_pending') AND n.approval_ref=d.approval_ref AND n.approval_revision=d.approval_revision
            )",
     )
     .bind(target)
@@ -428,6 +465,118 @@ mod tests {
         assert_eq!(delivery.event, "deployment.kubernetes.approval_blocked");
     }
 
+    #[tokio::test]
+    async fn approval_reminders_age_repeat_and_stop_when_work_is_resolved() {
+        let db = database().await;
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','',''),('admin','admin','','member','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('group','Studio','now','now');
+             INSERT INTO project_memberships VALUES ('group','admin','admin');
+             INSERT INTO projects(id,slug,name,group_id,created_at,updated_at) VALUES ('source','studio','Studio','group','now','now');
+             INSERT INTO clusters(id,name,provider,created_at,updated_at) VALUES ('cluster','Cluster','kubernetes','now','now');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,runtime_engine,cluster_id,kubernetes_namespace,required_reviewers)
+               VALUES ('docker','source','Production','prod','main','now','now','docker',NULL,NULL,1),
+                      ('kube','source','Kubernetes','kube','main','now','now','kubernetes','cluster','prod',1);
+             INSERT INTO kubernetes_deployment_requests(id,environment_id,cluster_id,application,namespace,manifest_hash,review_summary_json,requested_by,policy_revision,created_at)
+               VALUES ('review','kube','cluster','studio','prod','hash','{}','owner',0,'now');
+             INSERT INTO notification_target VALUES (1,'receiver');
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at)
+               VALUES ('release','source','docker','a','main','owner','manual','queued',1,'{}','now','now');
+             UPDATE releases SET status='ready' WHERE id='release';",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let now = Utc::now().timestamp();
+        sqlx::query(
+            "UPDATE notification_deliveries SET created_at=?,finished_at=?,status='delivered'",
+        )
+        .bind(now - 3600)
+        .bind(now - 1800)
+        .execute(&db)
+        .await
+        .unwrap();
+        reminders::enqueue_due(&db, "old-receiver", 1, now)
+            .await
+            .unwrap();
+        let state_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approval_reminder_state")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(state_rows, 0);
+        reminders::enqueue_due(&db, "receiver", 1, now)
+            .await
+            .unwrap();
+        reminders::enqueue_due(&db, "receiver", 1, now + 1799)
+            .await
+            .unwrap();
+        assert!(claim(&db, "receiver", now + 1799).await.unwrap().is_none());
+
+        // Re-running the scheduler for the same deadline must not create another delivery.
+        for _ in 0..2 {
+            reminders::enqueue_due(&db, "receiver", 1, now + 1800)
+                .await
+                .unwrap();
+        }
+        let docker = claim(&db, "receiver", now + 1800).await.unwrap().unwrap();
+        assert_eq!(docker.event, "deployment.docker.approval_reminder");
+        assert_eq!(docker.path, "/projects/groups/group#project-releases");
+        assert!(claim(&db, "receiver", now + 1800).await.unwrap().is_none());
+        record_result(&db, &docker, false, None, now + 1810)
+            .await
+            .unwrap();
+
+        // The preexisting Kubernetes request had no initial webhook alert. Its
+        // reminder starts one hour after the first scan observed it.
+        reminders::enqueue_due(&db, "receiver", 1, now + 3600)
+            .await
+            .unwrap();
+        let kube = claim(&db, "receiver", now + 3600).await.unwrap().unwrap();
+        assert_eq!(kube.event, "deployment.kubernetes.approval_reminder");
+        assert_eq!(kube.path, "/projects/groups/group#kubernetes-approvals");
+        record_result(&db, &kube, true, Some("Retry".into()), now + 3600)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO kubernetes_deployment_votes VALUES ('review','admin','now')")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(claim(&db, "receiver", now + 3630).await.unwrap().is_none());
+
+        // Repeat timing is persisted and uses the actual delivery time.
+        reminders::enqueue_due(&db, "receiver", 1, now + 5409)
+            .await
+            .unwrap();
+        assert!(claim(&db, "receiver", now + 5409).await.unwrap().is_none());
+        reminders::enqueue_due(&db, "receiver", 1, now + 5410)
+            .await
+            .unwrap();
+        let repeat = claim(&db, "receiver", now + 5410).await.unwrap().unwrap();
+        assert_eq!(repeat.event, docker.event);
+        assert_ne!(repeat.id, docker.id);
+
+        // A reminder already retrying never piles up another, even after downtime.
+        for _ in 0..2 {
+            reminders::enqueue_due(&db, "receiver", 1, now + 20000)
+                .await
+                .unwrap();
+        }
+        let retry = claim(&db, "receiver", now + 20000).await.unwrap().unwrap();
+        assert_eq!(retry.id, repeat.id);
+        assert_eq!(retry.attempts, 2);
+        assert!(claim(&db, "receiver", now + 20000).await.unwrap().is_none());
+        sqlx::query("INSERT INTO release_approvals VALUES ('release','admin',0,'now')")
+            .execute(&db)
+            .await
+            .unwrap();
+        reminders::enqueue_due(&db, "receiver", 1, now + 24000)
+            .await
+            .unwrap();
+        assert!(claim(&db, "receiver", now + 24000).await.unwrap().is_none());
+    }
+
     type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
 
     async fn receive(
@@ -471,6 +620,7 @@ mod tests {
             url: Url::parse(&endpoint).unwrap(),
             token: Some(SecretString::from("fixture")),
             fingerprint: "receiver".into(),
+            approval_reminder_hours: reminders::DEFAULT_HOURS,
         };
         let client = reqwest::Client::new();
         let now = Utc::now().timestamp();
