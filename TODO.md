@@ -53,9 +53,10 @@ evidence are present in the same revision.
   checksum/digest-verified Metrics Server version by default.
 - [x] In an external cluster, never silently install Metrics Server. Offer a
   reviewed plan and explicit operator action when it is absent.
-- [x] Add a [live CPU autoscaling gate](deploy/lab/README.md#live-kubernetes-autoscaling)
-  for independent scale-up, return to the minimum after the stabilization
-  window, and degraded-mode reporting and recovery when Metrics Server stops.
+- [x] Pass the [live CPU autoscaling gate](deploy/lab/README.md#live-kubernetes-autoscaling)
+  on disposable k3s. The target scaled from one to three ready replicas and
+  returned to one. The control stayed at one. Verified degraded capability
+  reporting after Metrics Server stopped and restored metrics afterward.
 - [ ] Run the same workload proof against the native Full installation and
   record the k3s version and Metrics Server lifecycle evidence.
 
