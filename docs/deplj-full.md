@@ -105,6 +105,18 @@ Privileged lifecycle operations exposed through the console must:
 
 No UI endpoint may claim to install, upgrade, repair, restore, or uninstall a managed cluster before the corresponding typed operation, journal, filesystem policy, recovery behavior, and failure tests exist. See [`../deploy/full/README.md`](../deploy/full/README.md) for the exact binary, config, socket, service, and client commands.
 
+## Native worker enrollment
+
+[Reviewed worker enrollment](../deploy/full/README.md#enroll-a-native-k3s-worker)
+runs on the native hosts as root. The server review binds the target cluster,
+CA hash, worker name and IPv4, pinned artifact, and a short ticket lifetime.
+It issues an agent-only bootstrap credential into a private file for direct
+transfer. The worker installs the matching pinned binary and k3s agent unit.
+Server verification records the Ready worker's Node UID and revokes bootstrap
+authentication. The console reads the new node through its existing managed
+Kubernetes connection. Cold maintenance remains restricted to a single-node
+cluster because worker-local volumes are outside that recovery layout.
+
 ## Operation journal contract
 
 The host library now has a bounded, versioned install journal rooted at `/var/lib/deplj-host/operations`. A new operation records its UUID, content-addressed plan, exact k3s version/digest, and the complete preflight-to-registration stage list before any stage may start. Every transition is validated as a sequential state machine and persisted through a same-directory temporary file, file sync, atomic rename on Linux, and directory sync. A restart converts a running operation or between-stage run into `interrupted`; it never infers success. Failure evidence is a fixed enum rather than arbitrary process output, so credentials cannot accidentally enter the journal through an error string. The loader bounds file size, rejects links, non-canonical IDs, path traversal, artifact drift, missing/reordered stages, and cross-field status contradictions.
@@ -200,9 +212,23 @@ service and original runtime paths were absent afterward. The retained
 SQLite datastore and PVC marker were present, and DEPLj returned with the
 original owner and external destination fixture available.
 
+### Native worker enrollment drill
+
+On separate Debian 13 AMD64 VMs, the enrollment CLI rejected an incorrect
+confirmation, retired an unused ticket, and installed the pinned
+`v1.37.2+k3s1` systemd agent. Server verification recorded the Ready worker's
+Node UID and revoked the ticket. After a systemd restart, the worker renewed
+its Kubernetes lease using its node credential. The cold-maintenance guard
+refused to run while enrollment was active.
+
+The emulated server panicked during guided bootstrap. After recovery,
+the enrollment drill used a disposable managed-cluster record for the
+running native server. A single fresh-host run from guided bootstrap
+through worker enrollment remains to be verified.
+
 ## Remaining acceptance
 
 The installer, guided bootstrap, service restart gate, offline recovery,
 native maintenance, credential rotation, repair, and uninstall have been
-verified on Debian 13 AMD64. Node enrollment, live autoscaling on native
-Full, and control-plane HA are tracked in [TODO.md](../TODO.md).
+verified on Debian 13 AMD64. Live autoscaling on native Full, worker-aware
+maintenance and recovery, and control-plane HA are tracked in [TODO.md](../TODO.md).

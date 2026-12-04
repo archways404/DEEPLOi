@@ -134,9 +134,10 @@ evidence are present in the same revision.
 
 ### 6. Add nodes and real availability without confusing it with replicas
 
-- [ ] Add a managed flow for joining additional k3s agent nodes using
-  short-lived enrollment material that is never exposed in logs, audit payloads,
-  browser storage, or support bundles.
+- [x] Add [reviewed native k3s worker enrollment](deploy/full/README.md#enroll-a-native-k3s-worker)
+  with short-lived agent tickets delivered through private root-owned files.
+- [ ] Extend native recovery and maintenance to include worker-local volumes
+  and coordinate changes across the server and enrolled workers.
 - [x] Explain in the UI that multiple replicas on one physical node improve
   rollout/process resilience and throughput but do not survive host failure.
 - [x] When multiple schedulable nodes exist, support topology-spread or
