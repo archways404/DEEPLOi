@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { Button, Card, Dialog, ErrorState, Input, LoadingState, SelectField, Textarea } from './ui'
+import { DockerVariableImportDialog } from './docker-variable-import'
 import { KubernetesVariableImport } from './kubernetes-variable-import'
 
 export function ScopedVariables({ scope, ownerId, title, initialRuntime = 'docker' }) {
@@ -39,6 +40,8 @@ function ScopeEditor({ path, branch, kubernetes }) {
   const [secret, setSecret] = useState('')
   const [secretKey, setSecretKey] = useState('')
   const [removing, setRemoving] = useState(null)
+  const [dockerImportOpen, setDockerImportOpen] = useState(false)
+  const [dockerImportedCount, setDockerImportedCount] = useState(0)
   const client = useQueryClient()
   const suffix = branch ? `?branch=${encodeURIComponent(branch)}` : ''
   const key = ['scoped-variables', path, branch]
@@ -88,6 +91,17 @@ function ScopeEditor({ path, branch, kubernetes }) {
             </div>
           </li>)}</ul>
         ) : <p className="text-sm text-muted">No values saved in this scope.</p>}
+        {!kubernetes && <Button type="button" size="sm" variant="secondary"
+          disabled={!variables.data || Boolean(variables.error) || save.isPending || remove.isPending}
+          onClick={() => { setDockerImportedCount(0); setDockerImportOpen(true) }}>Import .env</Button>}
+        {dockerImportOpen && <DockerVariableImportDialog
+          destination={branch ? `branch ${branch}` : 'defaults for all branches'} path={path + suffix} existing={variables.data.items}
+          onClose={() => setDockerImportOpen(false)} onSaved={async (count) => {
+            await refresh()
+            setDockerImportOpen(false)
+            setDockerImportedCount(count)
+          }} />}
+        {dockerImportedCount > 0 && <p role="status" className="text-sm text-success">Imported {dockerImportedCount} {dockerImportedCount === 1 ? 'variable' : 'variables'}.</p>}
         {kubernetes && variables.data && <KubernetesVariableImport
           existing={new Set(variables.data.items.map((item) => item.runtime_name))}
           secretNames={new Set(variables.data.items.filter((item) => item.binding.kind === 'secret').map((item) => item.runtime_name))}
