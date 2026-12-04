@@ -134,7 +134,7 @@ await runWorkloadLab(async ({ owner, contexts, kubectl, compose, sql, restart, w
   const rejectionEvents = ['deployment.docker.rejected', 'deployment.kubernetes.rejected']
   await awaitValue(async () => (await owner('GET', '/notifications')).items
     .filter((item) => rejectionEvents.includes(item.event))
-    .filter((item) => item.path === `${projectPath}#approval-history-panel`)
+    .filter((item) => item.path === `/projects/groups/${group}#approval-history-panel`)
     .filter((item) => !process.env.DEPLJ_ACCEPTANCE_WEBHOOK_URL || item.status === 'delivered')
     .map((item) => item.event).sort(), rejectionEvents, 45_000)
   console.log(process.env.DEPLJ_ACCEPTANCE_WEBHOOK_URL

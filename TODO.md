@@ -146,13 +146,14 @@ evidence are present in the same revision.
 
 ## Deployment review acceptance
 
-- [ ] Run the [live approval gate](deploy/lab/README.md#deployment-approvals-on-disposable-workloads)
-  against the release image. Verify Docker promotion and Kubernetes apply
-  against real runtimes, including rejection, expiry while queued, review
-  renewal, and recovery after restarting DEPLj.
-- [ ] Verify webhook acknowledgment for both rejection events against a
-  disposable HTTPS receiver. Record the image digest and the delivery
-  outcomes with the release evidence.
+- [x] Run the [live approval gate](deploy/lab/README.md#deployment-approvals-on-disposable-workloads)
+  against real Docker and k3s runtimes. Verified Docker rejection and review
+  renewal, Kubernetes rejection and queued expiry, service restart, and
+  successful deployment with fresh approval. Both rejection events appeared
+  in notification history.
+- [ ] Repeat the gate against the published release image with a disposable
+  HTTPS receiver. Record the image digest and acknowledgment of both
+  rejection webhooks.
 
 ## Build and deployment execution experience
 

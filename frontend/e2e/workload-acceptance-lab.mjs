@@ -26,15 +26,18 @@ export async function runWorkloadLab(run, { withDocker = true } = {}) {
   let succeeded = false
   try {
     compose('up', '-d', 'deplj', 'k3s', ...(withDocker ? ['docker'] : []))
-    const port = compose('port', 'deplj', '8080').trim().match(/^127\.0\.0\.1:(\d+)$/)?.[1]
-    assert.ok(port, 'The disposable control plane must be bound to loopback')
-    const origin = `http://127.0.0.1:${port}`
+    const loopbackOrigin = () => {
+      const port = compose('port', 'deplj', '8080').trim().match(/^127\.0\.0\.1:(\d+)$/)?.[1]
+      assert.ok(port, 'The disposable control plane must be bound to loopback')
+      return `http://127.0.0.1:${port}`
+    }
+    let origin = loopbackOrigin()
     const contexts = async () => {
-      const http = await request.newContext({ baseURL: origin, timeout: 30_000 })
+      const http = await request.newContext({ timeout: 30_000 })
       clients.push(http)
       let csrf
       return async (method, path, body, status = 200) => {
-        const response = await http.fetch(`/api${path}`, { method, data: body, headers: csrf ? { 'x-csrf-token': csrf } : {}, maxRedirects: 0 })
+        const response = await http.fetch(`${origin}/api${path}`, { method, data: body, headers: csrf ? { 'x-csrf-token': csrf } : {}, maxRedirects: 0 })
         const result = await response.json().catch(() => ({}))
         assert.equal(response.status(), status, `${method} ${path}: ${result.error?.message || response.status()}`)
         if (result.csrf_token) csrf = result.csrf_token
@@ -82,6 +85,7 @@ export async function runWorkloadLab(run, { withDocker = true } = {}) {
     }
     const restart = async () => {
       compose('restart', 'deplj')
+      origin = loopbackOrigin()
       await waitLive()
     }
     const watchJob = async (id) => {
