@@ -1,0 +1,245 @@
+use super::{
+    ApiError, ApiResult, AppState, ApplyApplicationInput, UserSession, apply_kubernetes_plan,
+    audit, project_access, require_auth_with_demo_policy,
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use chrono::Utc;
+use serde_json::{Value, json};
+use sqlx::{Row, SqliteConnection};
+use uuid::Uuid;
+
+use crate::application_manifest::{ApplicationManifest, ApplicationPlan};
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/project-groups/{group}/kubernetes-approvals", get(list))
+        .route(
+            "/project-groups/{group}/kubernetes-approvals/{id}/approve",
+            post(approve),
+        )
+        .route(
+            "/project-groups/{group}/kubernetes-approvals/{id}/apply",
+            post(apply),
+        )
+}
+
+pub(crate) struct ApprovalTarget<'a> {
+    pub environment: Option<&'a str>,
+    pub cluster: &'a str,
+    pub namespace: &'a str,
+}
+
+pub(crate) async fn protected_target(
+    connection: &mut SqliteConnection,
+    target: ApprovalTarget<'_>,
+) -> Result<Option<String>, sqlx::Error> {
+    // A protected environment owns its deployment namespace. An unassigned plan
+    // must not reach it by choosing a different application name.
+    sqlx::query_scalar(
+        "SELECT e.id FROM environments e
+         WHERE e.runtime_engine='kubernetes' AND e.required_reviewers>0
+           AND (e.id=? OR (e.cluster_id=? AND e.kubernetes_namespace=?))
+         ORDER BY e.id IS ? ASC, e.id LIMIT 1",
+    )
+    .bind(target.environment)
+    .bind(target.cluster)
+    .bind(target.namespace)
+    .bind(target.environment)
+    .fetch_optional(connection)
+    .await
+}
+
+pub(super) struct Submission<'a> {
+    pub environment: &'a str,
+    pub cluster: &'a str,
+    pub review: Option<&'a str>,
+    pub commit: Option<&'a str>,
+    pub manifest: &'a str,
+    pub plan: &'a ApplicationPlan,
+    pub base_job: Option<&'a str>,
+}
+
+pub(super) async fn submit(
+    connection: &mut SqliteConnection,
+    user: &UserSession,
+    input: Submission<'_>,
+) -> ApiResult<Value> {
+    let (group, revision): (Option<String>, i64) = sqlx::query_as(
+        "SELECT p.group_id,e.approval_revision FROM environments e JOIN projects p ON p.id=e.project_id
+         WHERE e.id=? AND p.status!='pending_deletion'",
+    ).bind(input.environment).fetch_one(&mut *connection).await?;
+    let group = group.ok_or_else(|| {
+        ApiError::conflict("Assign this source to a project before requesting approval")
+    })?;
+    let previous: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM kubernetes_deployment_requests WHERE environment_id=? AND job_id IS NULL AND superseded_at IS NULL
+           AND policy_revision=? AND manifest_hash=? AND branch_review_id IS ? AND base_job_id IS ?",
+    ).bind(input.environment).bind(revision).bind(&input.plan.manifest_hash).bind(input.review)
+        .bind(input.base_job).fetch_optional(&mut *connection).await?;
+    if let Some(id) = previous {
+        return Ok(json!({"status":"awaiting_approval","approval_id":id,"group_id":group}));
+    }
+    let spec: ApplicationManifest =
+        serde_yaml::from_str(input.manifest).map_err(anyhow::Error::from)?;
+    let summary = json!({
+        "images":spec.spec.services.iter().map(|service| json!({"name":service.name,"image":service.image})).collect::<Vec<_>>(),
+        "migrations":spec.spec.migrations.iter().map(|migration| json!({"name":migration.name,"image":migration.image})).collect::<Vec<_>>(),
+        "components":input.plan.components,
+    });
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE kubernetes_deployment_requests SET superseded_at=? WHERE environment_id=? AND job_id IS NULL AND superseded_at IS NULL")
+        .bind(&now).bind(input.environment).execute(&mut *connection).await?;
+    sqlx::query("INSERT INTO kubernetes_deployment_requests(id,environment_id,cluster_id,application,namespace,manifest_hash,source_manifest,branch_review_id,commit_sha,review_summary_json,requested_by,policy_revision,base_job_id,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(input.environment).bind(input.cluster).bind(&input.plan.application).bind(&input.plan.namespace)
+        .bind(&input.plan.manifest_hash).bind(input.review.is_none().then_some(input.manifest))
+        .bind(input.review).bind(input.commit).bind(summary.to_string()).bind(&user.user_id)
+        .bind(revision).bind(input.base_job).bind(&now).execute(&mut *connection).await?;
+    audit(connection, "user", Some(&user.user_id), "kubernetes_approval.request", "kubernetes_deployment_request",
+        Some(&id), "success", json!({"group_id":group,"environment_id":input.environment,"manifest_hash":input.plan.manifest_hash})).await?;
+    Ok(json!({"status":"awaiting_approval","approval_id":id,"group_id":group}))
+}
+
+async fn list(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(group): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
+    let mut tx = state.db.begin().await?;
+    let role = if user.role == "member" {
+        project_access::membership(&mut tx, &group, &user.user_id).await?
+    } else {
+        super::require_owner(user.clone())?;
+        user.role
+    };
+    let rows = sqlx::query(
+        "SELECT s.id,s.application,s.namespace,s.environment_name,s.cluster_name,s.manifest_hash,s.commit_sha,
+                s.created_at,s.requested_by,s.required_reviewers,s.approval_count,s.review_summary_json,
+                EXISTS(SELECT 1 FROM kubernetes_deployment_votes v WHERE v.request_id=s.id AND v.reviewer_id=?2) AS approved
+         FROM kubernetes_deployment_review_status s
+         WHERE s.group_id=?1 AND s.job_id IS NULL AND s.superseded_at IS NULL
+           AND s.required_reviewers>0 AND s.policy_revision=s.approval_revision ORDER BY s.created_at DESC",
+    ).bind(&group).bind(&user.user_id).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let items = rows.into_iter().map(|row| {
+        let required = row.get::<i64,_>("required_reviewers");
+        let approvals = row.get::<i64,_>("approval_count");
+        let approved = row.get::<bool,_>("approved");
+        let summary: Value = serde_json::from_str(row.get("review_summary_json"))?;
+        Ok::<_, serde_json::Error>(json!({
+            "id":row.get::<&str,_>("id"),
+            "application":row.get::<&str,_>("application"),
+            "namespace":row.get::<&str,_>("namespace"),
+            "environment_name":row.get::<&str,_>("environment_name"),
+            "cluster_name":row.get::<&str,_>("cluster_name"),
+            "manifest_hash":row.get::<&str,_>("manifest_hash"),
+            "commit_sha":row.get::<Option<&str>,_>("commit_sha"),
+            "created_at":row.get::<&str,_>("created_at"),
+            "summary":summary,
+            "required_reviewers":required,
+            "approval_count":approvals,
+            "approved":approved,
+            "can_approve":!approved && matches!(role.as_str(),"admin" | "owner") && user.user_id!=row.get::<&str,_>("requested_by"),
+            "can_apply":approvals >= required && matches!(role.as_str(),"admin" | "operator" | "owner"),
+        }))
+    }).collect::<Result<Vec<_>,_>>().map_err(anyhow::Error::from)?;
+    Ok(Json(json!({"items":items})))
+}
+
+async fn approve(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((group, id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth_with_demo_policy(&headers, &state, true, false).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    if user.role != "owner"
+        && (user.role != "member"
+            || project_access::membership(&mut tx, &group, &user.user_id).await? != "admin")
+    {
+        return Err(ApiError::forbidden(
+            "A project administrator must approve this plan",
+        ));
+    }
+    let requester: String = sqlx::query_scalar(
+        "SELECT requested_by FROM kubernetes_deployment_review_status WHERE id=? AND group_id=?
+         AND job_id IS NULL AND superseded_at IS NULL AND required_reviewers>0 AND policy_revision=approval_revision",
+    ).bind(&id).bind(&group).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| ApiError::not_found("Pending approval request not found"))?;
+    if requester == user.user_id {
+        return Err(ApiError::forbidden(
+            "The person who requested the deployment cannot approve it",
+        ));
+    }
+    let vote = sqlx::query("INSERT INTO kubernetes_deployment_votes(request_id,reviewer_id,created_at) VALUES (?,?,?) ON CONFLICT DO NOTHING")
+        .bind(&id).bind(&user.user_id).bind(Utc::now().to_rfc3339()).execute(&mut *tx).await?;
+    if vote.rows_affected() != 0 {
+        audit(
+            &mut *tx,
+            "user",
+            Some(&user.user_id),
+            "kubernetes_approval.approve",
+            "kubernetes_deployment_request",
+            Some(&id),
+            "success",
+            json!({"group_id":group}),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn apply(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((group, id)): Path<(String, String)>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let user = require_auth_with_demo_policy(&headers, &state, true, false).await?;
+    let mut tx = state.db.begin().await?;
+    authorize_apply(&mut tx, &group, &user).await?;
+    let row = sqlx::query("SELECT environment_id,cluster_id,source_manifest,branch_review_id,manifest_hash
+        FROM kubernetes_deployment_review_status WHERE id=? AND group_id=? AND job_id IS NULL AND superseded_at IS NULL")
+        .bind(&id).bind(&group).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| ApiError::not_found("Pending approval request not found"))?;
+    tx.commit().await?;
+    apply_kubernetes_plan(
+        state,
+        user,
+        row.get("cluster_id"),
+        ApplyApplicationInput {
+            environment_id: Some(row.get("environment_id")),
+            manifest: row.get("source_manifest"),
+            branch_review_id: row.get("branch_review_id"),
+            plan_hash: Some(row.get("manifest_hash")),
+        },
+        Some((group, id)),
+    )
+    .await
+}
+
+pub(super) async fn authorize_apply(
+    connection: &mut SqliteConnection,
+    group: &str,
+    user: &UserSession,
+) -> ApiResult<()> {
+    if user.role == "owner"
+        || (user.role == "member"
+            && matches!(
+                project_access::membership(connection, group, &user.user_id)
+                    .await?
+                    .as_str(),
+                "admin" | "operator"
+            ))
+    {
+        return Ok(());
+    }
+    Err(ApiError::forbidden("Project operator access is required"))
+}

@@ -121,13 +121,13 @@ credentials, backups, runtime settings, and deployment configuration.
 The installation owner can assign the **Project admin** role. Project admins can
 invite, change, and remove Viewers and Operators in their own project. The
 installation owner manages administrator roles and administrator invitations.
-Project admins can also review Docker/Compose releases and can promote them
-once the applicable rule is satisfied.
+Project admins can also review Docker/Compose releases and Kubernetes plans and deploy them once the
+applicable rule is satisfied.
 
 ### Require deployment approvals
 
 As the installation owner, go to **Projects → your project → Environments** and
-select **Approval rule** on a Docker/Compose environment. Choose zero to three
+select **Approval rule** on an environment. Choose zero to three
 required reviewers. Zero keeps the existing environment promotion settings.
 With a rule enabled, a verified release waits for approval even when the
 environment would normally promote automatically.
@@ -144,7 +144,20 @@ destination invalidates pending approvals. Removing or downgrading an admin
 removes their approvals from the project. The worker checks the rule again
 before beginning promotion. A promotion that has already started can finish.
 
-These rules cover Docker/Compose release promotion. Branch previews still
-expire and deploy automatically, and Kubernetes still uses reviewed application
-plans. The installation owner can roll back to a previously active retained
-release as an emergency recovery action.
+Branch previews still expire and deploy automatically. The installation owner
+can roll back to a previously active retained release as an emergency recovery
+action.
+
+For Kubernetes, open **Review deployment** from the environment, render the
+manifest or Git plan, then select **Request deployment approval**. The project
+page lists pending plans under **Kubernetes deployment approvals**. Reviewers
+see the cluster, namespace, commit, image references, scaling, and rendered
+plan fingerprint. Another eligible user must approve a plan submitted by the
+installation owner. Once the rule is met, an Operator, Project admin, or
+installation owner can choose **Apply approved plan**.
+
+A protected Kubernetes environment uses a dedicated namespace for deployments
+through DEPLj. A changed rendered plan, Git source, rule, or deployment target
+can require a new request. The worker rechecks approvals before contacting
+the cluster. If it blocks an apply, submit the current plan again. Reviewed
+Kubernetes rollback remains an owner recovery action for retained revisions.

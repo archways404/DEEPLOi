@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
+import { KubernetesApprovals } from '../components/kubernetes-approvals'
 import { ProjectAccess } from '../components/project-access'
 import { ProjectK3s } from '../components/project-k3s'
 import { ScopedVariables } from '../components/scoped-variables'
@@ -236,10 +237,10 @@ export function ProjectGroupPage() {
             <p className="mt-1 break-all font-mono text-xs text-muted">{environment.branch_pattern}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {environment.runtime_engine === 'docker' && Number(environment.required_reviewers) > 0 && <span className="inline-flex items-center text-xs text-muted">
+            {Number(environment.required_reviewers) > 0 && <span className="inline-flex items-center text-xs text-muted">
               {environment.required_reviewers} required {Number(environment.required_reviewers) === 1 ? 'approval' : 'approvals'}
             </span>}
-            {canManage && environment.runtime_engine === 'docker' && environment.required_reviewers != null && <Button variant="secondary" size="sm" onClick={() => setRuleEnvironment(environment)}>Approval rule</Button>}
+            {canManage && environment.required_reviewers != null && <Button variant="secondary" size="sm" onClick={() => setRuleEnvironment(environment)}>Approval rule</Button>}
             {!publicDemo && !member && <>
               <Link className={linkClass} to={`/projects/${environment.project_id}/environments?edit=${encodeURIComponent(environment.id)}`}>Branch settings</Link>
               <Link className={linkClass} to={`/projects/${environment.project_id}/secrets?environment=${encodeURIComponent(environment.id)}`}>Variables</Link>
@@ -249,6 +250,9 @@ export function ProjectGroupPage() {
         </article>)}
       </div>
     </section>}
+
+    {!demo && environments.some((environment) => environment.runtime_engine === 'kubernetes' && Number(environment.required_reviewers) > 0) &&
+      <KubernetesApprovals key={groupId} groupId={groupId} />}
 
     {releases.length > 0 && <section className="space-y-3" aria-labelledby="project-releases">
       <h2 id="project-releases" className="text-lg font-semibold">Recent releases</h2>

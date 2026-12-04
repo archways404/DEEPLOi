@@ -1082,6 +1082,267 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn kubernetes_approval_binds_plan_target_and_current_reviewers() {
+        let (_directory, state) = fixture(false).await;
+        let app = crate::api::router(state.clone());
+        let db = &state.db;
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','',''),('admin','admin','','member','',''),
+                      ('operator','operator','','member','',''),('other','other','','member','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('alpha','Alpha','',''),('beta','Beta','','');
+             INSERT INTO project_memberships VALUES ('alpha','admin','admin'),('alpha','operator','operator'),('beta','other','admin');
+             INSERT INTO clusters(id,name,provider,server_url,status,created_at,updated_at)
+               VALUES ('demo-cluster-edge','Lab','kubernetes','https://cluster.invalid','connected','','');
+             INSERT INTO projects(id,group_id,slug,name,created_at,updated_at) VALUES ('source','alpha','app','Source','','');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,runtime_engine,cluster_id,kubernetes_namespace)
+               VALUES ('prod','source','Production','prod','main','','','kubernetes','demo-cluster-edge','production');",
+        ).execute(db).await.unwrap();
+        async fn actor(state: &AppState, id: &str) -> Session {
+            let (token, csrf) = crate::api::create_session(state, id).await.unwrap();
+            Session {
+                cookie: format!("deplj_session={token}"),
+                csrf,
+            }
+        }
+
+        let owner = actor(&state, "owner").await;
+        let admin = actor(&state, "admin").await;
+        let operator = actor(&state, "operator").await;
+        let other = actor(&state, "other").await;
+        let manifest = format!(
+            "apiVersion: deplj.io/v1alpha1
+kind: Application
+metadata: {{name: app, namespace: production}}
+spec:
+  services:
+    - name: web
+      role: stateless
+      image: nginx@sha256:{}
+      environment: {{EXAMPLE: private-value}}
+",
+            "a".repeat(64),
+        );
+        let submit_path = "/clusters/demo-cluster-edge/applications/apply";
+        let base = "/project-groups/alpha/kubernetes-approvals";
+        let rule = "/project-groups/alpha/environments/prod/approval-rule";
+        let submit = |manifest: &str| json!({"manifest":manifest,"environment_id":"prod"});
+        assert_eq!(
+            request(
+                &app,
+                "PUT",
+                rule,
+                Some(&owner),
+                json!({"required_reviewers":1})
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let unassigned = json!({"manifest":manifest.replace("name: app", "name: alternate")});
+        assert_eq!(
+            request(&app, "POST", submit_path, Some(&owner), unassigned)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        let (status, pending, _) =
+            request(&app, "POST", submit_path, Some(&owner), submit(&manifest)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{pending}");
+        assert_eq!(pending["status"], "awaiting_approval");
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert_eq!(jobs, 0);
+        let id = pending["approval_id"].as_str().unwrap();
+        assert_eq!(
+            request(&app, "POST", submit_path, Some(&owner), submit(&manifest))
+                .await
+                .1["approval_id"],
+            id
+        );
+        let approve = format!("{base}/{id}/approve");
+        let apply = format!("{base}/{id}/apply");
+        let (_, plans, _) = request(&app, "GET", base, Some(&admin), Value::Null).await;
+        assert_eq!(plans["items"][0]["summary"]["images"][0]["name"], "web");
+        assert!(!plans.to_string().contains("private-value"));
+        assert_eq!(
+            request(&app, "GET", base, Some(&other), Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&owner), Value::Null)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", &apply, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&admin), Value::Null)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+
+        let updated = manifest.replace("private-value", "changed-value");
+        let (_, changed, _) =
+            request(&app, "POST", submit_path, Some(&owner), submit(&updated)).await;
+        let next = changed["approval_id"].as_str().unwrap();
+        assert_ne!(id, next);
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&admin), Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let approve = format!("{base}/{next}/approve");
+        let apply = format!("{base}/{next}/apply");
+        assert_eq!(
+            request(&app, "POST", &apply, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                request(&app, "POST", &approve, Some(&admin), Value::Null)
+                    .await
+                    .0,
+                StatusCode::NO_CONTENT
+            );
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT approval_count FROM kubernetes_deployment_review_status WHERE id=?",
+        )
+        .bind(next)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        let (status, queued, _) = request(&app, "POST", &apply, Some(&operator), Value::Null).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+        assert_eq!(queued["status"], "queued");
+        assert_eq!(
+            request(&app, "POST", &apply, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        sqlx::query("UPDATE project_memberships SET role='viewer' WHERE group_id='alpha' AND user_id='admin'")
+            .execute(db).await.unwrap();
+        jobs::run_one(&state, "approval-test").await.unwrap();
+        let state_of_app = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT status FROM kubernetes_applications WHERE environment_id='prod'",
+            )
+            .fetch_one(db)
+        };
+        assert_eq!(state_of_app().await.unwrap(), "approval_blocked");
+
+        // Fresh approvals let the same immutable plan run, and the worker uses a simulated cluster.
+        sqlx::query("UPDATE project_memberships SET role='admin' WHERE group_id='alpha' AND user_id='admin'")
+            .execute(db).await.unwrap();
+        let (_, pending, _) =
+            request(&app, "POST", submit_path, Some(&owner), submit(&updated)).await;
+        let id = pending["approval_id"].as_str().unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{id}/approve"),
+                Some(&admin),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{id}/apply"),
+                Some(&operator),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::ACCEPTED
+        );
+        let mut simulated = state.clone();
+        let mut config = (*state.config).clone();
+        config.demo_mode = true;
+        simulated.config = Arc::new(config);
+        jobs::run_one(&simulated, "approval-test").await.unwrap();
+        assert_eq!(state_of_app().await.unwrap(), "ready");
+
+        sqlx::raw_sql(
+            "INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,created_at,updated_at)
+               VALUES ('repo','github','example','app','https://github.com/example/app.git','main','','');
+             UPDATE projects SET repository_id='repo' WHERE id='source';
+             INSERT INTO jobs(id,job_type,payload_json,idempotency_key,status,created_at,updated_at)
+               VALUES ('git-review','kubernetes.branch.review','{}','git-review','succeeded','','');",
+        ).execute(db).await.unwrap();
+        sqlx::query("INSERT INTO kubernetes_branch_reviews(id,environment_id,branch,cluster_id,namespace,application,clone_url,resolved_sha,manifest_yaml,job_id,created_at)
+             VALUES ('review','prod','main','demo-cluster-edge','production','app','https://github.com/example/app.git',?,?,'git-review','')")
+            .bind("b".repeat(40)).bind(&manifest).execute(db).await.unwrap();
+        let (_, git, _) = request(
+            &app,
+            "POST",
+            submit_path,
+            Some(&owner),
+            json!({"environment_id":"prod","branch_review_id":"review"}),
+        )
+        .await;
+        assert_eq!(git["status"], "awaiting_approval");
+        let id = git["approval_id"].as_str().unwrap();
+        let (_, list, _) = request(&app, "GET", base, Some(&admin), Value::Null).await;
+        assert_eq!(list["items"][0]["commit_sha"], "b".repeat(40));
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{id}/approve"),
+                Some(&admin),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        sqlx::query("UPDATE environments SET branch_pattern='develop' WHERE id='prod'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{base}/{id}/apply"),
+                Some(&operator),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+    }
+
+    #[tokio::test]
     async fn invitations_are_unavailable_in_public_demo() {
         let (_directory, state) = fixture(true).await;
         let app = crate::api::router(state);
