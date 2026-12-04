@@ -18,7 +18,7 @@ export function CheckGateLink({ connection }) {
   </span>
 }
 
-export function EnvironmentCheckGateDialog({ environment, projectId, onClose }) {
+export function EnvironmentCheckGateDialog({ environment, onClose }) {
   const client = useQueryClient()
   const original = environment.checkgate?.integration_id || ''
   const [selected, setSelected] = useState(original)
@@ -36,7 +36,7 @@ export function EnvironmentCheckGateDialog({ environment, projectId, onClose }) 
       method: 'PUT', body: { integration_id: selected || null },
     }),
     onSuccess: async () => {
-      const keys = [['environments', projectId], ['all-environments'], ['project-groups'], ['release'], ['kubernetes-approvals']]
+      const keys = [['environments'], ['all-environments'], ['project-groups'], ['release'], ['kubernetes-approvals']]
       await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })))
       onClose()
     },

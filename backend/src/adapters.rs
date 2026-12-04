@@ -256,44 +256,69 @@ pub async fn probe_http_integration(
 }
 
 async fn probe_checkgate(base_url: &str, token: Option<&str>) -> CapabilityProbe {
-    const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+    let result = match token.filter(|value| !value.is_empty()) {
+        Some(token) => fetch_checkgate_snapshot(base_url, token, None).await,
+        None => Err("Add a CheckGate environment SDK key"),
+    };
+    match result {
+        Ok(snapshot) => {
+            let count = snapshot.flags.len();
+            let noun = if count == 1 { "flag" } else { "flags" };
+            CapabilityProbe {
+                reachable: true,
+                capabilities: vec!["flags:snapshot:read".into()],
+                detail: format!("{count} {noun} in the environment snapshot"),
+                checkgate_environment_id: snapshot.environment_id,
+            }
+        }
+        Err(detail) => CapabilityProbe {
+            reachable: false,
+            capabilities: vec![],
+            detail: detail.into(),
+            checkgate_environment_id: None,
+        },
+    }
+}
 
-    let failed = |detail: &str| CapabilityProbe {
-        reachable: false,
-        capabilities: vec![],
-        detail: detail.into(),
-        checkgate_environment_id: None,
-    };
-    let Some(token) = token.filter(|value| !value.is_empty()) else {
-        return failed("Add a CheckGate environment SDK key");
-    };
-    // A redirect must never forward an environment key to another endpoint.
-    let Ok(client) = reqwest::Client::builder()
+#[derive(Deserialize, Serialize)]
+pub(crate) struct CheckGateFlag {
+    key: String,
+    is_enabled: bool,
+}
+
+pub(crate) struct CheckGateSnapshot {
+    pub environment_id: Option<uuid::Uuid>,
+    pub flags: Vec<CheckGateFlag>,
+}
+
+pub(crate) async fn fetch_checkgate_snapshot(
+    base_url: &str,
+    token: &str,
+    expected_environment: Option<uuid::Uuid>,
+) -> Result<CheckGateSnapshot, &'static str> {
+    const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+    const INVALID_SNAPSHOT: &str = "The server did not return a valid CheckGate flag snapshot";
+
+    let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(Duration::from_secs(10))
         .build()
-    else {
-        return failed("Could not initialize the CheckGate connection test");
-    };
+        .map_err(|_| "Could not initialize the CheckGate connection test")?;
     let endpoint = format!("{}/flags/snapshot", base_url.trim_end_matches('/'));
-    let Ok(mut response) = client
+    let mut response = client
         .get(endpoint)
         .header("Accept", "application/json")
         .bearer_auth(token)
         .send()
         .await
-    else {
-        return failed("CheckGate could not be reached. Check the URL and TLS configuration.");
-    };
+        .map_err(|_| "CheckGate could not be reached. Check the URL and TLS configuration.")?;
     match response.status().as_u16() {
         200 => {}
-        300..=399 => return failed("CheckGate redirected the request. Use the final server URL."),
-        400 | 401 | 403 => {
-            return failed("CheckGate rejected the key. Use an environment SDK key.");
-        }
-        404 => return failed("The CheckGate flag snapshot was not found. Check the server URL."),
-        429 => return failed("CheckGate rate-limited the connection test. Try again later."),
-        _ => return failed("CheckGate did not return a flag snapshot. Try again later."),
+        300..=399 => return Err("CheckGate redirected the request. Use the final server URL."),
+        400 | 401 | 403 => return Err("CheckGate rejected the key. Use an environment SDK key."),
+        404 => return Err("The CheckGate flag snapshot was not found. Check the server URL."),
+        429 => return Err("CheckGate rate-limited the connection test. Try again later."),
+        _ => return Err("CheckGate did not return a flag snapshot. Try again later."),
     }
 
     let environment_id = response
@@ -301,37 +326,31 @@ async fn probe_checkgate(base_url: &str, token: Option<&str>) -> CapabilityProbe
         .get("x-checkgate-environment-id")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    if expected_environment.is_some() && environment_id != expected_environment {
+        return Err("The SDK key did not verify the linked CheckGate environment");
+    }
+
     let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) if body.len() + chunk.len() <= MAX_SNAPSHOT_BYTES => {
-                body.extend_from_slice(&chunk);
-            }
-            Ok(Some(_)) => return failed("The CheckGate flag snapshot exceeded 4 MiB"),
-            Ok(None) => break,
-            Err(_) => return failed("The CheckGate flag snapshot could not be read"),
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "The CheckGate flag snapshot could not be read")?
+    {
+        if body.len() + chunk.len() > MAX_SNAPSHOT_BYTES {
+            return Err("The CheckGate flag snapshot exceeded 4 MiB");
         }
+        body.extend_from_slice(&chunk);
     }
 
-    #[derive(Deserialize)]
-    struct SnapshotFlag {
-        key: String,
-        #[serde(rename = "is_enabled")]
-        _is_enabled: bool,
-    }
-
-    let Ok(flags) = serde_json::from_slice::<Vec<SnapshotFlag>>(&body) else {
-        return failed("The server did not return a valid CheckGate flag snapshot");
-    };
+    let mut flags: Vec<CheckGateFlag> =
+        serde_json::from_slice(&body).map_err(|_| INVALID_SNAPSHOT)?;
     if flags.iter().any(|flag| flag.key.is_empty()) {
-        return failed("The server did not return a valid CheckGate flag snapshot");
+        return Err(INVALID_SNAPSHOT);
     }
-    let count = flags.len();
-    let noun = if count == 1 { "flag" } else { "flags" };
-    CapabilityProbe {
-        reachable: true,
-        capabilities: vec!["flags:snapshot:read".into()],
-        detail: format!("{count} {noun} in the environment snapshot"),
-        checkgate_environment_id: environment_id,
-    }
+    flags.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    flags.dedup_by(|a, b| a.key == b.key);
+    Ok(CheckGateSnapshot {
+        environment_id,
+        flags,
+    })
 }
