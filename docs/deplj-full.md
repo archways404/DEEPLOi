@@ -75,6 +75,45 @@ The downloader is invoked only by the confirmed install bootstrap. Its returned 
 
 The database has a separate `managed_cluster_installations` record for helper-owned lifecycle evidence: helper instance, lifecycle state, exact k3s version and digest, non-secret configuration, current operation summary, last backup identity/time, and available upgrade version. A cluster cannot be relabeled `managed` until that record exists. The public external-cluster endpoint refuses to update a managed record, and the ordinary disconnect path refuses managed ownership even when no workloads are assigned. The UI shows lifecycle and backup state and disables external disconnect. A future authenticated helper must be the only writer that creates and advances this record.
 
+## Clean-host acceptance evidence
+
+A fresh Debian 13 AMD64 cloud image was booted in an isolated QEMU VM with
+systemd, two vCPUs, 4,923 MiB of memory, and a 40 GiB virtual disk.
+The lab verified the cloud image checksum and built the Linux AMD64 Full
+bundle from the `dev` tree at `4824699`.
+
+The read-only installer check passed, the package started both DEPLj
+services, and the first-run owner claim succeeded. The reviewed installer
+queued k3s `v1.37.2+k3s1`; its only control-plane node subsequently reported
+Ready. This lab used a disposable loopback control plane and generated
+credentials for that installation.
+
+The automated gate stopped before credential registration because the
+acceptance Pod raced the creation of the namespace's default service account.
+The acceptance manifests now create an explicit service account, and the
+writer and reader both reached Ready against the live VM using that account.
+The full bootstrap and managed-registration restart gate still require a
+fresh run with the patched bundle.
+
+### Cold recovery drill
+
+The lab wrote a marker into a workload's local-path PersistentVolumeClaim.
+It stopped the source services and moved an encrypted archive of the
+control-plane state, k3s server state, and volume data off the VM. The
+source disk was removed. A second Debian 13 AMD64 VM with a distinct
+machine identity received the version-matched package and restored
+archive. The drill preserved the original k3s node name and advertise
+address. [K3s SQLite recovery](https://docs.k3s.io/datastore/backup-restore#backup-and-restore-with-sqlite)
+
+The restored DEPLj owner signed in while k3s was still starting. Once k3s
+reported Ready, the lab restarted the recovered deployment and read the
+marker from the new Pod. Its SHA-256 matched the source marker
+`5b36b648bdca26429e06ac4eda088d56b8be63c85403a9302a1f8abe9a268d17`.
+
+The drill used a manual cold restore. Native Full still needs a reviewed
+restore operation and a clean acceptance run that verifies recovery of a
+registered managed destination and its stored cluster credential.
+
 ## Remaining acceptance
 
 The preview installer, helper preflight, and guided bootstrap are implemented. The [native service restart gate](../deploy/lab/README.md#full-preview-service-restart-gate) verifies the control plane stays available during k3s loss and reconnects with its stored credential. Credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

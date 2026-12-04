@@ -140,12 +140,20 @@ evidence are present in the same revision.
 
 ### 7. Release and acceptance gates
 
+- [x] Prove read-only preflight, package installation, and initial owner
+  claim on a [clean Debian 13 AMD64 VM](docs/deplj-full.md#clean-host-acceptance-evidence).
+
 - [ ] Run the [Full preview bootstrap and restart gate](deploy/lab/README.md#full-preview-bootstrap-on-disposable-linux)
   on a clean supported Linux AMD64 VM. Record owner claim, pinned install,
   scoped registration, control-plane access during k3s loss, and recovery of
   the same cluster after restarting both services.
-- [ ] On the same Full host, exercise the live per-component scaling gate and
-  recover a workload and its data from pinned artifacts on a fresh machine.
+- [x] Recover a native k3s workload and local-path data on a replacement
+  AMD64 VM from an encrypted cold archive. Verify the restored DEPLj owner
+  and the marker read by a newly started Pod.
+  [Cold recovery drill](docs/deplj-full.md#cold-recovery-drill)
+- [ ] Exercise the live per-component scaling gate on a native Full host and
+  verify managed destination registration and credentials across a supported
+  restore operation.
 - [ ] Add failure gates for unsupported hosts, occupied ports, interrupted
   installation, k3s API loss, missing metrics, exhausted capacity, failed HPA
   reconciliation, credential rotation, and partially completed upgrades.
