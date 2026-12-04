@@ -29,6 +29,24 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
+test('the create-project dialog closes from the backdrop and returns focus', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/project-groups', (route) => route.fulfill({ json: { items: [] } }))
+
+  await page.goto('/projects')
+  const create = page.getByRole('button', { name: 'Create project', exact: true })
+  await create.click()
+  const dialog = page.getByRole('dialog', { name: 'Create project' })
+  await expect(dialog.getByRole('textbox', { name: 'Project name' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Close dialog' })).toHaveCount(0)
+  await dialog.getByRole('heading', { name: 'Create project' }).click()
+  await expect(dialog).toBeVisible()
+  await page.mouse.click(5, 5)
+  await expect(dialog).toHaveCount(0)
+  await expect(create).toBeFocused()
+})
+
 test('sign-in restores a protected URL after refreshing the login page', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/auth/me', (route) => route.fulfill({ status: 401, json: {} }))
@@ -122,7 +140,9 @@ test('applications stay unified across Docker and Kubernetes runtimes', async ({
   await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toContainText('A cluster is optional.')
   await expect(page.getByRole('link', { name: /Docker Compose/ })).toHaveAttribute('href', '/projects/import?strategy=compose')
   await expect(page.getByRole('link', { name: /Container image/ })).toHaveAttribute('href', '/projects/import?strategy=image')
-  await page.getByRole('button', { name: 'Close dialog', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Close dialog', exact: true })).toHaveCount(0)
+  await page.mouse.click(5, 5)
+  await expect(page.getByRole('dialog', { name: 'Deploy an application' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Runtime All runtimes' }).click()
   await page.getByRole('option', { name: /^Kubernetes/ }).getByRole('button').click()
   await expect(page.getByRole('button', { name: 'Runtime Kubernetes' })).toBeVisible()
@@ -965,7 +985,7 @@ test('deployment log dialogs follow shareable URLs and browser navigation', asyn
   await expect(dialog).toBeVisible()
   await page.reload()
   await expect(dialog.getByText('Runtime ready')).toBeVisible()
-  await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  await page.keyboard.press('Escape')
   await expect(page).toHaveURL(/\/deployments\?from=issues$/)
 })
 

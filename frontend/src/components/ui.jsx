@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, Check, CheckCircle2, ChevronDown, Circle, Clock3, LoaderCircle, X, XCircle } from 'lucide-react'
+import { AlertCircle, Check, CheckCircle2, ChevronDown, Circle, Clock3, LoaderCircle, XCircle } from 'lucide-react'
 import { cn, titleCase } from '../lib/utils'
 
 export const Button = forwardRef(function Button({ className, variant = 'primary', size = 'md', loading = false, children, disabled, ...props }, ref) {
@@ -137,23 +137,28 @@ export function Dialog({ open, onClose, title, description, children, actions, d
       event.preventDefault()
       onClose()
     }}
-    onPointerDown={(event) => { backdropPressed.current = event.target === event.currentTarget }}
+    onPointerDown={(event) => { backdropPressed.current = isDialogBackdrop(event) }}
+    onPointerCancel={() => { backdropPressed.current = false }}
     onClick={(event) => {
-      const dismiss = backdropPressed.current && event.target === event.currentTarget
+      const dismiss = backdropPressed.current && isDialogBackdrop(event)
       backdropPressed.current = false
       if (dismiss) onClose()
     }}
   >
-    <header className="flex shrink-0 items-start justify-between gap-3 border-b px-4 py-3 sm:px-6 sm:py-4">
-      <div className="min-w-0">
-        <h2 id={titleId} className="break-words text-lg font-semibold tracking-tight sm:text-xl">{title}</h2>
-        {description && <p id={descriptionId} className={cn('mt-1 break-words text-sm leading-5', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}
-      </div>
-      <Button type="button" variant="ghost" size="sm" className="size-9 shrink-0 p-0" aria-label="Close dialog" onClick={onClose}><X className="size-4" aria-hidden="true" /></Button>
+    <header className="min-w-0 shrink-0 border-b px-4 py-3 sm:px-6 sm:py-4">
+      <h2 id={titleId} className="break-words text-lg font-semibold tracking-tight sm:text-xl">{title}</h2>
+      {description && <p id={descriptionId} className={cn('mt-1 break-words text-sm leading-5', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}
     </header>
     <div className="scroll-cue min-h-0 min-w-0 overflow-y-auto overscroll-contain">
       <div className={cn('min-w-0 p-4 sm:p-6', bodyClassName)}>{children}</div>
     </div>
     {actions && <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t px-4 py-3 sm:px-6">{actions}</footer>}
   </dialog>, document.body)
+}
+
+
+function isDialogBackdrop(event) {
+  if (event.target !== event.currentTarget) return false
+  const { top, right, bottom, left } = event.currentTarget.getBoundingClientRect()
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom
 }

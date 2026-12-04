@@ -38,16 +38,21 @@ export function ProjectGroupForm({ project, onClose, onSaved }) {
       onSaved(id)
     },
   })
-  return <Dialog open onClose={onClose} title={project ? 'Project settings' : 'Create project'} actions={<>
-    <Button variant="secondary" onClick={onClose}>Cancel</Button>
+  function dismiss() {
+    if (!save.isPending) onClose()
+  }
+
+  return <Dialog open onClose={dismiss} size="sm" title={project ? 'Project settings' : 'Create project'}
+    description={project ? undefined : 'Group related repositories and environments.'} actions={<>
+    <Button variant="ghost" onClick={dismiss} disabled={save.isPending}>Cancel</Button>
     <Button type="submit" form="project-group-form" loading={save.isPending} disabled={!name.trim()}>{project ? 'Save project' : 'Create project'}</Button>
   </>}>
     <form id="project-group-form" className="grid gap-4" onSubmit={(event) => {
       event.preventDefault()
       if (name.trim() && !save.isPending) save.mutate()
     }}>
-      <Input label="Project name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} placeholder="ORBYTE" required />
-      <Textarea label="Description (optional)" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={512} />
+      <Input label="Project name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />
+      <Textarea label="Description (optional)" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={512} rows={2} className="min-h-20 bg-surface font-sans" />
       {save.error && <ErrorState error={save.error} />}
     </form>
   </Dialog>
