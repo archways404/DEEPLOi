@@ -77,4 +77,4 @@ The database has a separate `managed_cluster_installations` record for helper-ow
 
 ## Remaining acceptance
 
-The helper bootstrap and guided UI do not complete DEPLj Full. Credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The preview installer, helper preflight, and guided bootstrap are implemented. The [native service restart gate](../deploy/lab/README.md#full-preview-service-restart-gate) verifies the control plane stays available during k3s loss and reconnects with its stored credential. Credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.

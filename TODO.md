@@ -59,8 +59,10 @@ evidence are present in the same revision.
 
 ### 4. Ship a complete managed-k3s installation mode
 
-- [ ] Add a **DEPLj Full** installer for a supported clean Linux host. A user of
-  this mode must not have to install k3s or manually paste a local kubeconfig.
+- [x] Package a **DEPLj Full preview** installer and pinned k3s artifacts.
+  The preview prompts the owner to review the local install and registers
+  the resulting cluster without manually importing a kubeconfig.
+  [Full preview installer](deploy/full/README.md#install-from-the-bundle)
 - [x] Pin and verify the supported k3s binary/version. Run k3s as a separate
   host service with durable state; do not run it inside the DEPLj application
   container and do not make the DEPLj web process privileged.
@@ -71,9 +73,9 @@ evidence are present in the same revision.
   privileged lifecycle operations. Document its exact commands, files,
   sockets, credentials, and authorization model; the general web worker must
   not receive unrestricted root command execution.
-- [ ] Have the installer preflight the supported OS, architecture, kernel,
-  cgroups, ports, DNS, storage, memory, CPU, and conflicting Kubernetes
-  installations before changing the host.
+- [x] Implement the read-only Full host preflight for OS, architecture, kernel,
+  cgroups, ports, DNS, storage, memory, CPU, and conflicting installations.
+  [Preflight contract](docs/deplj-full.md#implemented-foundation)
 - [x] Install the local cluster, generate least-privilege DEPLj credentials,
   encrypt them through the existing vault path, register the cluster as a
   managed destination, and verify API, scheduling, DNS, storage, and metrics
@@ -82,9 +84,14 @@ evidence are present in the same revision.
   health, upgrade availability, and last successful backup. Distinguish
   DEPLj-managed infrastructure from connected external infrastructure in both
   the API and UI.
-- [ ] Implement reviewed upgrade, rollback, backup, restore, repair, and
-  uninstall flows. Never delete application data or an external cluster merely
-  because DEPLj is removed.
+- [ ] Add reviewed native-host credential rotation. Prove a new scoped
+  credential works before revoking the old one, including interrupted rotation.
+- [ ] Add the Full host service's reviewed upgrade, rollback, and backup
+  recovery operations. Prove recovery using only off-host material on a
+  replacement host. Bundled project-cluster recovery has its own lifecycle.
+- [ ] Add typed repair and data-preserving uninstall operations for the
+  Full host service. Verify interrupted repair resumes safely and uninstall
+  preserves workload data and external clusters.
 - [x] Keep the existing Docker/Portainer distribution as a **DEPLj Connect**
   mode. It may manage Docker and connect existing clusters, but it must not
   silently elevate itself or pretend that a Portainer stack installed a safe
@@ -130,10 +137,12 @@ evidence are present in the same revision.
 
 ### 7. Release and acceptance gates
 
-- [ ] Add a fresh-host acceptance path that installs DEPLj Full, provisions the
-  managed cluster, claims the DEPLj owner, deploys single/fixed/automatic
-  components, exercises scaling, restarts both services, and proves backup and
-  recovery from pinned artifacts.
+- [ ] Run the [Full preview bootstrap and restart gate](deploy/lab/README.md#full-preview-bootstrap-on-disposable-linux)
+  on a clean supported Linux AMD64 VM. Record owner claim, pinned install,
+  scoped registration, control-plane access during k3s loss, and recovery of
+  the same cluster after restarting both services.
+- [ ] On the same Full host, exercise the live per-component scaling gate and
+  recover a workload and its data from pinned artifacts on a fresh machine.
 - [ ] Add failure gates for unsupported hosts, occupied ports, interrupted
   installation, k3s API loss, missing metrics, exhausted capacity, failed HPA
   reconciliation, credential rotation, and partially completed upgrades.
