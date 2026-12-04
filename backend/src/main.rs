@@ -63,6 +63,7 @@ async fn main() -> Result<()> {
         telemetry: telemetry::Telemetry::new(),
     };
     if !config.public_demo {
+        deplj::notifications::start(state.clone()).await?;
         jobs::spawn(state.clone());
     }
 

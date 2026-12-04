@@ -825,6 +825,46 @@ test('VoidAuth routes stay visibly blocked and can be removed safely', async ({ 
   await expect(page.getByRole('heading', { name: 'No routes configured' })).toBeVisible()
 })
 
+test('settings sends a test notification and shows deployment and backup delivery state', async ({ page }) => {
+  await mockDashboard(page)
+  let requested = false
+  let reads = 0
+  await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
+    ready: true, release_ready: false, database: { available: true }, worker: { available: true },
+    dependencies: [], port_range: { start: 22000, end: 22999 }, public_url: 'https://deploy.example.test',
+  } }))
+  await page.route('**/api/updates', (route) => route.fulfill({ json: {} }))
+  await page.route('**/api/notifications', (route) => {
+    reads++
+    return route.fulfill({ json: { configured: true, items: [
+      ...(requested ? [{ id: 'test', event: 'notification.test', subject: 'DEPLj', path: '/settings', status: 'pending', attempts: 0, created_at: 1700000000 }] : []),
+      { id: 'deploy', event: 'deployment.docker.active', subject: 'Studio', scope: 'Production', path: '/projects/source/releases/release', status: 'delivered', attempts: 1, created_at: 1700000000 },
+      { id: 'backup', event: 'backup.offhost.failed', subject: 'Studio', path: '/projects/groups/group', status: 'failed', attempts: 4, last_error: 'Receiver returned HTTP 503', created_at: 1700000000 },
+    ] } })
+  })
+  await page.route('**/api/notifications/test', (route) => {
+    expect(route.request().method()).toBe('POST')
+    requested = true
+    return route.fulfill({ status: 202, json: {} })
+  })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/settings')
+  const history = page.getByText('Deployment and backup notifications', { exact: true })
+  await expect(history).toBeVisible()
+  expect(reads).toBe(0)
+  await history.click()
+  const items = page.getByRole('list', { name: 'Recent notification deliveries' })
+  const deploy = items.getByRole('listitem').filter({ hasText: 'Docker or Compose release promoted' })
+  await expect(deploy).toContainText('Delivered')
+  await expect(deploy.getByRole('link')).toHaveAttribute('href', '/projects/source/releases/release')
+  const backup = items.getByRole('listitem').filter({ hasText: 'Off-host backup failed' })
+  await expect(backup).toContainText('Receiver returned HTTP 503')
+  await expect(backup.getByRole('link')).toHaveAttribute('href', '/projects/groups/group')
+  await page.getByRole('button', { name: 'Send test notification' }).click()
+  await expect(page.getByText('Test notification queued.')).toBeVisible()
+  await expect(items.getByRole('listitem').filter({ hasText: 'Test notification' })).toContainText('Pending')
+})
+
 test('host trust controls remain release-gated until the owner confirms them', async ({ page }) => {
   await mockDashboard(page)
   let saved

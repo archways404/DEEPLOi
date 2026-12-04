@@ -24,6 +24,7 @@ pub struct Config {
     pub public_demo: bool,
     pub full_setup: bool,
     pub bundled_runtimes: bool,
+    pub(crate) notification_target: Option<crate::notifications::Target>,
 }
 
 impl Config {
@@ -71,6 +72,11 @@ impl Config {
             demo_mode,
             public_demo,
             full_setup: !demo_mode && bool_var("DEPLJ_FULL_SETUP", false)?,
+            notification_target: if demo_mode {
+                None
+            } else {
+                crate::notifications::Target::from_env()
+            },
             bundled_runtimes: !demo_mode && bool_var("DEPLJ_BUNDLED_RUNTIMES", false)?,
         })
     }
