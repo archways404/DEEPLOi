@@ -1,0 +1,57 @@
+import { expect, test } from '@playwright/test'
+
+test('the owner can require approvals and a project admin can review before promotion', async ({ page }) => {
+  let owner = true
+  let required = 0
+  let approvals = 0
+  const environment = { id: 'prod', name: 'Production', project_name: 'Alpha source', runtime_engine: 'docker', branch_pattern: 'main' }
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/api'.length)
+    if (path === '/bootstrap') return route.fulfill({ json: { configured: true, demo_mode: false } })
+    if (path === '/auth/me') return route.fulfill({ json: {
+      user: { id: owner ? 'owner' : 'admin', username: owner ? 'owner' : 'admin', role: owner ? 'owner' : 'member' },
+      csrf_token: 'csrf',
+    } })
+    if (path === '/events') return route.fulfill({ contentType: 'text/event-stream', body: ': connected\n\n' })
+    if (path === '/projects') return route.fulfill({ json: { items: [] } })
+    if (path === '/project-groups/alpha') return route.fulfill({ json: {
+      project: { id: 'alpha', name: 'Alpha' }, role: owner ? null : 'admin', sources: [],
+      environments: [{ ...environment, required_reviewers: required }],
+      recent_releases: [{
+        id: 'ready', project_id: 'a', project_name: 'Alpha source', environment_name: 'Production',
+        commit_sha: 'abc1234', created_at: '2026-01-01T10:00:00Z', status: 'ready',
+        required_reviewers: required, approval_count: approvals, approved: approvals > 0,
+        policy_revision: 1, can_approve: required > 0, can_promote: approvals >= required,
+      }],
+    } })
+    if (path.endsWith('/approval-rule')) {
+      expect(route.request().postDataJSON()).toEqual({ required_reviewers: 1 })
+      required = 1
+      return route.fulfill({ status: 204 })
+    }
+    if (path.endsWith('/approval')) {
+      expect(route.request().postDataJSON()).toEqual({ policy_revision: 1 })
+      approvals = 1
+      return route.fulfill({ json: { approval_count: 1 } })
+    }
+    return route.fulfill({ status: 404, json: {} })
+  })
+
+  await page.goto('/projects/groups/alpha')
+  await page.getByRole('button', { name: 'Approval rule', exact: true }).click()
+  const rule = page.getByRole('dialog')
+  await rule.getByRole('button', { name: /Required reviewers/ }).click()
+  await rule.getByRole('option', { name: '1 approval', exact: true }).click()
+  await rule.getByRole('button', { name: 'Save rule' }).click()
+  await expect(page.getByText('0 of 1 approvals')).toBeVisible()
+
+  owner = false
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Project access' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approval rule', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Promote release' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Approve release' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Approve release' }).click()
+  await expect(page.getByText('1 of 1 approvals')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Promote release' })).toBeEnabled()
+})

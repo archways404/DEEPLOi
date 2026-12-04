@@ -72,6 +72,39 @@ export function ProjectGroupForm({ project, onClose, onSaved }) {
   </Dialog>
 }
 
+const approvalOptions = [
+  { value: '0', label: 'No extra approvals' },
+  { value: '1', label: '1 approval' },
+  { value: '2', label: '2 distinct approvals' },
+  { value: '3', label: '3 distinct approvals' },
+]
+
+function ApprovalRuleDialog({ groupId, environment, onClose, refresh }) {
+  const [required, setRequired] = useState(String(environment.required_reviewers ?? 0))
+  const save = useMutation({
+    mutationFn: () => api(`/project-groups/${encodeURIComponent(groupId)}/environments/${encodeURIComponent(environment.id)}/approval-rule`, {
+      method: 'PUT',
+      body: { required_reviewers: Number(required) },
+    }),
+    onSuccess: async () => {
+      await refresh()
+      onClose()
+    },
+  })
+  return <Dialog open title="Deployment approval rule" description={`${environment.project_name} / ${environment.name}`}
+    onClose={() => { if (!save.isPending) onClose() }}
+    actions={<>
+      <Button variant="secondary" disabled={save.isPending} onClick={onClose}>Cancel</Button>
+      <Button loading={save.isPending} onClick={() => save.mutate()}>Save rule</Button>
+    </>}>
+    <div className="space-y-3">
+      <SelectField label="Required reviewers" value={required} onChange={setRequired} options={approvalOptions} disabled={save.isPending} />
+      <p className="text-pretty text-sm text-muted">Eligible reviewers are project admins and the installation owner. Changing this rule clears the current approval count for pending releases.</p>
+      {save.error && <ErrorState error={save.error} />}
+    </div>
+  </Dialog>
+}
+
 export function ProjectGroupPage() {
   const { groupId } = useParams()
   const auth = useAuth()
@@ -83,6 +116,8 @@ export function ProjectGroupPage() {
   const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
   const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: canManage })
   const [showAccess, setShowAccess] = useState(false)
+  const [approval, setApproval] = useState(null)
+  const [ruleEnvironment, setRuleEnvironment] = useState(null)
   const [promotion, setPromotion] = useState(null)
   const [queued, setQueued] = useState(null)
   const [editing, setEditing] = useState(false)
@@ -108,6 +143,21 @@ export function ProjectGroupPage() {
       return client.invalidateQueries({ queryKey: ['project-groups', groupId] })
     },
   })
+  const review = useMutation({
+    mutationFn: (release) => api(`/project-groups/${encodeURIComponent(groupId)}/releases/${encodeURIComponent(release.id)}/approval`, {
+      body: { policy_revision: release.policy_revision },
+    }),
+    onSuccess: async () => {
+      await query.refetch()
+      setApproval(null)
+    },
+  })
+  function closeReview() {
+    if (review.isPending) return
+    setApproval(null)
+    review.reset()
+  }
+
   function closePromotion() {
     if (promote.isPending) return
     setPromotion(null)
@@ -117,6 +167,8 @@ export function ProjectGroupPage() {
   if (query.isLoading) return <LoadingState label="Loading project" />
   if (query.error) return <ErrorState error={query.error} retry={query.refetch} />
   const { project, sources: projectSources, environments, recent_releases: releases, role } = query.data
+  const canManageAccess = canManage || role === 'admin'
+  const canPromote = canManage || role === 'operator' || role === 'admin'
   const ungrouped = (sources.data?.items || []).filter((source) => !source.group_id && source.status !== 'pending_deletion')
   const importUrl = `/projects/import?group=${encodeURIComponent(groupId)}`
 
@@ -129,11 +181,13 @@ export function ProjectGroupPage() {
           {role && <p className="mt-2 text-sm font-medium capitalize text-accent-strong">{role}</p>}
           {project.description && <p className="mt-2 max-w-[70ch] break-words text-sm text-muted">{project.description}</p>}
         </div>
-        {canManage && <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" aria-expanded={showAccess} aria-controls="project-access-panel" onClick={() => setShowAccess(!showAccess)}>Project access</Button>
+        {canManageAccess && <div className="flex flex-wrap gap-2">
+          {canManageAccess && <Button variant="secondary" aria-expanded={showAccess} aria-controls="project-access-panel" onClick={() => setShowAccess(!showAccess)}>Project access</Button>}
+          {canManage && <>
           <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
           <Button variant="secondary" aria-expanded={showVariables} aria-controls="project-variable-panel" onClick={() => setShowVariables(!showVariables)}>Project variables</Button>
           <Link to={importUrl} className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-4 text-sm font-semibold text-accent-ink hover:border-accent-strong hover:bg-accent-strong"><Plus className="size-4" aria-hidden="true" />Add repository</Link>
+          </>}
         </div>}
       </div>
     </header>
@@ -141,8 +195,8 @@ export function ProjectGroupPage() {
       {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
     </div>
 
-    {canManage && <div id="project-access-panel" hidden={!showAccess}>
-      {showAccess && <ProjectAccess key={groupId} groupId={groupId} />}
+    {canManageAccess && <div id="project-access-panel" hidden={!showAccess}>
+      {showAccess && <ProjectAccess key={groupId} groupId={groupId} installationOwner={canManage} />}
     </div>}
 
     {canManage && auth.bootstrap?.bundled_runtimes && <div className="space-y-2">
@@ -182,6 +236,10 @@ export function ProjectGroupPage() {
             <p className="mt-1 break-all font-mono text-xs text-muted">{environment.branch_pattern}</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            {environment.runtime_engine === 'docker' && Number(environment.required_reviewers) > 0 && <span className="inline-flex items-center text-xs text-muted">
+              {environment.required_reviewers} required {Number(environment.required_reviewers) === 1 ? 'approval' : 'approvals'}
+            </span>}
+            {canManage && environment.runtime_engine === 'docker' && environment.required_reviewers != null && <Button variant="secondary" size="sm" onClick={() => setRuleEnvironment(environment)}>Approval rule</Button>}
             {!publicDemo && !member && <>
               <Link className={linkClass} to={`/projects/${environment.project_id}/environments?edit=${encodeURIComponent(environment.id)}`}>Branch settings</Link>
               <Link className={linkClass} to={`/projects/${environment.project_id}/secrets?environment=${encodeURIComponent(environment.id)}`}>Variables</Link>
@@ -204,23 +262,43 @@ export function ProjectGroupPage() {
             <Status value={release.status} />
           </>
           const row = 'flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-3'
-          if (!member) return <Link className={`${row} hover:bg-surface-raised`} key={release.id} to={`/projects/${release.project_id}/releases/${release.id}`}>{content}</Link>
+          const protectedRelease = release.status === 'ready' && release.required_reviewers > 0
+          const detail = `/projects/${release.project_id}/releases/${release.id}`
+          if (!member && !protectedRelease) return <Link className={`${row} hover:bg-surface-raised`} key={release.id} to={detail}>{content}</Link>
           return <div className={row} key={release.id}>{content}
-            {role === 'operator' && release.can_promote && <Button size="sm" variant="secondary" disabled={queued === release.id} onClick={() => setPromotion(release)}>
-              {queued === release.id ? 'Promotion queued' : 'Promote release'}
-            </Button>}
+            <div className="flex flex-wrap items-center gap-2">
+              {protectedRelease && <>
+                <span className="text-xs text-muted">{release.approval_count} of {release.required_reviewers} approvals</span>
+                {!member && <Link className={linkClass} to={detail}>Release details</Link>}
+                {(canManage || role === 'admin') && !release.approved && !release.can_approve && <span className="text-xs text-muted">Another reviewer must approve</span>}
+                {release.approved ? <span className="text-xs text-muted">You approved</span> :
+                  release.can_approve && <Button size="sm" variant="secondary" onClick={() => setApproval(release)}>Approve release</Button>}
+              </>}
+              {canPromote && release.can_promote && <Button size="sm" variant="secondary" disabled={queued === release.id} onClick={() => setPromotion(release)}>
+                {queued === release.id ? 'Promotion queued' : 'Promote release'}
+              </Button>}
+            </div>
           </div>
         })}
       </div>
     </section>}
 
-    {promotion && role === 'operator' && <Dialog open title="Promote release?" onClose={closePromotion}
+    {promotion && canPromote && <Dialog open title="Promote release?" onClose={closePromotion}
       description={`Send ${shortSha(promotion.commit_sha)} to ${promotion.environment_name}. This can switch live traffic.`}
       actions={<>
         <Button variant="secondary" disabled={promote.isPending} onClick={closePromotion}>Cancel</Button>
         <Button loading={promote.isPending} onClick={() => promote.mutate(promotion.id)}>Promote release</Button>
       </>}>
       {promote.error && <ErrorState error={promote.error} />}
+    </Dialog>}
+    {ruleEnvironment && canManage && <ApprovalRuleDialog environment={ruleEnvironment} groupId={groupId} onClose={() => setRuleEnvironment(null)} refresh={query.refetch} />}
+    {approval && (canManage || role === 'admin') && <Dialog open title="Approve deployment?" onClose={closeReview}
+      description={`Approve revision ${shortSha(approval.commit_sha)} for ${approval.environment_name}. Promotion can switch live traffic once the rule is met.`}
+      actions={<>
+        <Button variant="secondary" disabled={review.isPending} onClick={closeReview}>Cancel</Button>
+        <Button loading={review.isPending} onClick={() => review.mutate(approval)}>Approve release</Button>
+      </>}>
+      {review.error && <ErrorState error={review.error} />}
     </Dialog>}
     {editing && <ProjectGroupForm project={project} onClose={closeSettings} onSaved={closeSettings} />}
   </div>

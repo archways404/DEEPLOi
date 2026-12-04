@@ -74,7 +74,7 @@ pub fn spawn(state: AppState) {
     });
 }
 
-async fn run_one(state: &AppState, worker_id: &str) -> Result<()> {
+pub(crate) async fn run_one(state: &AppState, worker_id: &str) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     let lease_until = (Utc::now() + ChronoDuration::seconds(30)).to_rfc3339();
     let mut tx = state.db.begin().await?;
@@ -830,10 +830,11 @@ async fn run_release_pipeline(state: &AppState, job_id: &str, payload: &Value) -
                 .await?;
             }
             ReleaseStatus::Ready => {
-                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
+                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required,e.required_reviewers FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
                     .bind(release_id).fetch_one(&state.db).await?;
                 if policy.get::<i64, _>("auto_deploy") != 0
                     && policy.get::<i64, _>("approval_required") == 0
+                    && policy.get::<i64, _>("required_reviewers") == 0
                 {
                     event(
                         state,
@@ -863,16 +864,13 @@ async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Resul
     let release_id = payload["release_id"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
-    let environment_id: String =
-        sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
-            .bind(release_id)
-            .fetch_one(&state.db)
-            .await?;
-    let current: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
-        .bind(release_id)
-        .fetch_one(&state.db)
-        .await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query("SELECT environment_id,status,required_reviewers,approval_count FROM release_approval_status WHERE release_id=?")
+        .bind(release_id).fetch_one(&mut *tx).await?;
+    let environment_id: String = row.get("environment_id");
+    let current: String = row.get("status");
     if current == "active" {
+        tx.commit().await?;
         stop_pending_retired(state, job_id, &environment_id).await?;
         prune_excess_retired(state, job_id, &environment_id).await?;
         return Ok(());
@@ -881,13 +879,28 @@ async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Resul
         bail!("release cannot be promoted from {current}");
     }
     if current == "ready" {
-        transition_release(
-            state,
+        let required: i64 = row.get("required_reviewers");
+        let approvals: i64 = row.get("approval_count");
+        if required > 0 && (payload["manual"] != true || approvals < required) {
+            tx.commit().await?;
+            event(state, job_id, "info", "approval_required",
+                  "Promotion is on hold until the current deployment approval rule is satisfied and promotion is requested",
+                  json!({"required_reviewers":required,"approval_count":approvals})).await?;
+            return Ok(());
+        }
+        let message = "Promotion checks passed; switching the active deployment";
+        transition_release_on(
+            &mut tx,
             release_id,
+            &current,
             ReleaseStatus::Promoting,
-            "Promotion checks passed; switching the active deployment",
+            message,
         )
         .await?;
+        tx.commit().await?;
+        announce_transition(state, release_id, ReleaseStatus::Promoting, message);
+    } else {
+        tx.commit().await?;
     }
     let reconciled =
         ingress::reconcile_environment_routes(state, &environment_id, release_id).await?;
@@ -1062,7 +1075,8 @@ async fn run_rollback(state: &AppState, job_id: &str, payload: &Value) -> Result
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
     let environment_id: String =
-        sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
+        sqlx::query_scalar("SELECT r.environment_id FROM releases r JOIN deployments d ON d.release_id=r.id
+            WHERE r.id=? AND (r.status IN ('retired','rolled_back') OR (r.status='active' AND d.active=1))")
             .bind(release_id)
             .fetch_one(&state.db)
             .await?;
@@ -1134,32 +1148,47 @@ async fn transition_release(
     next: ReleaseStatus,
     message: &str,
 ) -> Result<()> {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let current: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
         .bind(release_id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
-    let current_status = parse_status(&current)?;
+    transition_release_on(&mut tx, release_id, &current, next, message).await?;
+    tx.commit().await?;
+    announce_transition(state, release_id, next, message);
+    Ok(())
+}
+
+async fn transition_release_on(
+    connection: &mut sqlx::SqliteConnection,
+    release_id: &str,
+    current: &str,
+    next: ReleaseStatus,
+    message: &str,
+) -> Result<()> {
+    let current_status = parse_status(current)?;
     if !current_status.can_transition_to(next) {
         bail!("illegal release transition {current} -> {}", next.as_str());
     }
     let now = Utc::now().to_rfc3339();
-    let mut tx = state.db.begin().await?;
     sqlx::query("INSERT INTO release_events(release_id, from_status, to_status, message, created_at) VALUES (?, ?, ?, ?, ?)")
-        .bind(release_id).bind(&current).bind(next.as_str()).bind(message).bind(&now).execute(&mut *tx).await?;
+        .bind(release_id).bind(current).bind(next.as_str()).bind(message).bind(&now).execute(&mut *connection).await?;
     sqlx::query("UPDATE releases SET status=?, updated_at=?, started_at=COALESCE(started_at, ?), finished_at=CASE WHEN ? IN ('active','failed','canceled','retired') THEN ? ELSE finished_at END WHERE id=?")
-        .bind(next.as_str()).bind(&now).bind(&now).bind(next.as_str()).bind(&now).bind(release_id).execute(&mut *tx).await?;
+        .bind(next.as_str()).bind(&now).bind(&now).bind(next.as_str()).bind(&now).bind(release_id).execute(&mut *connection).await?;
     if next == ReleaseStatus::Staging {
         let environment_id: String =
             sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
                 .bind(release_id)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut *connection)
                 .await?;
         sqlx::query("INSERT INTO deployments(id, release_id, environment_id, engine, runtime_name, status, created_at, updated_at) VALUES (?, ?, ?, 'docker', ?, 'staging', ?, ?) ON CONFLICT(runtime_name) DO NOTHING")
-            .bind(Uuid::now_v7().to_string()).bind(release_id).bind(environment_id).bind(format!("deplj-{}", release_runtime_key(release_id))).bind(&now).bind(&now).execute(&mut *tx).await?;
+            .bind(Uuid::now_v7().to_string()).bind(release_id).bind(environment_id).bind(format!("deplj-{}", release_runtime_key(release_id))).bind(&now).bind(&now).execute(&mut *connection).await?;
     }
-    tx.commit().await?;
-    let _ = state.events.send(json!({"kind":"release.transition","release_id":release_id,"status":next.as_str(),"message":message}).to_string());
     Ok(())
+}
+
+fn announce_transition(state: &AppState, release_id: &str, next: ReleaseStatus, message: &str) {
+    let _ = state.events.send(json!({"kind":"release.transition","release_id":release_id,"status":next.as_str(),"message":message}).to_string());
 }
 
 fn parse_status(value: &str) -> Result<ReleaseStatus> {

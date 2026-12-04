@@ -7,9 +7,11 @@ import { formatTime } from '../lib/utils'
 const roleOptions = [
   { value: 'viewer', label: 'Viewer' },
   { value: 'operator', label: 'Operator' },
+  { value: 'admin', label: 'Project admin' },
 ]
 
-export function ProjectAccess({ groupId }) {
+export function ProjectAccess({ groupId, installationOwner }) {
+  const grantRoles = installationOwner ? roleOptions : roleOptions.filter(({ value }) => value !== 'admin')
   const path = `/project-groups/${encodeURIComponent(groupId)}/access`
   const key = ['project-access', groupId]
   const client = useQueryClient()
@@ -54,14 +56,14 @@ export function ProjectAccess({ groupId }) {
   return <Card className="space-y-5">
     <div>
       <h2 className="text-lg font-semibold">Project access</h2>
-      <p className="mt-1 text-sm text-muted">Viewers can see the project and its release status. Operators can also promote healthy releases.</p>
+      <p className="mt-1 text-sm text-muted">Viewers can see releases. Operators can promote approved releases. Project admins can also review releases and manage Viewers and Operators.</p>
     </div>
     <form className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(9rem,12rem)_auto]" onSubmit={(event) => {
       event.preventDefault()
       grant.mutate()
     }}>
       <Input label="Teammate username" value={username} required minLength={3} maxLength={64} onChange={(event) => setUsername(event.target.value)} />
-      <SelectField label="Project role" value={role} onChange={setRole} options={roleOptions} disabled={busy} />
+      <SelectField label="Project role" value={role} onChange={setRole} options={grantRoles} disabled={busy} />
       <Button type="submit" className="min-h-[var(--control-lg)]" loading={grant.isPending} disabled={busy || username.trim().length < 3}>Grant access</Button>
     </form>
     {grant.error && <ErrorState error={grant.error} />}
@@ -89,12 +91,12 @@ export function ProjectAccess({ groupId }) {
           <ul className="divide-y rounded-[var(--radius-md)] border">
             {access.data.members.map((member) => <li key={member.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
               <span className="min-w-0 break-all text-sm font-medium">{member.username}</span>
-              <div className="flex flex-wrap items-center gap-2">
-                <SelectField label={`Role for ${member.username}`} value={member.role} options={roleOptions} disabled={busy} onChange={(role) => {
+              {installationOwner || member.role !== 'admin' ? <div className="flex flex-wrap items-center gap-2">
+                <SelectField label={`Role for ${member.username}`} value={member.role} options={grantRoles} disabled={busy} onChange={(role) => {
                   if (role !== member.role) change.mutate({ type: 'members', id: member.id, role })
                 }} />
                 <Button variant="ghost" disabled={busy} aria-label={`Remove ${member.username}`} onClick={() => setConfirmation({ type: 'members', ...member })}>Remove</Button>
-              </div>
+              </div> : <span className="text-sm text-muted">Project admin</span>}
             </li>)}
           </ul>}
       </section>
@@ -106,7 +108,7 @@ export function ProjectAccess({ groupId }) {
               <p className="break-all text-sm font-medium">{invite.username}</p>
               <p className="mt-1 text-xs capitalize text-muted">{invite.role} / Expires {formatTime(invite.expires_at)}</p>
             </div>
-            <Button variant="ghost" disabled={busy} aria-label={`Revoke invitation for ${invite.username}`} onClick={() => setConfirmation({ type: 'invitations', ...invite })}>Revoke</Button>
+            {(installationOwner || invite.role !== 'admin') && <Button variant="ghost" disabled={busy} aria-label={`Revoke invitation for ${invite.username}`} onClick={() => setConfirmation({ type: 'invitations', ...invite })}>Revoke</Button>}
           </li>)}
         </ul>
       </section>}
