@@ -92,12 +92,14 @@ export function ProjectGroupPage() {
         </div>
         {!demo && <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
-          <Button variant="secondary" aria-expanded={showVariables} onClick={() => setShowVariables(!showVariables)}>Project variables</Button>
-          <Link to={importUrl} className={`${linkClass} border-accent bg-accent text-accent-ink hover:bg-accent-strong`}><Plus className="size-4" aria-hidden="true" />Add repository</Link>
+          <Button variant="secondary" aria-expanded={showVariables} aria-controls="project-variable-panel" onClick={() => setShowVariables(!showVariables)}>Project variables</Button>
+          <Link to={importUrl} className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-4 text-sm font-semibold text-accent-ink hover:border-accent-strong hover:bg-accent-strong"><Plus className="size-4" aria-hidden="true" />Add repository</Link>
         </div>}
       </div>
     </header>
-    {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
+    <div id="project-variable-panel" hidden={!showVariables}>
+      {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
+    </div>
 
     {!demo && auth.bootstrap?.bundled_runtimes && <div className="space-y-2">
       <ProjectK3s key={groupId} groupId={groupId} />

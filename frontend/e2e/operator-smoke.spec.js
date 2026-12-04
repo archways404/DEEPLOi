@@ -494,12 +494,35 @@ test('a source can save a Docker variable on an exact branch scope', async ({ pa
   await page.getByLabel('Variable branch').fill('feature/api')
   await page.getByRole('button', { name: 'Open variable scope' }).click()
   await expect(page.getByRole('heading', { name: 'Branch feature/api' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Saved variables' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Add or edit a variable' })).toBeVisible()
   await page.getByLabel('Scoped variable name').fill('API_URL')
   await page.getByLabel('Scoped variable value').fill('fixture-only')
   await page.getByRole('button', { name: 'Save scoped variable' }).click()
   await expect(page.getByText('Variable saved.')).toBeVisible()
   await expect(page.getByLabel('Scoped variable value')).toHaveValue('')
   expect(saved).toEqual({ value: 'fixture-only', use_at_build: false })
+})
+
+test('a project exposes a primary repository action and a structured variables editor', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/project-groups/group-1', (route) => route.fulfill({ json: {
+    project: { id: 'group-1', name: 'Studio' }, sources: [], environments: [], recent_releases: [],
+  } }))
+  await page.route('**/api/variable-scopes/project-group/group-1', (route) => route.fulfill({ json: { items: [] } }))
+  await page.goto('/projects/groups/group-1')
+  const repository = page.getByRole('link', { name: 'Add repository' })
+  const settings = page.getByRole('button', { name: 'Project settings' })
+  await expect(repository).toHaveAttribute('href', '/projects/import?group=group-1')
+  const background = (element) => getComputedStyle(element).backgroundColor
+  expect(await repository.evaluate(background)).not.toBe(await settings.evaluate(background))
+  await page.getByRole('button', { name: 'Use light theme' }).click()
+  expect(await repository.evaluate(background)).not.toBe(await settings.evaluate(background))
+  await page.getByRole('button', { name: 'Project variables' }).click()
+  await expect(page.getByRole('group', { name: 'Variable scope' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Saved variables' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Add or edit a variable' })).toBeVisible()
 })
 
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
