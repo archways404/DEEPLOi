@@ -7,6 +7,12 @@ import { Button, ErrorState, LoadingState } from './ui'
 
 const outcomes = {
   queued: 'Docker release queued',
+  queued_preview: 'Branch preview release queued',
+  preview_expired: 'Branch preview expired after branch deletion',
+  preview_destination_unavailable: 'Preview Docker destination unavailable',
+  preview_cleanup_pending: 'Previous preview cleanup pending',
+  preview_placement_changed: 'Preview placement changed',
+  preview_limit_reached: 'Branch preview limit reached',
   queued_kubernetes_review: 'Kubernetes review requested',
   ignored_duplicate_release: 'Release already exists',
   ignored_no_environment: 'No matching push environment',

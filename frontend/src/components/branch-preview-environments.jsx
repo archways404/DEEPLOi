@@ -1,0 +1,101 @@
+import { useId, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { api } from '../lib/api'
+import { formatTime } from '../lib/utils'
+import { Button, Card, Dialog, ErrorState, Input, LoadingState, SelectField, Status } from './ui'
+
+export function BranchPreviewEnvironments({ project, environments }) {
+  const [open, setOpen] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [closing, setClosing] = useState(null)
+  const client = useQueryClient()
+  const key = ['branch-previews', project.id]
+  const path = `/projects/${encodeURIComponent(project.id)}/branch-previews`
+  const query = useQuery({ queryKey: key, queryFn: () => api(path), enabled: open, refetchInterval: open ? 5000 : false })
+  const expire = useMutation({
+    mutationFn: (id) => api(`${path}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: async () => { await client.invalidateQueries({ queryKey: key }); setClosing(null) },
+  })
+  const eligible = project.repository?.provider === 'github' && ['dockerfile', 'command'].includes(project.source_strategy?.kind)
+  const templates = environments.filter((item) => item.runtime_engine !== 'kubernetes')
+
+  return <Card className="mb-5">
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="min-h-11 cursor-pointer py-2 text-base font-semibold">Branch previews</summary>
+      {open && <div className="space-y-4 pt-3">
+        {query.isPending ? <LoadingState label="Loading branch previews" />
+          : query.error ? <ErrorState error={query.error} retry={query.refetch} />
+          : <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {query.data.settings
+                ? <p className="break-all text-sm text-muted"><code>{query.data.settings.branch_prefix}*</code> / {query.data.settings.ttl_hours} hours after a new revision</p>
+                : <p className="text-sm text-muted">Automatic previews are disabled.</p>}
+              {(eligible && templates.length > 0 || query.data.settings) && <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Configure previews</Button>}
+            </div>
+            {!eligible && <p className="text-sm text-muted">New previews require a GitHub source with a Dockerfile or command strategy.</p>}
+            {eligible && !templates.length && <p className="text-sm text-muted">Add a Docker environment to use for placement and readiness settings.</p>}
+            {query.data.items.length === 0 ? <p className="text-sm text-muted">No branch previews yet.</p>
+              : <ul aria-label="Branch preview environments" className="divide-y rounded border">
+                {query.data.items.map((item) => {
+                  const cleanupFailed = ['failed', 'canceled'].includes(item.cleanup_status)
+                  const expiring = Boolean(item.cleanup_status) || item.expiring
+                  return <li key={item.id} className="space-y-2 px-3 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="min-w-0 break-all font-mono text-sm">{item.branch}</span>
+                      {cleanupFailed ? <span className="text-xs font-medium text-danger">Cleanup failed</span>
+                        : expiring ? <span className="text-xs font-medium text-muted">Expiring</span>
+                        : <Status value={item.release_status || 'queued'} />}
+                    </div>
+                    <p className="text-xs tabular-nums text-muted">Expires {formatTime(item.expires_at * 1000)}</p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!expiring && item.host_address && item.host_port && <a className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" href={`http://${item.host_address}:${item.host_port}`} target="_blank" rel="noopener noreferrer">Open preview</a>}
+                      {item.release_id && <Link className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" to={`/projects/${project.id}/releases/${item.release_id}`}>Open release</Link>}
+                      {(!expiring || cleanupFailed) && <Button size="sm" variant="secondary" onClick={() => { expire.reset(); setClosing(item) }}>{cleanupFailed ? 'Retry cleanup' : 'Expire preview'}</Button>}
+                    </div>
+                  </li>
+                })}
+              </ul>}
+          </>}
+      </div>}
+    </details>
+    {editing && <PreviewSettings path={path} current={query.data.settings} templates={templates} eligible={eligible}
+      onClose={() => setEditing(false)} onSaved={async () => { await client.invalidateQueries({ queryKey: key }); setEditing(false) }} />}
+    {closing && <Dialog open destructive title="Clean up branch preview" description={`Remove the disposable runtime and release history for ${closing.branch}?`}
+      onClose={() => { if (!expire.isPending) setClosing(null) }}
+      actions={<><Button variant="secondary" disabled={expire.isPending} onClick={() => setClosing(null)}>Cancel</Button>
+        <Button variant="danger" loading={expire.isPending} onClick={() => expire.mutate(closing.id)}>Schedule cleanup</Button></>}>
+      {expire.error && <ErrorState error={expire.error} />}
+    </Dialog>}
+  </Card>
+}
+
+function PreviewSettings({ path, current, templates, eligible, onClose, onSaved }) {
+  const id = useId()
+  const [form, setForm] = useState({
+    enabled: Boolean(current), template_id: current?.template_id || templates[0]?.id || '',
+    branch_prefix: current?.branch_prefix || 'preview/', ttl_hours: current?.ttl_hours || 24,
+  })
+  const save = useMutation({
+    mutationFn: () => api(path, { method: 'PUT', body: { ...form, ttl_hours: Number(form.ttl_hours) } }),
+    onSuccess: onSaved,
+  })
+  return <Dialog open title="Configure branch previews" description="Signed GitHub pushes to matching branches start disposable releases. Preview releases start with an empty variable set and use direct Docker ports."
+    onClose={() => { if (!save.isPending) onClose() }}
+    actions={<><Button variant="secondary" disabled={save.isPending} onClick={onClose}>Cancel</Button>
+      <Button type="submit" form={id} loading={save.isPending} disabled={form.enabled && (!eligible || !form.template_id)}>Save preview settings</Button></>}>
+    <form id={id} className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!save.isPending) save.mutate() }}>
+      <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5" checked={form.enabled}
+        onChange={(event) => setForm({ ...form, enabled: event.target.checked })} disabled={save.isPending || (!eligible && !form.enabled)} />Enable automatic previews</label>
+      {form.enabled && <>
+        <SelectField label="Use placement from" value={form.template_id} onChange={(template_id) => setForm({ ...form, template_id })}
+          options={templates.map(({ id, name }) => ({ value: id, label: name }))} disabled={save.isPending} />
+        <Input label="Branch prefix" value={form.branch_prefix} onChange={(event) => setForm({ ...form, branch_prefix: event.target.value })} maxLength={80}
+          hint="For example, preview/ matches preview/my-change." required disabled={save.isPending} />
+        <Input label="Lifetime (hours)" type="number" min={1} max={168} value={form.ttl_hours}
+          onChange={(event) => setForm({ ...form, ttl_hours: event.target.value })} required disabled={save.isPending} />
+      </>}
+      {save.error && <ErrorState error={save.error} />}
+    </form>
+  </Dialog>
+}

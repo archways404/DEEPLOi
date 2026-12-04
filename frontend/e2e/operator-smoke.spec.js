@@ -579,6 +579,54 @@ test('a Docker project imports .env into the selected branch scope', async ({ pa
   await expect(page.getByText('BuildKit secret', { exact: true })).toBeVisible()
 })
 
+test('a source configures signed branch previews and requests cleanup', async ({ page }) => {
+  await mockDashboard(page)
+  let settings = null
+  let closing = false
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+    id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+    source_strategy: { kind: 'dockerfile', runtime_port: 8080 },
+  } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [
+    { id: 'docker-env', name: 'Development', branch_pattern: 'dev', runtime_engine: 'docker' },
+  ] } }))
+  await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/projects/project-1/branch-previews', (route) => {
+    if (route.request().method() === 'PUT') {
+      settings = route.request().postDataJSON()
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: { settings, limit: 5, items: settings ? [{
+      id: 'preview-id', branch: 'preview/card', release_status: 'active', expires_at: 1893456000, expiring: closing,
+      cleanup_status: closing ? 'queued' : null, host_address: '127.0.0.1', host_port: 22001,
+      release_id: 'preview-release',
+    }] : [] } })
+  })
+  await page.route('**/api/projects/project-1/branch-previews/preview-id', (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    closing = true
+    return route.fulfill({ status: 202, json: {} })
+  })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/projects/project-1/environments')
+  await page.getByText('Branch previews', { exact: true }).click()
+  await page.getByRole('button', { name: 'Configure previews' }).click()
+  const config = page.getByRole('dialog', { name: 'Configure branch previews' })
+  await config.getByLabel('Enable automatic previews').check()
+  await config.getByLabel('Lifetime (hours)').fill('6')
+  await config.getByRole('button', { name: 'Save preview settings' }).click()
+  await expect(config).toBeHidden()
+  expect(settings).toEqual({ enabled: true, template_id: 'docker-env', branch_prefix: 'preview/', ttl_hours: 6 })
+  const previews = page.getByRole('list', { name: 'Branch preview environments' })
+  await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveAttribute('href', 'http://127.0.0.1:22001')
+  await previews.getByRole('button', { name: 'Expire preview' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Clean up branch preview' })
+  await confirm.getByRole('button', { name: 'Schedule cleanup' }).click()
+  await expect(previews.getByText('Expiring')).toBeVisible()
+  await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveCount(0)
+})
+
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))

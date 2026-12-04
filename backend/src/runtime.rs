@@ -1062,6 +1062,108 @@ pub async fn verify(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Res
     }
 }
 
+pub(crate) async fn remove_preview_release(
+    state: &AppState,
+    job_id: &str,
+    release_id: &str,
+) -> Result<()> {
+    let ctx = ReleaseContext::load(state, release_id).await?;
+    if !matches!(
+        ctx.strategy,
+        SourceStrategy::Dockerfile { .. } | SourceStrategy::Command { .. }
+    ) {
+        bail!("automatic cleanup requires a single-container preview");
+    }
+    let engine = ctx.docker_env();
+    let data_dir = &state.config.data_dir;
+    let label = format!("label=deplj.release={release_id}");
+    let key = release_runtime_key(release_id);
+    let name = format!("deplj-{key}");
+    let containers = run_checked(
+        state,
+        job_id,
+        "docker",
+        &[
+            "container".into(),
+            "ls".into(),
+            "--all".into(),
+            "--filter".into(),
+            "label=deplj.managed=true".into(),
+            "--filter".into(),
+            label.clone(),
+            "--format".into(),
+            "{{.ID}} {{.Names}}".into(),
+        ],
+        data_dir,
+        &engine,
+        &[],
+        Duration::from_secs(30),
+    )
+    .await?;
+    for (id, actual) in containers.lines().filter_map(|line| line.split_once(' ')) {
+        if actual == name && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && !id.is_empty() {
+            run_checked(
+                state,
+                job_id,
+                "docker",
+                &[
+                    "container".into(),
+                    "rm".into(),
+                    "-f".into(),
+                    "-v".into(),
+                    id.into(),
+                ],
+                data_dir,
+                &engine,
+                &[],
+                Duration::from_secs(120),
+            )
+            .await?;
+        }
+    }
+    let images = run_checked(
+        state,
+        job_id,
+        "docker",
+        &[
+            "image".into(),
+            "ls".into(),
+            "--filter".into(),
+            label,
+            "--format".into(),
+            "{{.Repository}}:{{.Tag}}".into(),
+        ],
+        data_dir,
+        &engine,
+        &[],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let suffix = format!("-{key}");
+    for tag in images
+        .lines()
+        .filter(|tag| tag.starts_with("deplj/") && tag.ends_with(&suffix))
+    {
+        run_checked(
+            state,
+            job_id,
+            "docker",
+            &["image".into(), "rm".into(), tag.into()],
+            data_dir,
+            &engine,
+            &[],
+            Duration::from_secs(60),
+        )
+        .await?;
+    }
+    if let Err(error) = fs::remove_dir_all(&ctx.workspace).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 pub async fn cleanup_failed(state: &AppState, job_id: &str, release_id: &str) -> Result<()> {
     let Some(row) =
         sqlx::query("SELECT id,runtime_name,engine FROM deployments WHERE release_id=?")
