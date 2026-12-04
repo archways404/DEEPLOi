@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPath, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, AlertTriangle, Blocks, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, X } from 'lucide-react'
+import { Activity, AlertTriangle, Blocks, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, TerminalSquare, X } from 'lucide-react'
 import { useAuth } from './providers'
 import { queries } from '../lib/api'
 import { Button, ErrorState, LoadingState, Status } from '../components/ui'
 import { cn } from '../lib/utils'
 import { CommandPalette } from '../components/command-palette'
+import { WorkspaceTerminal } from '../components/workspace-terminal'
+import { TerminalPanelContext, terminalPanelId } from '../lib/terminal-panel'
 
 export function AppGate() {
   const auth = useAuth()
@@ -45,6 +47,9 @@ const routeTitles = { dashboard: 'Overview', applications: 'Application control'
 
 export function AppLayout() {
   const [open, setOpen] = useState(false)
+  const mainContent = useRef(null)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [terminalSource, setTerminalSource] = useState(null)
   const menuButton = useRef(null)
   const closeMenuButton = useRef(null)
   const [commandOpen, setCommandOpen] = useState(false)
@@ -63,7 +68,7 @@ export function AppLayout() {
     document.title = `${routeTitles[rootRoute] || 'Project workspace'} · DEPLj`
   }, [rootRoute])
   useEffect(() => {
-    window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+    mainContent.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   }, [location.pathname])
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -103,6 +108,17 @@ export function AppLayout() {
       desktop.removeEventListener('change', onDesktop)
     }
   }, [open, closeNavigation])
+  const openTerminal = useCallback((source) => {
+    setTerminalSource(source)
+    setTerminalOpen(true)
+    requestAnimationFrame(() => document.getElementById(terminalPanelId)?.focus({ preventScroll: true }))
+  }, [])
+  function closeTerminal() {
+    setTerminalOpen(false)
+    const toggles = document.querySelectorAll('[aria-controls="' + terminalPanelId + '"]')
+    Array.from(toggles).find((button) => button.getClientRects().length)?.focus()
+  }
+
   function toggleTheme() {
     const next = theme === 'dark' ? 'light' : 'dark'
     setTheme(next)
@@ -110,12 +126,20 @@ export function AppLayout() {
   }
   const themeLabel = `Use ${theme === 'dark' ? 'light' : 'dark'} theme`
   const ThemeIcon = theme === 'dark' ? Sun : Moon
-  return <div className="min-h-screen bg-canvas text-foreground">
+  const terminalToggle = <Button type="button" variant="ghost" size="sm"
+    className={cn('size-9 shrink-0 p-0', terminalOpen && 'bg-surface-muted text-foreground')}
+    aria-label="Toggle terminal panel" title="Toggle terminal panel" aria-controls={terminalPanelId}
+    aria-expanded={terminalOpen} onClick={() => setTerminalOpen((value) => !value)}>
+    <TerminalSquare className="size-4" aria-hidden="true" />
+  </Button>
+  return <TerminalPanelContext.Provider value={openTerminal}>
+  <div className="flex h-dvh flex-col overflow-hidden bg-canvas text-foreground">
     <a href="#main-content" className="fixed left-4 top-4 z-[60] -translate-y-24 rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-semibold text-accent-ink transition-transform focus:translate-y-0 motion-reduce:transition-none">Skip to main content</a>
-    <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1 border-b bg-canvas/95 px-3 backdrop-blur lg:hidden">
+    <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-1 border-b bg-canvas/95 px-3 backdrop-blur lg:hidden">
       <Brand />
       <div className="flex items-center gap-1">
         <Button variant="ghost" size="sm" className="size-9 p-0" onClick={() => setCommandOpen(true)} aria-label="Open command center"><Search className="size-4" aria-hidden="true" /></Button>
+        {terminalToggle}
         <Button variant="ghost" size="sm" className="size-9 p-0" onClick={toggleTheme} aria-label={themeLabel}><ThemeIcon className="size-4" aria-hidden="true" /></Button>
         <Button ref={menuButton} variant="ghost" size="sm" className="size-9 p-0" onClick={() => setOpen(true)} aria-expanded={open} aria-controls="primary-navigation" aria-label="Open navigation"><Menu className="size-5" aria-hidden="true" /></Button>
       </div>
@@ -132,13 +156,15 @@ export function AppLayout() {
       </div>
     </aside>
     {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" tabIndex={-1} aria-label="Dismiss navigation overlay" onClick={closeNavigation} />}
-    <div className="lg:pl-72">
-      <div className="sticky top-0 z-20 hidden h-16 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}</div></div>
-      {demo && <div className="border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</div>}
-      <main id="main-content" tabIndex={-1} className="app-grid min-h-[calc(100vh-4rem)] min-w-0 overflow-x-hidden"><div className="mx-auto min-w-0 max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:pl-72">
+      <div className="relative z-20 hidden h-16 shrink-0 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}{terminalToggle}</div></div>
+      {demo && <div className="shrink-0 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</div>}
+      <main ref={mainContent} id="main-content" tabIndex={-1} className="app-grid min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"><div className="mx-auto min-w-0 max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
+      <WorkspaceTerminal open={terminalOpen} onClose={closeTerminal} source={terminalSource} />
     </div>
     <CommandPalette publicDemo={publicDemo} open={commandOpen} onClose={() => setCommandOpen(false)} />
   </div>
+  </TerminalPanelContext.Provider>
 }
 
 function Brand({ inverse = false }) {

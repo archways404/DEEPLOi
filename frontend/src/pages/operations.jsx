@@ -206,6 +206,7 @@ export function DeploymentsPage({ embedded = false }) {
         ) : (
           <LiveTerminal
             key={selected}
+            onDock={() => selectDeployment(null)}
             title={`${selectedDeployment?.project_name || 'deployment'}.${selectedDeployment?.environment_name || 'runtime'}`}
             initialEntries={logs.data?.items || [{ source: selectedDeployment?.project_name || 'runtime', available: true, logs: logs.data?.logs || '' }]}
             streamUrl={`/api/deployments/${encodeURIComponent(selected)}/logs/events?tail=500`}
