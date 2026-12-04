@@ -386,9 +386,9 @@ export function ProjectGroupPage() {
         <Button variant="secondary" disabled={review.isPending} onClick={closeReview}>Cancel</Button>
         <Button loading={review.isPending} onClick={() => review.mutate(approval)}>Approve release</Button>
       </>}>
-      <ReleaseComparison id={approval.id} />
       <CheckGateReview environmentId={approval.environment_id} connection={approval.checkgate} />
       {review.error && <ErrorState error={review.error} />}
+      <ReleaseComparison id={approval.id} />
     </Dialog>}
     {rejection && <RejectDeploymentDialog target={`${rejection.project_name} / ${rejection.environment_name} / ${shortSha(rejection.commit_sha)}`}
       pending={reject.isPending} error={reject.error} onClose={closeRejection} onReject={(reason) => reject.mutate(reason)} />}
