@@ -49,6 +49,7 @@ import { formatTime, shortSha, titleCase } from "../lib/utils";
 import { useAuth } from "../app/providers";
 import { ProjectXray } from "../components/project-xray";
 import { LiveTerminal } from "../components/live-terminal";
+import { releaseTerminalEntries } from "../lib/release-terminal";
 import { ProjectGroupCard, ProjectGroupForm } from "./project-groups";
 
 export function ProjectsPage() {
@@ -1553,6 +1554,7 @@ export function ReleaseDetailPage() {
             initialEntries={terminalEntries}
             title={`release.${shortSha(release.commit_sha)}${selectedStage === "all" ? ".all" : `.${selectedStage}`}`}
             polling
+            releaseOutput={{ releaseId, stage: selectedStage }}
           />
         </div>
         <div className="grid content-start gap-5">
@@ -1664,23 +1666,6 @@ function PipelineStageIcon({ state }) {
   return <CircleDashed className={`${className} text-muted`} aria-hidden="true" />;
 }
 
-function releaseTerminalEntries(release, stages, jobEvents, selectedStage) {
-  const visibleStages = selectedStage === "all" ? stages : stages.filter((stage) => stage.id === selectedStage);
-  return visibleStages.map((stage) => {
-    const events = jobEvents.filter((event) => event.stage === stage.id);
-    return {
-      source: stage.id,
-      project_name: shortSha(release.commit_sha),
-      environment_name: release.environment_name,
-      available: true,
-      logs: events.map((event) => {
-        const program = event.metadata?.program ? `${event.metadata.program}${event.metadata.stream ? `:${event.metadata.stream}` : ""}` : event.event_type;
-        const exitCode = Number.isInteger(event.metadata?.exit_code) ? ` exit code=${event.metadata.exit_code}` : "";
-        return `${event.created_at} ${event.level.toUpperCase()} [${stage.id}] ${program}${exitCode} ${event.message}`;
-      }).join("\n"),
-    };
-  });
-}
 
 function formatDuration(durationMs) {
   if (durationMs == null) return "Not started";
