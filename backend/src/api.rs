@@ -45,6 +45,7 @@ use crate::{
     },
 };
 
+mod approval_flags;
 mod checkgate;
 mod deployment_approvals;
 mod deployment_smoke;
@@ -73,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
         .route("/diagnostics", get(diagnostics))
+        .merge(approval_flags::routes())
         .route("/bundled-runtimes", get(list_bundled_runtimes))
         .route("/bundled-runtimes/capacity", get(bundled_host_capacity))
         .route("/bundled-runtimes/{runtime}", put(request_bundled_runtime))

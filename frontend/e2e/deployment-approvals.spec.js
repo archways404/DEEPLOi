@@ -37,7 +37,8 @@ test('the owner can require approvals and a project admin can review before prom
       expect(new URL(route.request().url()).searchParams.get('connection_id')).toBe('production-flags')
       flagReads += 1
       if (checkGateDown) return route.fulfill({ status: 502, json: { error: { message: 'CheckGate could not be reached' } } })
-      return route.fulfill({ json: { checked_at: '2026-01-01T10:00:00Z', items: [{ key: 'new-checkout', is_enabled: false }] } })
+      const approval = new URL(route.request().url()).searchParams.get('review_id') === 'ready'
+      return route.fulfill({ json: { checked_at: '2026-01-01T10:00:00Z', items: [{ key: 'new-checkout', is_enabled: false }], observation: approval ? 'fixture-observation' : null } })
     }
     if (path.endsWith('/approval-rule')) {
       expect(route.request().postDataJSON()).toEqual({ required_reviewers: 1, approval_expiry_hours: 72, approval_escalation_hours: 24 })
@@ -58,13 +59,17 @@ test('the owner can require approvals and a project admin can review before prom
       const before = new URL(route.request().url()).searchParams.get('before')
       const entry = { actor: 'admin', target_id: 'ready', subject: 'Alpha source', environment: 'Production', revision: 'abc1234', created_at: '2026-01-01T10:00:00Z' }
       return route.fulfill({ json: before ? {
-        items: [{ ...entry, id: 1, action: 'deployment_approval.approve' }], next_before: null,
+        items: [{ ...entry, id: 1, action: 'deployment_approval.approve', flag_observation_id: 'observation-1' }], next_before: null,
       } : {
         items: [{ ...entry, id: 2, action: 'deployment_approval.reject', reason: 'Missing smoke test' }], next_before: 2,
       } })
     }
+    if (path.endsWith('/flag-observations/observation-1')) return route.fulfill({ json: {
+      observed_at: '2026-01-01T10:00:00Z', items: [{ key: 'new-checkout', is_enabled: false }],
+      changes: [{ key: 'new-checkout', before: false, now: true }],
+    } })
     if (path.endsWith('/approval')) {
-      expect(route.request().postDataJSON()).toEqual({ policy_revision: 1 })
+      expect(route.request().postDataJSON()).toEqual({ policy_revision: 1, checkgate_observation: 'fixture-observation' })
       approvals = 1
       return route.fulfill({ json: { approval_count: 1 } })
     }
@@ -129,6 +134,8 @@ test('the owner can require approvals and a project admin can review before prom
   await expect(history.getByText('admin')).toBeVisible()
   await page.getByRole('button', { name: 'Load older activity' }).click()
   await expect(history.getByText('Docker/Compose release approved')).toBeVisible()
+  await history.getByText('CheckGate flags at approval', { exact: true }).click()
+  await expect(history.getByText('Disabled → Enabled', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Approval history', exact: true }).click()
   await expect(history).toHaveCount(0)
 })

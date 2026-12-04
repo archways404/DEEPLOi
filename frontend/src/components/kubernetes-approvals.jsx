@@ -14,10 +14,11 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
   const key = ['kubernetes-approvals', groupId]
   const client = useQueryClient()
   const [action, setAction] = useState(null)
+  const [flagObservation, setFlagObservation] = useState(null)
   const [notice, setNotice] = useState('')
   const requests = useQuery({ queryKey: key, queryFn: () => api(path), refetchInterval: 10_000 })
   const change = useMutation({
-    mutationFn: ({ request, operation, reason }) => api(`${path}/${encodeURIComponent(request.id)}/${operation}`, { method: 'POST', body: reason ? { reason } : undefined }),
+    mutationFn: ({ request, operation, reason }) => api(`${path}/${encodeURIComponent(request.id)}/${operation}`, { method: 'POST', body: reason ? { reason } : operation === 'approve' && flagObservation ? { checkgate_observation: flagObservation } : undefined }),
     onSuccess: async (_result, { operation }) => {
       await client.invalidateQueries({ queryKey: key })
       void client.invalidateQueries({ queryKey: ['approval-history', groupId] })
@@ -69,7 +70,7 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
         {(request.approval_expired || request.approval_rejected) && canResubmit && <Link className="text-sm font-medium text-accent-strong underline" to={`/clusters?plan=true&environment=${encodeURIComponent(request.environment_id)}`}>Open planner to resubmit</Link>}
         {request.queued && !request.approval_rejected && <span className="text-sm text-muted">Apply queued</span>}
         {!request.approval_expired && !request.approval_rejected && request.approved && <span className="text-sm text-muted">You approved</span>}
-        {request.can_approve && <Button size="sm" variant="secondary" onClick={() => setAction({ request, operation: 'approve' })}>Approve plan</Button>}
+        {request.can_approve && <Button size="sm" variant="secondary" onClick={() => { setFlagObservation(null); setAction({ request, operation: 'approve' }) }}>Approve plan</Button>}
         {request.can_reject && <Button size="sm" variant="secondary" onClick={() => setAction({ request, operation: 'reject' })}>Reject plan</Button>}
         {request.can_apply && <Button size="sm" onClick={() => setAction({ request, operation: 'apply' })}>Apply approved plan</Button>}
       </div>
@@ -85,6 +86,8 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
         <Button loading={change.isPending} onClick={() => change.mutate(action)}>{action.operation === 'approve' ? 'Approve plan' : 'Apply approved plan'}</Button>
       </>}>
       <p className="break-all font-mono text-xs text-muted">{action.request.manifest_hash}</p>
+      {action.operation === 'approve' && <CheckGateReview environmentId={action.request.environment_id}
+        connection={action.request.checkgate} review={{ id: action.request.id, runtime: 'kubernetes' }} onObservation={setFlagObservation} />}
       {change.error && <div className="mt-3"><ErrorState error={change.error} /></div>}
     </Dialog>}
   </section>

@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use sqlx::{Row, sqlite::SqliteRow};
 use uuid::Uuid;
 
-use crate::adapters::fetch_checkgate_snapshot;
+use super::approval_flags::Observation;
+use crate::adapters::{CheckGateFlag, fetch_checkgate_snapshot};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -105,7 +106,7 @@ async fn update_link(
 }
 
 #[derive(sqlx::FromRow)]
-struct LinkedConnection {
+pub(super) struct LinkedConnection {
     id: String,
     updated_at: String,
     status: String,
@@ -142,6 +143,9 @@ async fn linked_connection(
 #[derive(Deserialize)]
 struct FlagQuery {
     connection_id: Option<String>,
+    review_id: Option<String>,
+    runtime: Option<String>,
+    policy_revision: Option<i64>,
 }
 
 async fn list_flags(
@@ -156,13 +160,44 @@ async fn list_flags(
             "Live CheckGate flags are unavailable in demo mode",
         ));
     }
-    let connection = linked_connection(&state, &id, &user).await?;
+    let (connection, flags) =
+        read_live_flags(&state, &id, &user, query.connection_id.as_deref(), None).await?;
+    let checked_at = Utc::now();
+    let observation = query
+        .review_id
+        .zip(query.runtime)
+        .and_then(|(review_id, runtime)| {
+            Observation {
+                reviewer: user.user_id,
+                environment: id,
+                integration: connection.id,
+                remote_environment: connection.checkgate_environment_id,
+                runtime,
+                review_id,
+                policy_revision: query.policy_revision,
+                observed_at: checked_at,
+                flags: flags.clone(),
+            }
+            .seal(&state.vault)
+        });
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "items": flags, "checked_at": checked_at, "observation": observation })),
+    ))
+}
+
+pub(super) async fn read_live_flags(
+    state: &AppState,
+    id: &str,
+    user: &UserSession,
+    connection_id: Option<&str>,
+    remote_environment: Option<&str>,
+) -> ApiResult<(LinkedConnection, Vec<CheckGateFlag>)> {
+    let connection = linked_connection(state, id, user).await?;
     let link_changed =
-        || ApiError::conflict("The CheckGate link changed. Refresh the review and try again.");
-    if query
-        .connection_id
-        .as_ref()
-        .is_some_and(|id| id != &connection.id)
+        || ApiError::conflict("The original CheckGate environment is no longer linked");
+    if connection_id.is_some_and(|id| id != connection.id)
+        || remote_environment.is_some_and(|id| id != connection.checkgate_environment_id)
     {
         return Err(link_changed());
     }
@@ -183,14 +218,9 @@ async fn list_flags(
             code: "checkgate_unavailable",
             message: detail.into(),
         })?;
-    // Check access and the connection again after the network request in case
-    // a membership, link, or credential changed while CheckGate was responding.
-    let current = linked_connection(&state, &id, &user).await?;
-    if (current.id, current.updated_at) != (connection.id, connection.updated_at) {
+    let current = linked_connection(state, id, user).await?;
+    if current.id != connection.id || current.updated_at != connection.updated_at {
         return Err(link_changed());
     }
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({ "items": snapshot.flags, "checked_at": Utc::now() })),
-    ))
+    Ok((connection, snapshot.flags))
 }

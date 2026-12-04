@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { formatTime } from '../lib/utils'
@@ -6,7 +6,7 @@ import { Button, ErrorState } from './ui'
 
 const FLAG_BATCH_SIZE = 20
 
-export function CheckGateReview({ environmentId, connection }) {
+export function CheckGateReview({ environmentId, connection, review, onObservation }) {
   const [open, setOpen] = useState(false)
   if (!environmentId || !connection) return null
 
@@ -17,23 +17,33 @@ export function CheckGateReview({ environmentId, connection }) {
     </summary>
     {open && <div className="grid gap-3 border-t px-3 py-3">
       {connection.status === 'connected'
-        ? <FlagList key={connection.integration_id} environmentId={environmentId} connection={connection} />
+        ? <FlagList key={connection.integration_id} environmentId={environmentId} connection={connection} review={review} onObservation={onObservation} />
         : <p className="text-sm text-muted">Test the linked CheckGate connection in Integrations to load its flags.</p>}
     </div>}
   </details>
 }
 
-function FlagList({ environmentId, connection }) {
+function FlagList({ environmentId, connection, review, onObservation }) {
   const [visibleCount, setVisibleCount] = useState(FLAG_BATCH_SIZE)
+  const query = new URLSearchParams({ connection_id: connection.integration_id })
+  if (review) {
+    query.set('review_id', review.id)
+    query.set('runtime', review.runtime)
+    if (review.policyRevision != null) query.set('policy_revision', review.policyRevision)
+  }
   const flags = useQuery({
-    queryKey: ['checkgate-review-flags', environmentId, connection.integration_id, connection.environment_id],
-    queryFn: ({ signal }) => api(`/environments/${encodeURIComponent(environmentId)}/checkgate/flags?connection_id=${encodeURIComponent(connection.integration_id)}`, { signal }),
+    queryKey: ['checkgate-review-flags', environmentId, connection.environment_id, query.toString()],
+    queryFn: ({ signal }) => api(`/environments/${encodeURIComponent(environmentId)}/checkgate/flags?${query}`, { signal }),
     staleTime: 0,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
+  const observation = flags.error ? null : flags.data?.observation
+  useEffect(() => {
+    onObservation?.(observation ?? null)
+  }, [observation, onObservation])
 
   if (flags.isPending) return <p className="text-sm text-muted" role="status">Loading CheckGate flags…</p>
   if (flags.error) return <ErrorState error={flags.error} retry={flags.refetch} />

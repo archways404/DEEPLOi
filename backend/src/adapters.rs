@@ -280,10 +280,10 @@ async fn probe_checkgate(base_url: &str, token: Option<&str>) -> CapabilityProbe
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct CheckGateFlag {
-    key: String,
-    is_enabled: bool,
+    pub key: String,
+    pub is_enabled: bool,
 }
 
 pub(crate) struct CheckGateSnapshot {
