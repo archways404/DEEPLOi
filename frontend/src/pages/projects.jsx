@@ -1,3 +1,4 @@
+import { GitHubPushHistory } from "../components/github-push-history";
 import { GitHubRepositoryPicker } from "../components/github-repository-picker";
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -873,6 +874,7 @@ function RepositoryWebhook({ projectId }) {
     </form>
     {(secrets.error || save.error) && <ErrorState error={secrets.error || save.error} />}
     {save.isSuccess && <p role="status" className="text-sm text-success">Webhook secret saved.</p>}
+    {!bootstrap?.public_demo && <GitHubPushHistory projectId={projectId} />}
   </Card>;
 }
 

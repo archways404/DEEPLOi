@@ -895,6 +895,43 @@ test('unused encrypted integrations can be removed through the GUI', async ({ pa
   await expect(page.getByText('not configured', { exact: false }).first()).toBeVisible()
 })
 
+test('a source shows recent GitHub push outcomes and links to the queued release', async ({ page }) => {
+  await mockDashboard(page)
+  const project = {
+    id: 'project-1', name: 'Studio', slug: 'studio', status: 'configured',
+    repository: { provider: 'github', owner: 'northstar', name: 'studio', clone_url: 'https://github.com/northstar/studio.git', default_branch: 'main' },
+  }
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/secrets?scope_id=project-1', (route) => route.fulfill({ json: { items: [
+    { scope_type: 'project', name: 'github_webhook_secret' },
+  ] } }))
+  let historyRequests = 0
+  await page.route('**/api/projects/project-1/webhook-deliveries', (route) => {
+    historyRequests++
+    return route.fulfill({ json: { items: [
+      { delivery_id: 'accepted-delivery', ref_name: 'refs/heads/main', commit_sha: 'a'.repeat(40), result: 'queued', release_id: 'release-1', received_at: '2026-12-04T10:00:00Z' },
+      { delivery_id: 'skipped-delivery', ref_name: 'refs/heads/feature/preview', commit_sha: 'b'.repeat(40), result: 'ignored_no_environment', received_at: '2026-12-04T09:00:00Z' },
+    ] } })
+  })
+
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/projects/project-1/settings')
+  const history = page.getByText('Recent push deliveries', { exact: true })
+  await expect(history).toBeVisible()
+  expect(historyRequests).toBe(0)
+  await history.click()
+  const items = page.getByRole('list', { name: 'Push deliveries' }).getByRole('listitem')
+  await expect(items).toHaveCount(2)
+  await expect(items.first()).toContainText('Docker release queued')
+  await expect(items.first().getByRole('link', { name: 'Open release' })).toHaveAttribute('href', '/projects/project-1/releases/release-1')
+  await expect(items.last()).toContainText('No matching push environment')
+  await expect(items.last()).toContainText('feature/preview')
+  await page.getByRole('button', { name: 'Refresh deliveries' }).click()
+  await expect.poll(() => historyRequests).toBeGreaterThan(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+})
+
 test('multiple GitHub accounts can be saved and a private repository attached to a project', async ({ page }) => {
   await mockDashboard(page)
   const accounts = [{ id: 'github-personal', kind: 'github', name: 'Personal GitHub' }]

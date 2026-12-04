@@ -288,6 +288,10 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/audit", get(list_audit))
+        .route(
+            "/projects/{project_id}/webhook-deliveries",
+            get(list_project_webhook_deliveries),
+        )
         .route("/webhooks/github/{project_id}", post(github_webhook))
         .with_state(state)
 }
@@ -9941,6 +9945,26 @@ async fn audit_page(db: &SqlitePool, before: Option<i64>) -> ApiResult<Value> {
     Ok(json!({"items":items,"next_before":next_before}))
 }
 
+async fn list_project_webhook_deliveries(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    let deliveries = sqlx::query(
+        "SELECT delivery_id,ref_name,commit_sha,sender,result,release_id,received_at
+         FROM webhook_deliveries
+         WHERE provider='github' AND project_id=?
+         ORDER BY received_at DESC,id DESC LIMIT 25",
+    )
+    .bind(project_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(axum::Json(json!({"items": rows_json(deliveries, &[
+        "delivery_id", "ref_name", "commit_sha", "sender", "result", "release_id", "received_at"
+    ])})))
+}
+
 async fn github_webhook(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -10017,7 +10041,7 @@ async fn github_webhook(
         queue_pushed_branch_reviews(&state, &project_id, ref_name, &sha.to_ascii_lowercase())
             .await?;
     let env=sqlx::query("SELECT e.id,e.docker_destination_id,d.status docker_destination_status FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND e.runtime_engine='docker' AND e.trigger_mode='push' AND p.status!='pending_deletion' AND (?=e.branch_pattern OR ?=('refs/heads/'||e.branch_pattern)) LIMIT 1").bind(&project_id).bind(ref_name).bind(ref_name).fetch_optional(&state.db).await?;
-    let result = if let Some(env) = env {
+    let (result, release_id) = if let Some(env) = env {
         let environment_id: String = env.get("id");
         let docker_destination_id: Option<String> = env.get("docker_destination_id");
         if docker_destination_id.is_some()
@@ -10046,7 +10070,7 @@ async fn github_webhook(
         let now = Utc::now().to_rfc3339();
         let inserted=sqlx::query("INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,secret_names_json,docker_destination_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'webhook','queued',?,?,?,?,?,?) ON CONFLICT(environment_id,commit_sha,source_config_version) DO NOTHING").bind(&rid).bind(&project_id).bind(&environment_id).bind(sha).bind(ref_name).bind(sender).bind(source_config_version).bind(source_config).bind(secret_snapshot).bind(docker_destination_id).bind(&now).bind(&now).execute(&state.db).await?;
         if inserted.rows_affected() == 0 {
-            "ignored_duplicate_release"
+            ("ignored_duplicate_release", None)
         } else {
             let existing:Option<String>=sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=? AND status='queued' AND id<>? ORDER BY created_at DESC LIMIT 1").bind(&environment_id).bind(&rid).fetch_optional(&state.db).await?;
             if let Some(old) = existing {
@@ -10067,14 +10091,31 @@ async fn github_webhook(
                 &format!("release.pipeline:{rid}"),
             )
             .await?;
-            "queued"
+            ("queued", Some(rid))
         }
     } else if queued_review {
-        "queued_kubernetes_review"
+        ("queued_kubernetes_review", None)
     } else {
-        "ignored_no_environment"
+        ("ignored_no_environment", None)
     };
-    sqlx::query("INSERT INTO webhook_deliveries(id,provider,delivery_id,event_type,repository_id,ref_name,sender,result,received_at) VALUES (?,'github',?,?,?,?,?,?,?) ON CONFLICT(provider,delivery_id) DO NOTHING").bind(Uuid::now_v7().to_string()).bind(delivery).bind(event).bind(repository_id).bind(ref_name).bind(sender).bind(result).bind(Utc::now().to_rfc3339()).execute(&state.db).await?;
+    sqlx::query(
+        "INSERT INTO webhook_deliveries
+         (id,provider,delivery_id,event_type,repository_id,ref_name,sender,result,received_at,project_id,commit_sha,release_id)
+         VALUES (?,'github',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,delivery_id) DO NOTHING",
+    )
+    .bind(Uuid::now_v7().to_string())
+    .bind(delivery)
+    .bind(event)
+    .bind(repository_id)
+    .bind(ref_name)
+    .bind(sender)
+    .bind(result)
+    .bind(Utc::now().to_rfc3339())
+    .bind(&project_id)
+    .bind(sha.to_ascii_lowercase())
+    .bind(release_id)
+    .execute(&state.db)
+    .await?;
     Ok(StatusCode::ACCEPTED)
 }
 
