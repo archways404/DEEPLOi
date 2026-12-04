@@ -437,7 +437,9 @@ mod tests {
                 "provision_credentials",
                 "complete_registration",
                 "plan_namespace_grant",
-                "apply_namespace_grant"
+                "apply_namespace_grant",
+                "prepare_credential_rotation",
+                "revoke_previous_credential"
             ])
         );
 

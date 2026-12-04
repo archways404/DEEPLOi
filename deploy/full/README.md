@@ -349,22 +349,66 @@ sudo python3 -B deploy/full/enroll.py cancel --plan /root/worker-one.plan.json \
 ```
 
 If you need to re-enroll after cancellation, start with a clean worker and a
-new review. To return to single-node maintenance after successful enrollment,
-move or back up any data held on the worker, drain it, stop and disable
-`k3s-agent.service` on the worker, and remove its Node using your native
-Kubernetes admin kubeconfig. Then release the enrollment record on the server:
+new review. [Bootstrap token lifecycle](https://docs.k3s.io/cli/token#agent-tokens)
 
-```sh
-sudo python3 -B deploy/full/enroll.py forget --plan /root/worker-one.plan.json \
-  --confirm 'forget:REVIEWED_SHA256'
-```
+## Remove a native k3s worker
 
-The `forget` command requires the verified worker's Node to be absent and
-keeps an enrollment receipt. It leaves worker-local data on the worker.
-Repeat this for each worker, then use **Test connection** on the managed
-Kubernetes destination to refresh the recorded node count before cold maintenance.
-[Bootstrap token lifecycle](https://docs.k3s.io/cli/token#agent-tokens)
-[K3s worker requirements](https://docs.k3s.io/cli/agent)
+Run the removal commands on the Full server using the matching Full bundle.
+Use the operator's worker host access for the shutdown step. Keep another
+Ready, schedulable node available to receive workloads.
+
+1. Review the worker and confirm its Kubernetes Node UID and workload list.
+   Take care of local persistent volumes, static or unmanaged Pods, and Pods
+   with node-local data before making a new review. Move any data that must
+   remain available to workloads on other nodes.
+
+   ```sh
+   sudo python3 -B deploy/full/remove_worker.py review \
+     --node worker-one --plan /root/worker-one.remove.json
+   ```
+
+2. Use the exact `drain:<sha256>` shown by review. The command cordons the
+   worker and asks Kubernetes to evict the reviewed Pods. It honors Pod
+   disruption budgets and leaves DaemonSet Pods for shutdown. If Pods are
+   still terminating or storage remains attached, run the same command
+   until it reports `drained`. Address any deployment or disruption-budget blockers, and review again
+   with a new plan file if new Pods appeared. Confirm your applications are
+   running on their remaining nodes before shutting the worker down.
+
+   ```sh
+   sudo python3 -B deploy/full/remove_worker.py drain \
+     --plan /root/worker-one.remove.json --confirm 'drain:REVIEWED_SHA256'
+   ```
+
+3. On the worker, disable and stop `k3s-agent.service`, then shut down the
+   host to stop any remaining node-local containers. Leave the old agent
+   disabled if you boot that host again to recover its files. Reprovision
+   it before enrolling it as a new worker.
+
+   ```sh
+   sudo systemctl disable --now k3s-agent.service
+   sudo systemctl poweroff
+   ```
+
+4. Back on the server, use the separate `remove:<sha256>` confirmation.
+   Removal checks for a stale heartbeat, a cordoned worker outside Ready,
+   and detached storage. It deletes the reviewed Node UID and retires the
+   enrollment record. It leaves the worker's files and node-local data on
+   the worker. Use **Test connection** in **Kubernetes** to refresh the
+   recorded node count before single-node cold maintenance.
+
+   ```sh
+   sudo python3 -B deploy/full/remove_worker.py remove \
+     --plan /root/worker-one.remove.json --confirm 'remove:REVIEWED_SHA256'
+   ```
+
+Retry with the same plan after an interrupted removal. If the operation is
+abandoned before shutdown, use your Kubernetes admin kubeconfig to uncordon
+the worker after checking it and the workloads are healthy. If you already
+removed a worker manually, `enroll.py forget` remains available to retire its
+enrollment using the original enrollment plan.
+
+[Kubernetes node drain](https://kubernetes.io/docs/tasks/administer-cluster/safely-drain-node/)
 
 ## Run host preflight manually
 
