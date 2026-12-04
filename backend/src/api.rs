@@ -49,6 +49,7 @@ mod checkgate;
 mod deployment_approvals;
 pub(crate) mod kubernetes_approvals;
 mod project_access;
+mod release_comparison;
 
 pub fn router(state: AppState) -> Router {
     if state.config.public_demo {
@@ -64,6 +65,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/me", get(me))
         .merge(project_access::routes())
         .merge(checkgate::routes())
+        .merge(release_comparison::routes())
         .merge(deployment_approvals::routes())
         .merge(kubernetes_approvals::routes())
         .route("/dashboard", get(dashboard))

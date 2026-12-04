@@ -1,3 +1,4 @@
+import { ReleaseComparison } from './release-comparison'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
@@ -49,6 +50,7 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
             {request.approval_expires_at && <p className="text-xs">Expires {formatTime(request.approval_expires_at * 1000)}</p>}
           </div>}
       </div>
+      <ReleaseComparison id={request.id} kubernetes />
       <CheckGateReview environmentId={request.environment_id} connection={request.checkgate} />
       <details className="text-sm">
         <summary className="w-fit cursor-pointer font-medium">Plan details</summary>

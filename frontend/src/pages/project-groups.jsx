@@ -1,3 +1,4 @@
+import { ReleaseComparison } from '../components/release-comparison'
 import { CheckGateReview } from '../components/checkgate-review'
 import { CheckGateLink } from '../components/environment-checkgate'
 import { useCallback, useEffect, useState } from 'react'
@@ -385,6 +386,7 @@ export function ProjectGroupPage() {
         <Button variant="secondary" disabled={review.isPending} onClick={closeReview}>Cancel</Button>
         <Button loading={review.isPending} onClick={() => review.mutate(approval)}>Approve release</Button>
       </>}>
+      <ReleaseComparison id={approval.id} />
       <CheckGateReview environmentId={approval.environment_id} connection={approval.checkgate} />
       {review.error && <ErrorState error={review.error} />}
     </Dialog>}

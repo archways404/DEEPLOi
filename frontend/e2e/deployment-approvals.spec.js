@@ -29,6 +29,10 @@ test('the owner can require approvals and a project admin can review before prom
         policy_revision: 1, can_approve: required > 0 && !expired && !rejected, can_reject: required > 0 && !expired && !rejected, can_promote: approvals >= required && !expired && !rejected,
       }],
     } })
+    if (path === '/releases/ready/comparison') {
+      return route.fulfill({ json: { baseline_revision: 'old-revision', candidate_revision: 'abc1234',
+        variable_changes: [{ name: 'API_TOKEN', kind: 'changed' }] } })
+    }
     if (path === '/environments/prod/checkgate/flags') {
       expect(new URL(route.request().url()).searchParams.get('connection_id')).toBe('production-flags')
       flagReads += 1
@@ -86,6 +90,9 @@ test('the owner can require approvals and a project admin can review before prom
   await expect(page.getByRole('button', { name: 'Promote release' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Approve release' }).click()
   const review = page.getByRole('dialog', { name: 'Approve deployment?' })
+  await review.getByText('Compare with active release', { exact: true }).click()
+  await expect(review.getByText('old-revision')).toBeVisible()
+  await expect(review.getByText('API_TOKEN', { exact: true })).toBeVisible()
   expect(flagReads).toBe(0)
   await review.getByText('CheckGate flag status', { exact: true }).press('Enter')
   await expect(review.getByText('CheckGate could not be reached')).toBeVisible()
