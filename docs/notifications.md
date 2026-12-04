@@ -1,6 +1,6 @@
 # Deployment and backup notifications
 
-DEPLj can send a JSON webhook when deployments, pending approvals, or scheduled off-host backups need attention. Configure these variables on the main DEPLj service in Docker Compose or Portainer and redeploy.
+DEPLj can send a JSON webhook when deployments, approval decisions, or scheduled off-host backups need attention. Configure these variables on the main DEPLj service in Docker Compose or Portainer and redeploy.
 
 ```dotenv
 DEPLJ_NOTIFICATIONS_WEBHOOK_URL=https://notifications.example.com/deplj
@@ -21,6 +21,7 @@ Open **Settings → Deployment and backup notifications**, then select **Send te
 | Docker and Compose | `deployment.docker.ready` for the manual promotion setting, `deployment.docker.active` after promotion, `deployment.docker.failed` on release failure, and `deployment.docker.promotion_failed` after promotion retries are exhausted |
 | Docker and Compose approval rules | `deployment.docker.approval_pending` when a ready release needs reviews, including after a rule change, and `deployment.docker.approval_reminder` while a review is still pending |
 | Kubernetes | `deployment.kubernetes.approval_pending` when a plan is submitted for review, `deployment.kubernetes.approval_reminder` while reviews are still needed, `deployment.kubernetes.succeeded` or `deployment.kubernetes.failed` after apply, and `deployment.kubernetes.approval_blocked` when the worker holds an apply that no longer meets its rule |
+| Deployment rejections | `deployment.docker.rejected` or `deployment.kubernetes.rejected` when a reviewer rejects a deployment. The alert links to **Approval history** in the project. |
 | Scheduled off-host project backups | `backup.offhost.ready` after upload, `backup.offhost.retrying` on the first upload failure for a run, `backup.offhost.failed` if the run fails, and `backup.offhost.missed` if a scheduled run could not start |
 | Control-plane backup | `backup.database.ready` when DEPLj creates a SQLite snapshot for download |
 
@@ -30,6 +31,10 @@ the receiver is configured. If a request is approved, superseded, or otherwise
 resolved before an attempt, DEPLj drops the queued alert. Deployment alerts
 share the installation’s webhook, so use a receiver intended for the teams
 that review releases.
+
+Rejections are recorded once per review and delivered through the same webhook.
+The payload includes the deployment and environment names. Project members can
+read the rejection reason in Approval history after signing in.
 
 ### Approval reminders
 
