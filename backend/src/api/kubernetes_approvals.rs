@@ -1,6 +1,6 @@
 use super::{
     ApiError, ApiResult, AppState, ApplyApplicationInput, UserSession, apply_kubernetes_plan,
-    audit, project_access, require_auth_with_demo_policy,
+    audit, deployment_approvals, project_access, require_auth_with_demo_policy,
 };
 use axum::{
     Json, Router,
@@ -9,6 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
@@ -17,6 +18,10 @@ use crate::application_manifest::{ApplicationManifest, ApplicationPlan};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/project-groups/{group}/kubernetes-approvals/{id}/reject",
+            post(reject),
+        )
         .route("/project-groups/{group}/kubernetes-approvals", get(list))
         .route(
             "/project-groups/{group}/kubernetes-approvals/{id}/approve",
@@ -69,15 +74,15 @@ pub(super) async fn submit(
     user: &UserSession,
     input: Submission<'_>,
 ) -> ApiResult<Value> {
-    let (group, revision): (Option<String>, i64) = sqlx::query_as(
-        "SELECT p.group_id,e.approval_revision FROM environments e JOIN projects p ON p.id=e.project_id
+    let (group, revision, environment_name): (Option<String>, i64, String) = sqlx::query_as(
+        "SELECT p.group_id,e.approval_revision,e.name FROM environments e JOIN projects p ON p.id=e.project_id
          WHERE e.id=? AND p.status!='pending_deletion'",
     ).bind(input.environment).fetch_one(&mut *connection).await?;
     let group = group.ok_or_else(|| {
         ApiError::conflict("Assign this source to a project before requesting approval")
     })?;
     let previous: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM kubernetes_deployment_review_status WHERE environment_id=? AND job_id IS NULL AND superseded_at IS NULL AND NOT approval_expired
+        "SELECT id FROM kubernetes_review_decisions WHERE environment_id=? AND job_id IS NULL AND superseded_at IS NULL AND NOT approval_expired AND NOT approval_rejected
            AND policy_revision=? AND manifest_hash=? AND branch_review_id IS ? AND base_job_id IS ?",
     ).bind(input.environment).bind(revision).bind(&input.plan.manifest_hash).bind(input.review)
         .bind(input.base_job).fetch_optional(&mut *connection).await?;
@@ -102,7 +107,7 @@ pub(super) async fn submit(
         .bind(input.review).bind(input.commit).bind(summary.to_string()).bind(&user.user_id)
         .bind(revision).bind(input.base_job).bind(&now).execute(&mut *connection).await?;
     audit(connection, "user", Some(&user.user_id), "kubernetes_approval.request", "kubernetes_deployment_request",
-        Some(&id), "success", json!({"group_id":group,"environment_id":input.environment,"manifest_hash":input.plan.manifest_hash})).await?;
+        Some(&id), "success", json!({"group_id":group,"environment_id":input.environment,"subject":input.plan.application,"environment":environment_name,"revision":input.plan.manifest_hash})).await?;
     Ok(json!({"status":"awaiting_approval","approval_id":id,"group_id":group}))
 }
 
@@ -113,18 +118,15 @@ async fn list(
 ) -> ApiResult<Json<Value>> {
     let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
     let mut tx = state.db.begin().await?;
-    let role = if user.role == "member" {
-        project_access::membership(&mut tx, &group, &user.user_id).await?
-    } else {
-        super::require_owner(user.clone())?;
-        user.role
-    };
+    let role = deployment_approvals::reviewer_role(&mut tx, &group, &user).await?;
     let rows = sqlx::query(
         "SELECT s.id,s.environment_id,s.application,s.namespace,s.environment_name,s.cluster_name,s.manifest_hash,s.commit_sha,s.expires_at,s.approval_expired,
-                s.created_at,s.requested_by,s.required_reviewers,s.approval_count,s.review_summary_json,
+                s.created_at,s.requested_by,s.required_reviewers,s.approval_count,s.review_summary_json,s.approval_rejected,s.job_id,
                 EXISTS(SELECT 1 FROM kubernetes_deployment_votes v WHERE v.request_id=s.id AND v.reviewer_id=?2) AS approved
-         FROM kubernetes_deployment_review_status s
-         WHERE s.group_id=?1 AND s.job_id IS NULL AND s.superseded_at IS NULL
+         FROM kubernetes_review_decisions s
+         LEFT JOIN jobs j ON s.job_id=j.id
+         WHERE s.group_id=?1 AND s.started_at IS NULL AND s.superseded_at IS NULL
+           AND (s.job_id IS NULL OR j.status IN ('queued','running','retrying'))
            AND s.required_reviewers>0 AND s.policy_revision=s.approval_revision ORDER BY s.created_at DESC",
     ).bind(&group).bind(&user.user_id).fetch_all(&mut *tx).await?;
     tx.commit().await?;
@@ -133,11 +135,17 @@ async fn list(
         let approvals = row.get::<i64,_>("approval_count");
         let approved = row.get::<bool,_>("approved");
         let expired = row.get::<bool,_>("approval_expired");
+        let rejected = row.get::<bool,_>("approval_rejected");
+        let queued = row.get::<Option<&str>,_>("job_id").is_some();
+        let can_review = !expired && !rejected && matches!(role.as_str(),"admin" | "owner")
+            && user.user_id!=row.get::<&str,_>("requested_by");
         let summary: Value = serde_json::from_str(row.get("review_summary_json"))?;
         Ok::<_, serde_json::Error>(json!({
             "id":row.get::<&str,_>("id"),
             "environment_id":row.get::<&str,_>("environment_id"),
             "approval_expired":expired,
+            "approval_rejected":rejected,
+            "queued":queued,
             "approval_expires_at":row.get::<Option<i64>,_>("expires_at"),
             "application":row.get::<&str,_>("application"),
             "namespace":row.get::<&str,_>("namespace"),
@@ -150,11 +158,18 @@ async fn list(
             "required_reviewers":required,
             "approval_count":approvals,
             "approved":approved,
-            "can_approve":!expired && !approved && matches!(role.as_str(),"admin" | "owner") && user.user_id!=row.get::<&str,_>("requested_by"),
-            "can_apply":!expired && approvals >= required && matches!(role.as_str(),"admin" | "operator" | "owner"),
+            "can_approve":can_review && !approved && !queued,
+            "can_reject":can_review,
+            "can_apply":!expired && !rejected && !queued && approvals >= required && matches!(role.as_str(),"admin" | "operator" | "owner"),
         }))
     }).collect::<Result<Vec<_>,_>>().map_err(anyhow::Error::from)?;
     Ok(Json(json!({"items":items})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RejectInput {
+    reason: String,
 }
 
 async fn approve(
@@ -162,45 +177,66 @@ async fn approve(
     State(state): State<AppState>,
     Path((group, id)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let user = require_auth_with_demo_policy(&headers, &state, true, false).await?;
+    review_plan(&state, &headers, &group, &id, None).await
+}
+
+async fn reject(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((group, id)): Path<(String, String)>,
+    Json(input): Json<RejectInput>,
+) -> ApiResult<StatusCode> {
+    let reason = deployment_approvals::rejection_reason(&input.reason)?;
+    review_plan(&state, &headers, &group, &id, Some(reason)).await
+}
+
+async fn review_plan(
+    state: &AppState,
+    headers: &HeaderMap,
+    group: &str,
+    id: &str,
+    reason: Option<&str>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth_with_demo_policy(headers, state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    if user.role != "owner"
-        && (user.role != "member"
-            || project_access::membership(&mut tx, &group, &user.user_id).await? != "admin")
-    {
-        return Err(ApiError::forbidden(
-            "A project administrator must approve this plan",
-        ));
-    }
-    let (requester,expired): (String,bool) = sqlx::query_as(
-        "SELECT requested_by,approval_expired FROM kubernetes_deployment_review_status WHERE id=? AND group_id=?
-         AND job_id IS NULL AND superseded_at IS NULL AND required_reviewers>0 AND policy_revision=approval_revision",
-    ).bind(&id).bind(&group).fetch_optional(&mut *tx).await?
+    deployment_approvals::require_reviewer(&mut tx, group, &user).await?;
+    let request = sqlx::query(
+        "SELECT s.requested_by,s.approval_expired,s.approval_rejected,s.application,s.environment_name,s.manifest_hash
+         FROM kubernetes_review_decisions s LEFT JOIN jobs j ON j.id=s.job_id
+         WHERE s.id=? AND s.group_id=? AND s.started_at IS NULL AND s.superseded_at IS NULL
+           AND s.required_reviewers>0 AND s.policy_revision=s.approval_revision
+           AND (s.job_id IS NULL OR (? AND j.status IN ('queued','running','retrying')))",
+    ).bind(id).bind(group).bind(reason.is_some()).fetch_optional(&mut *tx).await?
         .ok_or_else(|| ApiError::not_found("Pending approval request not found"))?;
-    if expired {
+    if request.get::<bool, _>("approval_expired") {
         return Err(ApiError::conflict(
             "Deployment approval expired. Submit the plan again for review.",
         ));
     }
-    if requester == user.user_id {
+    if request.get::<&str, _>("requested_by") == user.user_id {
         return Err(ApiError::forbidden(
-            "The person who requested the deployment cannot approve it",
+            "The person who requested the deployment cannot review it",
         ));
     }
-    let vote = sqlx::query("INSERT INTO kubernetes_deployment_votes(request_id,reviewer_id,created_at) VALUES (?,?,?) ON CONFLICT DO NOTHING")
-        .bind(&id).bind(&user.user_id).bind(Utc::now().to_rfc3339()).execute(&mut *tx).await?;
-    if vote.rows_affected() != 0 {
-        audit(
-            &mut *tx,
-            "user",
-            Some(&user.user_id),
-            "kubernetes_approval.approve",
-            "kubernetes_deployment_request",
-            Some(&id),
-            "success",
-            json!({"group_id":group}),
-        )
-        .await?;
+    let (action, inserted) = if reason.is_some() {
+        let inserted = sqlx::query("INSERT INTO deployment_rejections(kubernetes_request_id) VALUES (?) ON CONFLICT DO NOTHING")
+            .bind(id).execute(&mut *tx).await?;
+        ("kubernetes_approval.reject", inserted)
+    } else {
+        if request.get::<bool, _>("approval_rejected") {
+            return Err(ApiError::conflict(
+                "Deployment was rejected. Submit the plan again for review.",
+            ));
+        }
+        let inserted = sqlx::query("INSERT INTO kubernetes_deployment_votes(request_id,reviewer_id,created_at) VALUES (?,?,?) ON CONFLICT DO NOTHING")
+            .bind(id).bind(&user.user_id).bind(Utc::now().to_rfc3339()).execute(&mut *tx).await?;
+        ("kubernetes_approval.approve", inserted)
+    };
+    if inserted.rows_affected() != 0 {
+        audit(&mut *tx, "user", Some(&user.user_id), action, "kubernetes_deployment_request", Some(id), "success", json!({
+            "group_id":group,"reason":reason,
+            "subject":request.get::<&str,_>("application"),"environment":request.get::<&str,_>("environment_name"),"revision":request.get::<&str,_>("manifest_hash")
+        })).await?;
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -214,13 +250,18 @@ async fn apply(
     let user = require_auth_with_demo_policy(&headers, &state, true, false).await?;
     let mut tx = state.db.begin().await?;
     authorize_apply(&mut tx, &group, &user).await?;
-    let row = sqlx::query("SELECT environment_id,cluster_id,source_manifest,branch_review_id,manifest_hash,approval_expired
-        FROM kubernetes_deployment_review_status WHERE id=? AND group_id=? AND job_id IS NULL AND superseded_at IS NULL")
+    let row = sqlx::query("SELECT environment_id,cluster_id,source_manifest,branch_review_id,manifest_hash,approval_expired,approval_rejected
+        FROM kubernetes_review_decisions WHERE id=? AND group_id=? AND job_id IS NULL AND superseded_at IS NULL")
         .bind(&id).bind(&group).fetch_optional(&mut *tx).await?
         .ok_or_else(|| ApiError::not_found("Pending approval request not found"))?;
     if row.get::<bool, _>("approval_expired") {
         return Err(ApiError::conflict(
             "Deployment approval expired. Submit the plan again for review.",
+        ));
+    }
+    if row.get::<bool, _>("approval_rejected") {
+        return Err(ApiError::conflict(
+            "Deployment was rejected. Submit the plan again for review.",
         ));
     }
     tx.commit().await?;

@@ -179,3 +179,20 @@ or promotion can finish.
 The installation owner can choose **Request fresh approval** on an expired,
 ready Docker/Compose release, or open the Kubernetes planner to resubmit
 an expired plan. A fresh request starts a new window with zero approvals.
+
+### Reject a deployment and review decision history
+
+Project admins and the installation owner can choose **Reject release** or
+**Reject plan** and enter a reason. The person who submitted the deployment
+needs another reviewer to make that decision. Rejection closes the current
+review even if enough approvals were recorded or the deployment was already
+queued. Once deployment has started, its review is closed.
+
+For a rejected Docker/Compose release, the installation owner can choose
+**Request fresh approval** on the project page. For Kubernetes, open the
+planner and submit the plan again. The new review starts with zero approvals.
+
+Open **Approval history** on the project page to see who approved or rejected
+each request, when they acted, and their rejection reason. Project members can
+read the history, including decisions from earlier reviews. Use **Load older
+activity** to page back.
