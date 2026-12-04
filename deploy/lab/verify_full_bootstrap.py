@@ -127,7 +127,7 @@ def verify_service_restarts(plane, cluster_id, owner):
         if reachable():
             raise RuntimeError("The stopped k3s service still responds")
     finally:
-        subprocess.run(["systemctl", "start", "k3s.service"], check=True, timeout=90)
+        subprocess.run(["systemctl", "start", "--no-block", "k3s.service"], check=True, timeout=15)
 
     wait_until(reachable, "the managed cluster after restarting k3s", timeout=240)
     recovered = cluster()

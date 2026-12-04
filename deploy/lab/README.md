@@ -142,6 +142,24 @@ It starts k3s again even if a check fails and verifies the existing managed
 registration reconnects. Record this result separately from fresh-host
 backup recovery and credential rotation.
 
+### Native backup recovery on a replacement host
+
+Use two disposable supported AMD64 VMs. On the source, complete the Full
+bootstrap, record the managed cluster ID, and write a marker to a
+`local-path` PVC. Follow the [native recovery guide](../full/README.md#native-backup-and-restore)
+to export an encrypted backup and retain the original bundle off-host.
+
+Shut down the source and restore on the other VM with the same advertise
+address. Record the replacement's distinct machine identity. Verify the
+original owner can sign in, the same managed cluster ID reconnects through
+**Test connection**, and a newly started Pod can read the original marker.
+Compare the marker SHA-256 on both hosts. Check that the restore review
+leaves services and configuration absent, and that corrupted archives and
+incorrect confirmations fail before installation starts.
+
+Run the archive-boundary tests with `python3 -B deploy/lab/test_full_recovery.py`.
+
+
 ## Remove
 
 ```powershell

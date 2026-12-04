@@ -13,6 +13,7 @@ COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY backend/Cargo.toml backend/Cargo.toml
 COPY backend/migrations backend/migrations
 COPY backend/src backend/src
+COPY deploy/full/k3s.service deploy/full/k3s.service
 ARG DEPLJ_VERSION
 # Shared target caches can hold a DEPLj binary from a newer checkout.
 RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry \

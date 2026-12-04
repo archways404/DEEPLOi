@@ -4,6 +4,22 @@ DEPLj currently ships the **Connect** distribution: the containerized control pl
 
 The [Full preview bundle](../deploy/full/README.md#install-from-the-bundle) packages the unprivileged control-plane service, typed helper, and pinned k3s and kubectl binaries. Its installer starts the two DEPLj services. First-run owner setup then opens the reviewed k3s installation in the console.
 
+## Install and recover
+
+Download the Linux AMD64 Full bundle and follow the [native installer
+guide](../deploy/full/README.md#install-from-the-bundle). The setup screen opens
+after the control-plane service starts. Create the owner account and then
+review the pinned k3s installation.
+
+[![DEPLj Full owner setup with first-run token, username, and password fields](screenshots/full-owner-setup.png)](screenshots/full-owner-setup.png)
+
+The [native recovery guide](../deploy/full/README.md#native-backup-and-restore)
+covers exporting an encrypted cold backup and reviewing its restoration on a
+clean replacement. The backup carries the owner, managed destination, scoped
+cluster credential, and default local-path data forward together. Restore is
+run directly from the trusted bundle by the system administrator while the
+control plane and k3s are offline.
+
 ## Implemented foundation
 
 `deplj-host-helper preflight` is a separate binary and the first host-side contract. It performs no mutation and emits human-readable or stable JSON output. Required checks cover:
@@ -47,7 +63,7 @@ The authenticated control-plane endpoints persist only completed grant evidence 
 
 The current grant includes the namespaced Role, RoleBinding, ResourceQuota, and LimitRange permissions used by application guardrails. Reopen and confirm any grant created with older preview builds before redeploying. Use a version-matched control plane and host helper. The cluster overview reads nodes and granted namespaces through their separate API scopes and reports any namespace it could not observe.
 
-Every future privileged operation must:
+Privileged lifecycle operations exposed through the console must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;
 2. listen on a root-controlled local Unix socket with an authenticated, versioned protocol;
@@ -73,47 +89,52 @@ The downloader is invoked only by the confirmed install bootstrap. Its returned 
 
 ## Durable ownership record
 
-The database has a separate `managed_cluster_installations` record for helper-owned lifecycle evidence: helper instance, lifecycle state, exact k3s version and digest, non-secret configuration, current operation summary, last backup identity/time, and available upgrade version. A cluster cannot be relabeled `managed` until that record exists. The public external-cluster endpoint refuses to update a managed record, and the ordinary disconnect path refuses managed ownership even when no workloads are assigned. The UI shows lifecycle and backup state and disables external disconnect. A future authenticated helper must be the only writer that creates and advances this record.
+The database has a separate `managed_cluster_installations` record for helper-owned lifecycle evidence: helper instance, lifecycle state, exact k3s version and digest, non-secret configuration, current operation summary, last backup identity/time, and available upgrade version. A cluster cannot be relabeled `managed` until that record exists. The public external-cluster endpoint refuses to update a managed record, and the ordinary disconnect path refuses managed ownership even when no workloads are assigned. The UI shows lifecycle and backup state and disables external disconnect. Online lifecycle changes use the authenticated helper. Offline recovery carries the existing record forward with the matching encrypted credential and helper journal.
 
 ## Clean-host acceptance evidence
 
-A fresh Debian 13 AMD64 cloud image was booted in an isolated QEMU VM with
-systemd, two vCPUs, 4,923 MiB of memory, and a 40 GiB virtual disk.
-The lab verified the cloud image checksum and built the Linux AMD64 Full
-bundle from the `dev` tree at `4824699`.
+The native bootstrap gate passed on a fresh Debian 13 AMD64 cloud image in
+QEMU with four vCPUs, 5 GiB RAM, and a 40 GiB disk. The lab verified the cloud
+image checksum and built the patched Linux AMD64 Full bundle from `dev` at
+`8377c8b`.
 
-The read-only installer check passed, the package started both DEPLj
-services, and the first-run owner claim succeeded. The reviewed installer
-queued k3s `v1.37.2+k3s1`; its only control-plane node subsequently reported
-Ready. This lab used a disposable loopback control plane and generated
-credentials for that installation.
+The read-only installer check passed, the package started both DEPLj services,
+and first-run owner claim succeeded. The reviewed installer pinned k3s
+`v1.37.2+k3s1`. The gate verified the Ready node, workload scheduling,
+cluster DNS, data persistence across Pod replacement, resource metrics, and
+disposable namespace cleanup. The registered managed destination connected
+using its stored scoped credential.
 
-The automated gate stopped before credential registration because the
-acceptance Pod raced the creation of the namespace's default service account.
-The acceptance manifests now create an explicit service account, and the
-writer and reader both reached Ready against the live VM using that account.
-The full bootstrap and managed-registration restart gate still require a
-fresh run with the patched bundle.
+The restart gate verified that the owner session and stored Kubernetes
+credential survived restarting `deplj.service`. While `k3s.service` was
+stopped, DEPLj remained signed in and reported the cluster unreachable.
+Starting k3s reconnected the original managed destination.
+
+An earlier run on a two-vCPU emulated VM timed out during cold readiness
+with a separate build running at the same time. The clean rerun used the same
+patched bundle with four vCPUs and no concurrent build.
 
 ### Cold recovery drill
 
-The lab wrote a marker into a workload's local-path PersistentVolumeClaim.
-It stopped the source services and moved an encrypted archive of the
-control-plane state, k3s server state, and volume data off the VM. The
-source disk was removed. A second Debian 13 AMD64 VM with a distinct
-machine identity received the version-matched package and restored
-archive. The drill preserved the original k3s node name and advertise
-address. [K3s SQLite recovery](https://docs.k3s.io/datastore/backup-restore#backup-and-restore-with-sqlite)
+The lab wrote a marker into a workload's local-path PVC and used the native
+recovery command to export an age-encrypted cold backup. It verified the
+archive hash after transfer and removed the source VM disk. The replacement
+was a new Debian 13 AMD64 VM with a distinct machine identity and the
+original k3s node name and advertise IPv4 address.
 
-The restored DEPLj owner signed in while k3s was still starting. Once k3s
-reported Ready, the lab restarted the recovered deployment and read the
-marker from the new Pod. Its SHA-256 matched the source marker
-`5b36b648bdca26429e06ac4eda088d56b8be63c85403a9302a1f8abe9a268d17`.
+The replacement rejected a tampered archive and a wrong confirmation. A
+valid review left the host uninstalled. Confirming the archive restored the
+control plane and k3s. The original owner signed in, the same managed
+destination reconnected with its stored scoped credential, and DEPLj showed
+the backup record. A restarted deployment read the original marker from its
+restored PVC. Its SHA-256 matched the source marker
+`58202ad65801ee7dde1074e64510d83cdfc7c3dd29f1ac2af2ca2d7325d8f931`.
 
-The drill used a manual cold restore. Native Full still needs a reviewed
-restore operation and a clean acceptance run that verifies recovery of a
-registered managed destination and its stored cluster credential.
+[![Restored native k3s destination showing a connected healthy cluster and recorded backup](screenshots/full-managed-cluster.png)](screenshots/full-managed-cluster.png)
 
 ## Remaining acceptance
 
-The preview installer, helper preflight, and guided bootstrap are implemented. The [native service restart gate](../deploy/lab/README.md#full-preview-service-restart-gate) verifies the control plane stays available during k3s loss and reconnects with its stored credential. Credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The installer, guided bootstrap, service restart gate, and offline native
+recovery have been verified on Debian 13 AMD64. Reviewed online upgrades and
+rollback, credential rotation, repair, uninstall, node enrollment, live
+autoscaling on native Full, and control-plane HA are tracked in [TODO.md](../TODO.md).

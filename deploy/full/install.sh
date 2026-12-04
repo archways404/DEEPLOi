@@ -7,14 +7,16 @@ umask 077
 fail() { printf 'DEPLj Full: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    printf 'Usage: %s [--check] HOST_IPV4 [HTTPS_ORIGIN]\n' "${0##*/}"
+    printf 'Usage: %s [--check | --prepare-restore] HOST_IPV4 [HTTPS_ORIGIN]\n' "${0##*/}"
     printf 'Check or install DEPLj Full on a clean Linux host. The owner reviews the k3s install in the console.\n'
 }
 
 check_only=false
+prepare_restore=false
 case "${1:-}" in
     --help|-h) usage; exit 0 ;;
     --check) check_only=true; shift ;;
+    --prepare-restore) prepare_restore=true; shift ;;
 esac
 if (( $# < 1 || $# > 2 )); then usage >&2; exit 64; fi
 
@@ -109,14 +111,24 @@ install -m 0755 "$helper" /usr/local/libexec/deplj-host-helper
 
 printf '{"allowed_uid":%s}\n' "$(id -u deplj)" >/etc/deplj/host-helper.json
 printf 'DEPLJ_PUBLIC_URL=%s\nDEPLJ_HOST_ADDRESS=%s\n' "${public_url%/}" "$host_ipv4" >/etc/deplj/deplj.env
-openssl rand -hex 32 >/etc/deplj/setup-token
-openssl rand -base64 32 >/etc/deplj/master-key
+if [[ "$prepare_restore" == true ]]; then
+    touch /etc/deplj/restore-in-progress
+else
+    openssl rand -hex 32 >/etc/deplj/setup-token
+    openssl rand -base64 32 >/etc/deplj/master-key
+fi
 
 for unit in deplj-host-helper.service deplj.service; do
     destination="/etc/systemd/system/$unit"
     created_paths+=("$destination")
     install -m 0644 "$bundle/deploy/full/$unit" "$destination"
 done
+
+if [[ "$prepare_restore" == true ]]; then
+    systemctl daemon-reload
+    printf 'DEPLj Full files installed for offline recovery. Services are disabled.\n'
+    exit 0
+fi
 
 systemctl daemon-reload
 # The services can create durable state once started. Keep the installation available for repair.
