@@ -6,6 +6,12 @@ Open **Projects → Create project** and attach a GitHub repository, a digest-pi
 
 The project page shows its sources, environments, and recent releases. **Overview** spans projects, and **Issues** links to individual failures and affected resources.
 
+### Attach repositories from GitHub accounts
+
+Open **Integrations → Add GitHub account**. Give the connection a name and a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with read-only **Contents** permission on the repositories you want to deploy. Repeat for other accounts or repository sets. Test each connection in **Integrations**.
+
+On a project page, choose **Add repository → Browse GitHub repositories**. Select a connection and repository. DEPLj fills the repository URL, visibility, and default branch. The selected credential stays with that source and is used to fetch code for Docker and Kubernetes workflows. You can rotate the token in **Integrations** and change the connection in source settings. To deploy when GitHub receives a push, configure the [push webhook](#connect-github-push-events) for that source.
+
 ## Docker and Compose
 
 Choose a local Docker engine or a connected Docker context. DEPLj can build a Dockerfile or supported Compose application from an exact Git commit, or pull a digest-pinned image. For private repositories, select a GitHub connection in source settings.

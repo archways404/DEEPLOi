@@ -266,6 +266,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/integrations/{id}", delete(delete_integration))
         .route("/integrations/{id}/test", post(test_integration))
+        .route(
+            "/integrations/{id}/repositories",
+            get(list_github_repositories),
+        )
         .route("/routes", get(list_routes).post(upsert_route))
         .route("/routes/preflight", post(preflight_route))
         .route("/routes/{id}", delete(delete_route))
@@ -8628,14 +8632,16 @@ async fn upsert_integration(
     let base_url = validate_integration_url(&i.kind, i.base_url.as_deref())?;
     let id = i.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let now = Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO integrations(id,kind,name,base_url,config_json,status,created_at,updated_at) VALUES (?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,name=excluded.name,base_url=excluded.base_url,config_json=excluded.config_json,status='not_tested',updated_at=excluded.updated_at").bind(&id).bind(&i.kind).bind(i.name.trim()).bind(&base_url).bind(i.config.unwrap_or(json!({})).to_string()).bind(&now).bind(&now).execute(&state.db).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("INSERT INTO integrations(id,kind,name,base_url,config_json,status,created_at,updated_at) VALUES (?,?,?,?,?,'not_tested',?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,name=excluded.name,base_url=excluded.base_url,config_json=excluded.config_json,status='not_tested',updated_at=excluded.updated_at").bind(&id).bind(&i.kind).bind(i.name.trim()).bind(&base_url).bind(i.config.unwrap_or(json!({})).to_string()).bind(&now).bind(&now).execute(&mut *tx).await?;
     if let Some(value) = i.credential.filter(|value| !value.trim().is_empty()) {
         let sid = Uuid::now_v7().to_string();
         let (nonce, cipher) = state.vault.encrypt(value.as_bytes())?;
-        sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'integration',?,'credential',?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at").bind(&sid).bind(&id).bind(nonce).bind(cipher).bind(&now).bind(&now).execute(&state.db).await?;
-        let actual:String=sqlx::query_scalar("SELECT id FROM secrets WHERE scope_type='integration' AND scope_id=? AND name='credential'").bind(&id).fetch_one(&state.db).await?;
-        sqlx::query("INSERT INTO integration_secrets(integration_id,purpose,secret_id) VALUES (?,'credential',?) ON CONFLICT(integration_id,purpose) DO UPDATE SET secret_id=excluded.secret_id").bind(&id).bind(actual).execute(&state.db).await?;
+        sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,'integration',?,'credential',?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at").bind(&sid).bind(&id).bind(nonce).bind(cipher).bind(&now).bind(&now).execute(&mut *tx).await?;
+        let actual:String=sqlx::query_scalar("SELECT id FROM secrets WHERE scope_type='integration' AND scope_id=? AND name='credential'").bind(&id).fetch_one(&mut *tx).await?;
+        sqlx::query("INSERT INTO integration_secrets(integration_id,purpose,secret_id) VALUES (?,'credential',?) ON CONFLICT(integration_id,purpose) DO UPDATE SET secret_id=excluded.secret_id").bind(&id).bind(actual).execute(&mut *tx).await?;
     }
+    tx.commit().await?;
     audit(
         &state.db,
         "user",
@@ -8732,6 +8738,103 @@ fn validate_integration_url(kind: &str, value: Option<&str>) -> ApiResult<String
         ));
     }
     Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+#[derive(Deserialize)]
+struct GitHubRepositoryPage {
+    page: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct GitHubRepository {
+    id: u64,
+    owner: GitHubRepositoryOwner,
+    name: String,
+    default_branch: String,
+    private: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct GitHubRepositoryOwner {
+    login: String,
+}
+
+async fn list_github_repositories(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<GitHubRepositoryPage>,
+) -> ApiResult<impl IntoResponse> {
+    require_auth(&headers, &state, false).await?;
+    let page = query.page.unwrap_or(1);
+    if page == 0 {
+        return Err(ApiError::bad_request("Repository page must be positive"));
+    }
+    let row = sqlx::query(
+        "SELECT s.nonce,s.ciphertext FROM integrations i
+         LEFT JOIN integration_secrets x ON x.integration_id=i.id AND x.purpose='credential'
+         LEFT JOIN secrets s ON s.id=x.secret_id
+         WHERE i.id=? AND i.kind='github'",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("GitHub connection not found"))?;
+    let nonce: Option<Vec<u8>> = row.get("nonce");
+    let ciphertext: Option<Vec<u8>> = row.get("ciphertext");
+    let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
+        return Err(ApiError::conflict(
+            "Add an access token to this GitHub connection",
+        ));
+    };
+    let token = state.vault.decrypt(&nonce, &ciphertext)?;
+    let token = std::str::from_utf8(&token)
+        .map_err(|_| ApiError::conflict("Replace the invalid GitHub access token"))?;
+    let response = state
+        .http
+        .get("https://api.github.com/user/repos")
+        .header("Accept", "application/vnd.github+json")
+        .query(&[("page", page), ("per_page", 30)])
+        .query(&[("sort", "full_name"), ("direction", "asc")])
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| ApiError::conflict("GitHub could not be reached. Try again."))?;
+    match response.status().as_u16() {
+        200 => {}
+        401 => {
+            return Err(ApiError::conflict(
+                "GitHub rejected the access token. Update the connection.",
+            ));
+        }
+        403 | 429 => {
+            return Err(ApiError::conflict(
+                "GitHub denied repository access or rate-limited the connection. Check the token or try again later.",
+            ));
+        }
+        _ => {
+            return Err(ApiError::conflict(
+                "GitHub could not list repositories. Try again.",
+            ));
+        }
+    }
+    let has_next = response
+        .headers()
+        .get(header::LINK)
+        .and_then(|link| link.to_str().ok())
+        .is_some_and(|links| {
+            links
+                .split(',')
+                .any(|link| link.trim_end().ends_with("; rel=\"next\""))
+        });
+    let items = response
+        .json::<Vec<GitHubRepository>>()
+        .await
+        .map_err(|_| ApiError::conflict("GitHub returned an unreadable repository list"))?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(json!({"items":items,"has_next":has_next})),
+    ))
 }
 
 async fn test_integration(

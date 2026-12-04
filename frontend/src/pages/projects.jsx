@@ -1,3 +1,4 @@
+import { GitHubRepositoryPicker } from "../components/github-repository-picker";
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useOutletContext, useParams, useSearchParams, Link } from "react-router";
@@ -130,6 +131,7 @@ const strategyOptions = [
 ];
 
 export function ImportProjectPage() {
+  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedStrategy = searchParams.get("strategy");
@@ -166,10 +168,12 @@ export function ImportProjectPage() {
   });
   const [error, setError] = useState(null);
   const [grantedTarget, setGrantedTarget] = useState(null);
+  const [showRepositories, setShowRepositories] = useState(false);
   const kubernetes = form.strategy === "kubernetes";
   const imageSource = form.strategy === "image";
   const clusterQuery = useQuery({ queryKey: ["clusters"], queryFn: queries.clusters, enabled: kubernetes });
-  const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: !imageSource && form.private });
+  const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: !publicDemo && !imageSource && step === 1 });
+  const githubAccounts = (integrations.data?.items || []).filter((item) => item.kind === "github");
   const connected = (clusterQuery.data?.items || []).filter((cluster) => cluster.status === "connected" && (!cluster.project_group_id || cluster.project_group_id === groupId));
   const clusterId = form.cluster_id || (connected.length === 1 ? connected[0].id : "");
   const cluster = connected.find((item) => item.id === clusterId);
@@ -196,6 +200,23 @@ export function ImportProjectPage() {
       next.branch_pattern = "dev";
     }
     setForm(next);
+  }
+  function selectRepository(repository, integrationId) {
+    const owner = repository.owner.login;
+    setForm((current) => ({
+      ...current,
+      name: current.name || repository.name,
+      slug: current.slug || sourceSlug(current.name || repository.name),
+      owner,
+      repository: repository.name,
+      clone_url: `https://github.com/${owner}/${repository.name}.git`,
+      default_branch: repository.default_branch,
+      branch_pattern: current.branch_pattern === current.default_branch ? repository.default_branch : current.branch_pattern,
+      private: repository.private,
+      integration_id: integrationId,
+    }));
+    setError(null);
+    setShowRepositories(false);
   }
   const mutation = useMutation({
     mutationFn: async () => {
@@ -245,7 +266,7 @@ export function ImportProjectPage() {
             clone_url: imageSource ? `oci://${form.image.trim()}` : form.clone_url,
             default_branch: imageSource ? "digest" : form.default_branch,
             private: !imageSource && form.private,
-            integration_id: !imageSource && form.private ? form.integration_id || null : null,
+            integration_id: !imageSource ? form.integration_id || null : null,
           },
           source_strategy: kubernetes ? null : strategies[form.strategy],
           initial_environment: {
@@ -378,6 +399,13 @@ export function ImportProjectPage() {
                   required
                 />
               ) : <>
+                {!publicDemo && <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                  {githubAccounts.length > 0
+                    ? <Button variant="secondary" onClick={() => setShowRepositories(true)}>Browse GitHub repositories</Button>
+                    : <Link to="/integrations" target="_blank" rel="noopener" className="inline-flex min-h-10 items-center text-sm font-medium text-accent-strong underline">Connect a GitHub account (new tab)</Link>}
+                </div>}
+                {integrations.error && <div className="sm:col-span-2"><ErrorState error={integrations.error} retry={integrations.refetch} /></div>}
+                {showRepositories && <GitHubRepositoryPicker accounts={githubAccounts} onClose={() => setShowRepositories(false)} onSelect={selectRepository} />}
                 <Input label="GitHub owner" value={form.owner} onChange={(e) => update("owner", e.target.value)} required />
                 <Input label="Repository" value={form.repository} onChange={(e) => update("repository", e.target.value)} required />
                 <Input className="sm:col-span-2" label="HTTPS clone URL" type="url" value={form.clone_url} onChange={(e) => update("clone_url", e.target.value)} required />
@@ -386,11 +414,10 @@ export function ImportProjectPage() {
                   <input type="checkbox" className="size-5" checked={form.private} onChange={(event) => update("private", event.target.checked)} />
                   Private repository
                 </label>
-                {form.private && <SelectField label="GitHub connection" value={form.integration_id}
+                {(form.private || form.integration_id) && <SelectField label="GitHub connection" value={form.integration_id}
                   onChange={(value) => update("integration_id", value)}
-                  options={(integrations.data?.items || []).filter((item) => item.kind === "github").map((item) => ({ value: item.id, label: item.name }))}
-                  hint="Select an existing connection or configure one later in source settings." />}
-                {form.private && integrations.error && <ErrorState error={integrations.error} retry={integrations.refetch} />}
+                  options={[{ value: "", label: "No connection" }, ...githubAccounts.map(({ id, name }) => ({ value: id, label: name }))]}
+                  hint="DEPLj uses this connection to fetch repository contents for releases." />}
 
               </>}
             </div>
