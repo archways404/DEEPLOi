@@ -117,6 +117,13 @@ authentication. The console reads the new node through its existing managed
 Kubernetes connection. Cold maintenance remains restricted to a single-node
 cluster because worker-local volumes are outside that recovery layout.
 
+[Reviewed worker removal](../deploy/full/README.md#remove-a-native-k3s-worker)
+binds the cluster, enrolled Node UID, and active Pod identities to a
+separate removal review. It cordons the worker, respects Pod disruption
+budgets through the Eviction API, and blocks on node-local storage. The
+operator shuts the worker down before the server verifies its stale heartbeat
+and detached storage, deletes the exact Node, and retires its enrollment.
+
 ## Operation journal contract
 
 The host library now has a bounded, versioned install journal rooted at `/var/lib/deplj-host/operations`. A new operation records its UUID, content-addressed plan, exact k3s version/digest, and the complete preflight-to-registration stage list before any stage may start. Every transition is validated as a sequential state machine and persisted through a same-directory temporary file, file sync, atomic rename on Linux, and directory sync. A restart converts a running operation or between-stage run into `interrupted`; it never infers success. Failure evidence is a fixed enum rather than arbitrary process output, so credentials cannot accidentally enter the journal through an error string. The loader bounds file size, rejects links, non-canonical IDs, path traversal, artifact drift, missing/reordered stages, and cross-field status contradictions.
@@ -225,6 +232,15 @@ The emulated server panicked during guided bootstrap. After recovery,
 the enrollment drill used a disposable managed-cluster record for the
 running native server. A single fresh-host run from guided bootstrap
 through worker enrollment remains to be verified.
+
+### Native worker removal drill
+
+A two-node k3s lab blocked the reviewed eviction while a Pod disruption
+budget protected the workload. After the budget was removed, the workload
+rescheduled onto the remaining node. Removal refused the worker while it
+was still running. Once its agent stopped and its heartbeat was stale, the
+CLI deleted the reviewed Node and retired the enrollment record. The
+replacement workload remained running.
 
 ## Remaining acceptance
 
