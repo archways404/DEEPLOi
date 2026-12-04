@@ -87,8 +87,9 @@ evidence are present in the same revision.
   health, upgrade availability, and last successful backup. Distinguish
   DEPLj-managed infrastructure from connected external infrastructure in both
   the API and UI.
-- [ ] Add reviewed native-host credential rotation. Prove a new scoped
-  credential works before revoking the old one, including interrupted rotation.
+- [x] Support reviewed native k3s service-account credential rotation. Verify
+  the stored replacement before revocation, including restart and retry.
+  [Native credential rotation](deploy/full/README.md#rotate-the-native-k3s-credential)
 - [x] Support reviewed offline backup and restore for native Full with SQLite
   and local-path volumes. Prove recovery using the encrypted off-host archive
   and matching bundle on a clean replacement.

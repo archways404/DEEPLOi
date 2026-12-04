@@ -1,3 +1,5 @@
+mod native_rotation;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     convert::Infallible,
@@ -154,6 +156,10 @@ pub fn router(state: AppState) -> Router {
         .route("/managed-host/verify", post(managed_host_verify))
         .route("/managed-host/register", post(register_managed_cluster))
         .route("/clusters/{id}", delete(disconnect_cluster))
+        .route(
+            "/clusters/{id}/credential-rotation",
+            get(native_rotation::review_rotation).post(native_rotation::execute_rotation),
+        )
         .route(
             "/clusters/{id}/namespace-grants",
             get(list_namespace_grants).post(apply_namespace_grant),
@@ -8105,7 +8111,13 @@ async fn create_secret(
     let id = Uuid::now_v7().to_string();
     let (nonce, cipher) = state.vault.encrypt(i.value.as_bytes())?;
     let now = Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at").bind(&id).bind(&i.scope_type).bind(&i.scope_id).bind(i.name.trim()).bind(nonce).bind(cipher).bind(&now).bind(&now).execute(&state.db).await?;
+    let changed = sqlx::query("INSERT INTO secrets(id,scope_type,scope_id,name,nonce,ciphertext,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(scope_type,scope_id,name) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext,updated_at=excluded.updated_at WHERE NOT EXISTS (SELECT 1 FROM clusters WHERE ownership_class='managed' AND kubeconfig_secret_id=secrets.id)")
+        .bind(&id).bind(&i.scope_type).bind(&i.scope_id).bind(i.name.trim()).bind(nonce).bind(cipher).bind(&now).bind(&now).execute(&state.db).await?;
+    if changed.rows_affected() != 1 {
+        return Err(ApiError::conflict(
+            "Rotate native credentials through the managed cluster",
+        ));
+    }
     audit(
         &state.db,
         "user",
@@ -8130,7 +8142,7 @@ async fn delete_secret(
 ) -> ApiResult<StatusCode> {
     let user = require_auth(&headers, &state, true).await?;
     let changed =
-        sqlx::query("DELETE FROM secrets WHERE id=? AND scope_type NOT IN ('environment_variable','project_variable','group_variable')")
+        sqlx::query("DELETE FROM secrets WHERE id=? AND scope_type NOT IN ('environment_variable','project_variable','group_variable') AND NOT EXISTS (SELECT 1 FROM clusters WHERE ownership_class='managed' AND kubeconfig_secret_id=secrets.id)")
             .bind(&id)
             .execute(&state.db)
             .await?

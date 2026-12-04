@@ -153,7 +153,10 @@ Kubernetes state and default local-path volume data to that backup. Save any
 changes you need from after the backup, including data on external storage,
 before proceeding. The current DEPLj database, vault, and owner are
 preserved. Reconcile application or environment changes made in DEPLj after
-the checkpoint with the restored Kubernetes state.
+the checkpoint with the restored Kubernetes state. Complete this rollback before
+rotating the cluster credential if you still need the upgrade checkpoint.
+Rollback refuses a checkpoint with older credential state because it would
+restore revoked token Secrets.
 
 Disable the services and reboot into a cold maintenance window again. Review
 and then confirm with the separate `rollback:<sha256>` shown by review.
@@ -179,6 +182,46 @@ and use reviewed rollback after a cold shutdown. An interrupted rollback can
 be reviewed and confirmed again with the same archive after a cold shutdown.
 After upgrading, fresh-host recovery uses the same maintenance-capable bundle
 and a backup taken on the installed version.
+
+
+## Rotate the native k3s credential
+
+Run the rotation from the Full bundle as the installation owner. Keep the
+native control plane, host helper, and k3s running. The CLI uses the
+control plane on `127.0.0.1:8080`, prompts for the owner password, and selects
+the single managed k3s cluster. Use `--cluster CLUSTER_UUID` to select one
+explicitly. An authenticated owner can find the ID in `GET /api/clusters`.
+
+```sh
+python3 deploy/full/rotate-credential.py --owner OWNER
+```
+
+Review the endpoint, service account, and the token Secret to be replaced.
+Run the command again with the full `rotate:<sha256>` shown by review.
+
+```sh
+python3 deploy/full/rotate-credential.py --owner OWNER \
+  --confirm 'rotate:REVIEWED_SHA256'
+```
+
+DEPLj creates a new token Secret for the existing
+`deplj-system/deplj-control-plane` service account, verifies its
+authentication and permissions, and proves it can read the native node
+before storing it in the encrypted vault. DEPLj probes the stored replacement
+again before deleting the previous token Secret. Namespace grants continue to
+use the same service account. [Kubernetes service account token lifecycle](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#manual-secret-management-for-serviceaccounts)
+
+When recovering an older Full backup, rotate the recovered credential before
+reopening access to the restored cluster.
+
+After an interruption, rerun review and use the same confirmation for the
+pending rotation. A `switched` result means the replacement is stored and
+revocation is still pending. Repeating the final confirmation returns the
+completed result. The API returns phase and identity information and keeps
+token material within the helper and vault. An owner client can use
+`GET /api/clusters/CLUSTER_UUID/credential-rotation` to review and send
+`POST` to the same endpoint with a CSRF token and
+`{"confirmation":"rotate:REVIEWED_SHA256"}` to advance one phase.
 
 
 ## Run host preflight manually
@@ -226,7 +269,14 @@ Set non-secret overrides such as `DEPLJ_PUBLIC_URL` in root-owned `/etc/deplj/de
 
 ## Authenticated service boundary
 
-The service has no configurable socket or executable path. It listens only at `/run/deplj/host-helper.sock`, reads only `/etc/deplj/host-helper.json`, and accepts exactly nine protocol operations: `status`, `preflight`, `plan_install`, `execute_install`, `verify_install`, `provision_credentials`, `complete_registration`, `plan_namespace_grant`, and `apply_namespace_grant`. The mutating operations require exact confirmations bound to freshly recomputed plans and operation identities. Unknown fields and operations, command/argument objects, payloads over 16 KiB, and protocol versions other than `deplj.host.v1` are rejected.
+The service listens at the fixed `/run/deplj/host-helper.sock` path and reads
+`/etc/deplj/host-helper.json`. Its typed operations cover status, preflight,
+native bootstrap and registration, managed namespace grants, and credential
+preparation and revocation. The installation owner confirms the reviewed
+plan through the control plane. Rotation revocation also requires distinct
+credential generations and verified token fingerprints. The protocol
+rejects unknown fields and operations, command or argument objects, payloads
+over 16 KiB, and versions other than `deplj.host.v1`.
 
 Authentication uses the kernel's Unix peer credentials, not a bearer secret. The root-owned config contains the one numeric UID allowed to call the service. Root is also accepted for recovery. The socket is `0660` and owned by `root:deplj`; group membership grants reachability, while the configured UID remains the authorization decision. If the control plane runs in a container, `allowed_uid` must be the numeric host-kernel UID observed for that container process. User-namespace remapping must be accounted for explicitly.
 

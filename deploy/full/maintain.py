@@ -103,6 +103,33 @@ def validate_checkpoint(data, metadata, location, artifacts):
     return (previous_artifact, previous), (upgrade_artifact, upgrade), current, host
 
 
+def checkpoint_credential(database, cluster_id):
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema = OFF")
+        credential = db.execute(
+            "SELECT s.id, s.nonce, s.ciphertext FROM clusters c "
+            "JOIN secrets s ON s.id = c.kubeconfig_secret_id WHERE c.id = ?",
+            (cluster_id,),
+        ).fetchone()
+        require(credential is not None, "Rollback requires a stored native cluster credential.")
+        has_rotations = db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' "
+            "AND name = 'managed_cluster_credential_rotations'"
+        ).fetchone()
+        rotation = None
+        if has_rotations:
+            rotation = db.execute(
+                "SELECT generation, previous_generation, previous_fingerprint, plan_id, phase "
+                "FROM managed_cluster_credential_rotations WHERE cluster_id = ?",
+                (cluster_id,),
+            ).fetchone()
+    return credential, rotation
+
+
+def require_rollback_credential(checkpoint_db, cluster_id):
+    require(checkpoint_credential(DATABASE, cluster_id) == checkpoint_credential(checkpoint_db, cluster_id),
+            "Native credential rotation changed after the checkpoint. Rollback would restore old token secrets.")
+
 def verify_current_checkpoint(data):
     for name in ("state.db", "state.db-wal"):
         archived = data / "server/db" / name
@@ -300,6 +327,8 @@ def main():
         if args.action == "upgrade":
             managed_cluster(DATABASE, current, location[1])
             verify_current_checkpoint(data)
+        else:
+            require_rollback_credential(data / "control-plane/deplj.db", metadata["cluster_id"])
         print(json.dumps(plan, indent=2), flush=True)
         if args.confirm is None:
             return

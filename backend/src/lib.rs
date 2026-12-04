@@ -18,6 +18,7 @@ pub mod host_journal;
 pub mod host_namespace;
 pub mod host_preflight;
 pub mod host_protocol;
+mod host_rotation;
 pub mod ingress;
 pub mod jobs;
 pub mod kubernetes;
