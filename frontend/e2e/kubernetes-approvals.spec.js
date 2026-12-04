@@ -40,6 +40,10 @@ test('Kubernetes plan submission, review and apply are separate actions', async 
       can_approve: !owner && !approved, can_apply: approved,
       summary: { images: [{ name: 'web', image }], migrations: [], components: [] },
     }] : [] })
+    if (path === '/kubernetes-deployment-requests/plan/comparison') return respond({
+      baseline_revision: 'previous', candidate_revision: hash, manifest_changed: true,
+      component_changes: [{ name: 'web', kind: 'changed', before: { workload: 'Deployment', replicas: 1 }, after: { workload: 'Deployment', replicas: 3 } }],
+    })
     if (path === '/environments/prod/checkgate/flags') {
       expect(new URL(route.request().url()).searchParams.get('connection_id')).toBe('production-flags')
       return respond({ checked_at: '2026-01-01T10:00:00Z', items: [{ key: 'new-search', is_enabled: true }] })
@@ -67,6 +71,8 @@ test('Kubernetes plan submission, review and apply are separate actions', async 
   await page.getByText('Plan details', { exact: true }).click()
   await expect(page.getByText(image, { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: /CheckGate flags for Production flags/ })).toHaveAttribute('href', 'https://flags.example.test/flags')
+  await page.getByText('Compare with last healthy revision', { exact: true }).click()
+  await expect(page.getByText('Deployment, 3 replicas', { exact: true })).toBeVisible()
   await page.getByText('CheckGate flag status', { exact: true }).click()
   await expect(page.getByText('new-search')).toBeVisible()
   await expect(page.getByText('Enabled', { exact: true })).toBeVisible()

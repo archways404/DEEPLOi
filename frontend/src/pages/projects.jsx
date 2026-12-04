@@ -1,3 +1,4 @@
+import { ReleaseComparison } from "../components/release-comparison";
 import { BranchPreviewEnvironments } from "../components/branch-preview-environments";
 import { GitHubPushHistory } from "../components/github-push-history";
 import { GitHubRepositoryPicker } from "../components/github-repository-picker";
@@ -1542,6 +1543,7 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
+      {release.status === "ready" && <ReleaseComparison id={release.id} />}
       <CheckGateReview environmentId={release.environment_id} connection={release.checkgate} />
       {release.status === "ready" && (release.required_reviewers > 0 || release.approval_rejected) && (
         <Card className="flex flex-wrap items-center justify-between gap-3">
