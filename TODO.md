@@ -89,9 +89,12 @@ evidence are present in the same revision.
   the API and UI.
 - [ ] Add reviewed native-host credential rotation. Prove a new scoped
   credential works before revoking the old one, including interrupted rotation.
-- [ ] Add the Full host service's reviewed upgrade, rollback, and backup
-  recovery operations. Prove recovery using only off-host material on a
-  replacement host. Bundled project-cluster recovery has its own lifecycle.
+- [x] Support reviewed offline backup and restore for native Full with SQLite
+  and local-path volumes. Prove recovery using the encrypted off-host archive
+  and matching bundle on a clean replacement.
+  [Native recovery guide](deploy/full/README.md#native-backup-and-restore)
+- [ ] Add reviewed native Full upgrades and rollback through the host lifecycle
+  service. Bundled project-cluster recovery has its own lifecycle.
 - [ ] Add typed repair and data-preserving uninstall operations for the
   Full host service. Verify interrupted repair resumes safely and uninstall
   preserves workload data and external clusters.
@@ -143,17 +146,15 @@ evidence are present in the same revision.
 - [x] Prove read-only preflight, package installation, and initial owner
   claim on a [clean Debian 13 AMD64 VM](docs/deplj-full.md#clean-host-acceptance-evidence).
 
-- [ ] Run the [Full preview bootstrap and restart gate](deploy/lab/README.md#full-preview-bootstrap-on-disposable-linux)
+- [x] Run the [Full preview bootstrap and restart gate](deploy/lab/README.md#full-preview-bootstrap-on-disposable-linux)
   on a clean supported Linux AMD64 VM. Record owner claim, pinned install,
   scoped registration, control-plane access during k3s loss, and recovery of
   the same cluster after restarting both services.
-- [x] Recover a native k3s workload and local-path data on a replacement
-  AMD64 VM from an encrypted cold archive. Verify the restored DEPLj owner
-  and the marker read by a newly started Pod.
+- [x] Recover a registered native k3s destination and local-path volume on
+  a replacement AMD64 VM using the supported restore. Verify the original
+  owner, scoped cluster connection, and marker read by a newly started Pod.
   [Cold recovery drill](docs/deplj-full.md#cold-recovery-drill)
-- [ ] Exercise the live per-component scaling gate on a native Full host and
-  verify managed destination registration and credentials across a supported
-  restore operation.
+- [ ] Exercise the live per-component scaling gate on a native Full host.
 - [ ] Add failure gates for unsupported hosts, occupied ports, interrupted
   installation, k3s API loss, missing metrics, exhausted capacity, failed HPA
   reconciliation, credential rotation, and partially completed upgrades.

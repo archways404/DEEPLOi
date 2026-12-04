@@ -22,7 +22,90 @@ The host installer checks prerequisites and existing installations, generates th
 
 Open `http://127.0.0.1:8080` or your configured HTTPS origin. Read the token with `sudo cat /etc/deplj/setup-token` on the host. Create the owner, confirm the console and node addresses, then follow the k3s review, install, verification, and registration steps. The helper verifies the bundled k3s binary before installing it. Kubernetes still needs registry access for its system images and acceptance workloads.
 
-This preview covers fresh installs. See the [Full lifecycle guide](../../docs/deplj-full.md#remaining-acceptance) for recovery and upgrade limits.
+## Native backup and restore
+
+Native cold recovery covers a single-node Full installation with a registered
+managed k3s cluster, SQLite, and the default local-path storage. Retain the exact
+Full bundle used to install the source. The encrypted archive includes the DEPLj
+database, owner and deployment state, master key, host operation journal, k3s
+datastore and server token, node password, and local-path volume contents. Plan
+separate recovery for external storage, custom host paths, proxy configuration,
+and external services. [K3s datastore recovery](https://docs.k3s.io/datastore/backup-restore#backup-and-restore-with-sqlite)
+
+Install `age` and an up-to-date Python 3 on both hosts. Allow space under
+`/var/lib` for the decrypted archive and copies of the restored data. For review
+or restore, allow at least three times the plaintext size in addition to the
+normal Full preflight disk headroom.
+
+### Create an off-host backup
+
+1. On a trusted machine, run `age-keygen -o native-recovery.agekey` and keep
+   the private identity there. Copy the public recipient from
+   `age-keygen -y native-recovery.agekey`.
+2. From the source console, confirm the managed cluster is healthy. Schedule a
+   maintenance window and shut down stateful applications cleanly. Disable the
+   services and reboot so containers and volume writes are stopped.
+
+   ```sh
+   sudo systemctl disable --now deplj.service deplj-host-helper.service k3s.service
+   sudo reboot
+   ```
+
+3. Reconnect and run from the exact Full bundle. Replace the recipient with
+   your public key. Copy the encrypted archive off the source, record its
+   printed SHA-256, and keep the original bundle accessible off-host.
+
+   ```sh
+   sudo apt-get install -y age python3
+   sudo python3 deploy/full/recovery.py backup \
+     --recipient AGE_PUBLIC_RECIPIENT --archive /root/deplj-native.tar.age
+   ```
+
+4. If the source will keep serving workloads, start its services again.
+
+   ```sh
+   sudo systemctl enable --now --no-block k3s.service deplj-host-helper.service deplj.service
+   ```
+
+### Review and restore on a replacement host
+
+Power off or isolate the source. Use a fresh supported host with the original
+advertise IPv4 address assigned to an interface. Restore preserves the k3s node
+name and configured console origin. Install the normal Full prerequisites and
+`age` plus Python 3, then extract the original Full bundle. Restore prepares
+the services itself.
+
+Copy the trusted archive and recovery identity to the replacement with private
+permissions and compare the archive SHA-256 to your off-host record. Review the
+cluster ID, origin, node address, pinned version, paths, and confirmation ID.
+
+```sh
+sudo python3 deploy/full/recovery.py restore \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+```
+
+Run it again with the full `restore:<sha256>` shown by review when ready to proceed.
+
+```sh
+sudo python3 deploy/full/recovery.py restore \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age \
+  --confirm 'restore:REPLACE_WITH_REVIEWED_SHA256'
+```
+
+The command stages and validates the archive privately before installation,
+creates the fresh service account and helper configuration, restores state,
+starts the services, and checks control-plane readiness and the restored node.
+The managed destination shows the restored archive's backup time. Restore
+requires a host with no existing Full or Rancher installation. If interrupted after installation begins, reprovision the
+replacement and rerun review before retrying. If service startup fails after
+publication, inspect `journalctl -u deplj -u deplj-host-helper -u k3s` and
+the status of the three units.
+
+Verify `/health/ready`, sign in with the original owner, and use **Test
+connection** on the existing managed destination. Check that the node is Ready
+and that a newly started Pod can read expected data from its restored PVC
+before routing traffic to the replacement. Return the recovery identity to
+offline storage and remove the temporary copy from the host.
 
 ## Run host preflight manually
 
@@ -95,7 +178,7 @@ sudo -u '#991' /usr/local/libexec/deplj-host-helper request verify-install OPERA
 
 The two client examples assume the example `allowed_uid` of `991`; replace both with the value you configured.
 
-The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after systemd accepts the start request. Acceptance can be retried while the service activates. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Adding upgrade, backup, restore, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
+The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after systemd accepts the start request. Acceptance can be retried while the service activates. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Online upgrade, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
 
 `provision_credentials` is intentionally absent from the diagnostic CLI because its successful response contains the one credential envelope that the control plane must immediately encrypt. An authenticated socket client supplies `credentials:<operation-id>:<plan-id>:<cluster-id>`. The helper creates a dedicated service account, read-only cluster discovery and resource-metrics access, plus application-operator permissions only in `deplj-system`; it proves that node deletion and cross-namespace secret reads are denied. Project namespaces receive only the separately reviewed grant described below rather than implicit cluster-wide administration. The embedded-CA/token kubeconfig is never written by the helper or placed in its journal or logs.
 
