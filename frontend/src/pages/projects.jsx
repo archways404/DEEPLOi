@@ -1,4 +1,3 @@
-import { SmokeCheckResult, SmokeCheckSettings } from "../components/deployment-smoke-check";
 import { BranchPreviewEnvironments } from "../components/branch-preview-environments";
 import { GitHubPushHistory } from "../components/github-push-history";
 import { GitHubRepositoryPicker } from "../components/github-repository-picker";
@@ -54,6 +53,7 @@ import {
 import { formatTime, shortSha, titleCase } from "../lib/utils";
 import { useAuth } from "../app/providers";
 import { ProjectXray } from "../components/project-xray";
+import { SmokeCheckResult, SmokeCheckSettings } from "../components/deployment-smoke-check";
 import { LiveTerminal } from "../components/live-terminal";
 import { releaseTerminalEntries } from "../lib/release-terminal";
 import { AssignedProjectsPage, ProjectGroupCard, ProjectGroupForm } from "./project-groups";
@@ -1546,7 +1546,6 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
-      <SmokeCheckResult check={release.smoke_check} />
       <CheckGateReview environmentId={release.environment_id} connection={release.checkgate} />
       {release.status === "ready" && (release.required_reviewers > 0 || release.approval_rejected) && (
         <Card className="flex flex-wrap items-center justify-between gap-3">
@@ -1557,6 +1556,7 @@ export function ReleaseDetailPage() {
       {(promote.error || rollback.error) && (
         <ErrorState error={promote.error || rollback.error} />
       )}
+      <SmokeCheckResult check={release.smoke_check} />
       <Card className="overflow-hidden p-0">
         <div className="grid gap-px bg-border sm:grid-cols-3">
           <RunMetric label="Current stage" value={activeStage?.label || titleCase(release.status)} detail={activeStage ? titleCase(activeStage.state) : "Run state"} />
