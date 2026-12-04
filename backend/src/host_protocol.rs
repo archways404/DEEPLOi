@@ -15,6 +15,10 @@ use crate::host_namespace::{
 };
 use crate::host_preflight::{HostPreflightReport, K3S_AMD64_SHA256, K3S_VERSION};
 
+use crate::host_rotation::{
+    RevokeCredentialInput, RotationIdentity, prepare_rotation, revoke_previous,
+};
+
 pub const HOST_PROTOCOL: &str = "deplj.host.v1";
 pub const HOST_SOCKET: &str = "/run/deplj/host-helper.sock";
 pub const HOST_CONFIG: &str = "/etc/deplj/host-helper.json";
@@ -56,6 +60,8 @@ pub enum HostOperation {
     CompleteRegistration(CompleteRegistrationInput),
     PlanNamespaceGrant(PlanNamespaceGrantInput),
     ApplyNamespaceGrant(ApplyNamespaceGrantInput),
+    PrepareCredentialRotation(RotationIdentity),
+    RevokePreviousCredential(RevokeCredentialInput),
 }
 
 impl HostOperation {
@@ -68,7 +74,9 @@ impl HostOperation {
             | Self::VerifyInstall(_)
             | Self::ProvisionCredentials(_)
             | Self::CompleteRegistration(_)
-            | Self::ApplyNamespaceGrant(_) => true,
+            | Self::ApplyNamespaceGrant(_)
+            | Self::PrepareCredentialRotation(_)
+            | Self::RevokePreviousCredential(_) => true,
         }
     }
 
@@ -83,6 +91,8 @@ impl HostOperation {
             Self::CompleteRegistration(_) => "complete_registration",
             Self::PlanNamespaceGrant(_) => "plan_namespace_grant",
             Self::ApplyNamespaceGrant(_) => "apply_namespace_grant",
+            Self::PrepareCredentialRotation(_) => "prepare_credential_rotation",
+            Self::RevokePreviousCredential(_) => "revoke_previous_credential",
         }
     }
 }
@@ -268,6 +278,22 @@ async fn handle_request_with_mutation_lock(bytes: &[u8], mutation: &Mutex<()>) -
                 error.to_string(),
             ),
         },
+        HostOperation::PrepareCredentialRotation(input) => match prepare_rotation(input).await {
+            Ok(result) => HostResponse::success(request.request_id, result),
+            Err(error) => HostResponse::error(
+                Some(request.request_id),
+                "credential_preparation_failed",
+                error.to_string(),
+            ),
+        },
+        HostOperation::RevokePreviousCredential(input) => match revoke_previous(input).await {
+            Ok(result) => HostResponse::success(request.request_id, result),
+            Err(error) => HostResponse::error(
+                Some(request.request_id),
+                "credential_revocation_failed",
+                error.to_string(),
+            ),
+        },
         _ => handle_request(bytes),
     }
 }
@@ -307,7 +333,7 @@ fn handle_request_with(
                 "protocol":HOST_PROTOCOL,
                 "socket":HOST_SOCKET,
                 "mutating":true,
-                "operations":["status","preflight","plan_install","execute_install","verify_install","provision_credentials","complete_registration","plan_namespace_grant","apply_namespace_grant"],
+                "operations":["status","preflight","plan_install","execute_install","verify_install","provision_credentials","complete_registration","plan_namespace_grant","apply_namespace_grant","prepare_credential_rotation","revoke_previous_credential"],
                 "target":{"distribution":"k3s","version":K3S_VERSION,"sha256":K3S_AMD64_SHA256}
             }),
         ),
@@ -353,7 +379,9 @@ fn handle_request_with(
         | HostOperation::VerifyInstall(_)
         | HostOperation::ProvisionCredentials(_)
         | HostOperation::CompleteRegistration(_)
-        | HostOperation::ApplyNamespaceGrant(_) => HostResponse::error(
+        | HostOperation::ApplyNamespaceGrant(_)
+        | HostOperation::PrepareCredentialRotation(_)
+        | HostOperation::RevokePreviousCredential(_) => HostResponse::error(
             Some(request.request_id),
             "async_operation_required",
             "mutating operations must be handled by the asynchronous host service",

@@ -176,6 +176,24 @@ Run the plan and interruption tests with
 `python3 -B deploy/lab/test_full_maintenance.py`.
 
 
+### Native k3s credential rotation
+
+On a disposable native Full host, copy `verify_native_rotation.py` and
+`verify_full_bootstrap.py` into the same directory. Run it against the
+previously registered native cluster.
+
+```sh
+sudo python3 -B verify_native_rotation.py --owner acceptance-owner \
+  --password-file /path/to/private-password-file --cluster CLUSTER_UUID
+```
+
+The check grants a disposable namespace, interrupts rotation before
+preparation and after the vault switch, and verifies that the old token
+continues to work until revocation. It performs two rotations to cover
+the original token and a rotated token. Both prior tokens must eventually
+be rejected, and the final token must still have namespace access.
+
+
 ## Remove
 
 ```powershell

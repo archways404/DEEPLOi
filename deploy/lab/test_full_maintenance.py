@@ -1,7 +1,9 @@
 """Review and interrupted-rollback checks for native Full maintenance."""
 
+from contextlib import closing
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -54,6 +56,49 @@ class MaintenanceTests(unittest.TestCase):
                 database.with_name("deplj.db-wal").symlink_to(database)
                 with self.assertRaisesRegex(ValueError, "regular SQLite sidecar"):
                     maintain.check_live_database()
+
+    def test_rollback_rejects_a_checkpoint_from_before_credential_rotation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            checkpoint = Path(temporary) / "checkpoint.db"
+            current = Path(temporary) / "current.db"
+            with closing(sqlite3.connect(checkpoint)) as db, db:
+                db.executescript("""
+                    CREATE TABLE clusters (id TEXT, kubeconfig_secret_id TEXT);
+                    CREATE TABLE secrets (id TEXT, nonce BLOB, ciphertext BLOB);
+                    INSERT INTO clusters VALUES ('managed-cluster', 'credential');
+                    INSERT INTO secrets VALUES ('credential', x'01', x'02');
+                """)
+            shutil.copyfile(checkpoint, current)
+            with patch.object(maintain, "DATABASE", current):
+                maintain.require_rollback_credential(checkpoint, "managed-cluster")
+                with closing(sqlite3.connect(current)) as db, db:
+                    db.execute("UPDATE secrets SET ciphertext = x'03'")
+                with self.assertRaisesRegex(ValueError, "restore old token secrets"):
+                    maintain.require_rollback_credential(checkpoint, "managed-cluster")
+
+    def test_rollback_detects_revocation_even_when_vault_credential_did_not_change(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            checkpoint = Path(temporary) / "checkpoint.db"
+            current = Path(temporary) / "current.db"
+            with closing(sqlite3.connect(checkpoint)) as db, db:
+                db.executescript("""
+                    CREATE TABLE clusters (id TEXT, kubeconfig_secret_id TEXT);
+                    CREATE TABLE secrets (id TEXT, nonce BLOB, ciphertext BLOB);
+                    CREATE TABLE managed_cluster_credential_rotations (
+                        cluster_id TEXT, generation TEXT, previous_generation TEXT,
+                        previous_fingerprint TEXT, plan_id TEXT, phase TEXT
+                    );
+                    INSERT INTO clusters VALUES ('managed-cluster', 'credential');
+                    INSERT INTO secrets VALUES ('credential', x'01', x'02');
+                    INSERT INTO managed_cluster_credential_rotations
+                    VALUES ('managed-cluster', 'new', 'old', 'digest', 'plan', 'switched');
+                """)
+            shutil.copyfile(checkpoint, current)
+            with closing(sqlite3.connect(current)) as db, db:
+                db.execute("UPDATE managed_cluster_credential_rotations SET phase = 'completed'")
+            with patch.object(maintain, "DATABASE", current):
+                with self.assertRaisesRegex(ValueError, "restore old token secrets"):
+                    maintain.require_rollback_credential(checkpoint, "managed-cluster")
 
     def test_rollback_resumes_after_preserving_live_state(self):
         with tempfile.TemporaryDirectory() as temporary:

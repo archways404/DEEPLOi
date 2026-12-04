@@ -71,6 +71,15 @@ The helper also defines content-addressed `plan_namespace_grant` and `apply_name
 
 The authenticated control-plane endpoints persist only completed grant evidence and audit the operator. Managed environment placement and application apply both require an applied record for the exact cluster and namespace, and a database uniqueness boundary prevents two environments from claiming the same namespace on one cluster. The environment UI exposes the reviewed resources, full plan identity, exact typed confirmation, already-applied recovery state, and verified completion in both creation and placement workflows. External clusters remain on their separate operator-supplied credential path.
 
+[Reviewed credential rotation](../deploy/full/README.md#rotate-the-native-k3s-credential)
+keeps the existing native k3s service account and its namespace grants. The
+owner reviews the target and confirms the current plan. DEPLj verifies the
+replacement credential, atomically commits it with rotation progress, and
+then verifies the stored replacement before the helper removes the old
+Secret using Kubernetes object preconditions. An interrupted rotation
+resumes from its saved phase.
+
+
 The current grant includes the namespaced Role, RoleBinding, ResourceQuota, and LimitRange permissions used by application guardrails. Reopen and confirm any grant created with older preview builds before redeploying. Use a version-matched control plane and host helper. The cluster overview reads nodes and granted namespaces through their separate API scopes and reports any namespace it could not observe.
 
 Privileged lifecycle operations exposed through the console must:
@@ -155,9 +164,19 @@ The emulated guest kernel panicked during the first workload restart after
 the upgrade. After reboot, the same upgraded cluster came back online and
 the workload verification and rollback completed.
 
+### Native credential rotation drill
+
+On a disposable Debian 13 AMD64 VM, the lab rotated the native credential
+twice. It stopped the helper while the first rotation was preparing and
+restarted both DEPLj services after switching the vault credential. The
+reviewed confirmation resumed both phases. Each previous token still had
+its granted namespace access before revocation, and Kubernetes rejected
+it afterward. The final credential reconnected through the stored
+kubeconfig and retained the namespace grant.
+
 ## Remaining acceptance
 
-The installer, guided bootstrap, service restart gate, offline recovery, and
-native maintenance have been verified on Debian 13 AMD64. Credential rotation,
-repair, uninstall, node enrollment, live autoscaling on native Full, and
-control-plane HA are tracked in [TODO.md](../TODO.md).
+The installer, guided bootstrap, service restart gate, offline recovery,
+native maintenance, and reviewed credential rotation have been verified on
+Debian 13 AMD64. Repair, uninstall, node enrollment, live autoscaling on
+native Full, and control-plane HA are tracked in [TODO.md](../TODO.md).

@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, fs, io::Write, time::Duration};
 use anyhow::{Context, Result, bail};
 use serde_yaml::Value;
 use sqlx::Row;
+use zeroize::Zeroizing;
 
 use crate::{AppState, adapters};
 
@@ -160,11 +161,18 @@ pub async fn run_kubectl(
         bail!("add a kubeconfig before using this cluster");
     };
     let plaintext = state.vault.decrypt(&nonce, &ciphertext)?;
-    validate_kubeconfig(
-        &plaintext,
-        row.get::<Option<String>, _>("context_name").as_deref(),
-    )
-    .context("stored kubeconfig is not safe to execute")?;
+    let context = row.get::<Option<String>, _>("context_name");
+    run_with_kubeconfig(state, plaintext, context.as_deref(), command_args, timeout).await
+}
+
+pub(crate) async fn run_with_kubeconfig(
+    state: &AppState,
+    plaintext: Zeroizing<Vec<u8>>,
+    context: Option<&str>,
+    command_args: &[String],
+    timeout: Duration,
+) -> Result<adapters::CommandOutput> {
+    validate_kubeconfig(&plaintext, context).context("kubeconfig is not safe to execute")?;
     let runtime_dir = state.config.data_dir.join("runtime");
     fs::create_dir_all(&runtime_dir)?;
     let mut kubeconfig = tempfile::Builder::new()
@@ -178,8 +186,8 @@ pub async fn run_kubectl(
         "--kubeconfig".to_owned(),
         kubeconfig.path().to_string_lossy().into_owned(),
     ];
-    if let Some(context) = row.get::<Option<String>, _>("context_name") {
-        args.extend(["--context".to_owned(), context]);
+    if let Some(context) = context {
+        args.extend(["--context".to_owned(), context.to_owned()]);
     }
     args.extend_from_slice(command_args);
     adapters::run_safe(

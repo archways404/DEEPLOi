@@ -311,7 +311,7 @@ async fn read_service_account_secret() -> Result<(String, String)> {
 }
 
 #[cfg(any(unix, test))]
-fn render_kubeconfig(address: Ipv4Addr, ca_data: &str, token: &str) -> String {
+pub(crate) fn render_kubeconfig(address: Ipv4Addr, ca_data: &str, token: &str) -> String {
     format!(
         "apiVersion: v1\nkind: Config\nclusters:\n  - name: deplj-managed\n    cluster:\n      server: https://{address}:6443\n      certificate-authority-data: {ca_data}\nusers:\n  - name: deplj-control-plane\n    user:\n      token: {token}\ncontexts:\n  - name: deplj-managed\n    context:\n      cluster: deplj-managed\n      user: deplj-control-plane\n      namespace: {CONTROL_NAMESPACE}\ncurrent-context: deplj-managed\n"
     )
