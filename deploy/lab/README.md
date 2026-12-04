@@ -175,3 +175,12 @@ that accepts the generic webhook payload. The test tears down its own stack
 and volumes. Set `DEPLJ_ACCEPTANCE_KEEP_FAILED=1` to preserve a failed stack
 for inspection. Set `DEPLJ_ACCEPTANCE_IMAGE` to test a different local image
 or a release image you have already pulled.
+
+### Live Kubernetes autoscaling
+
+Build the image as above, then run `npm --prefix frontend run test:acceptance:kubernetes-autoscaling`.
+The gate creates a separate k3s stack, deploys two independently autoscaled
+components, and drives CPU load in only one component. It waits for the
+configured scale-down stabilization window after removing the load. It then
+stops Metrics Server inside the disposable cluster, checks DEPLj's degraded
+capabilities, and restores Metrics Server.

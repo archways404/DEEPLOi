@@ -26,7 +26,8 @@
     "test:acceptance:guided-kubernetes": "node e2e/live-guided-kubernetes.mjs",
     "test:acceptance:project-environments": "node e2e/live-project-environments.mjs",
     "test:acceptance:kubernetes-branch-reviews": "node e2e/live-kubernetes-branch-reviews.mjs",
-    "test:acceptance:deployment-approvals": "node e2e/live-deployment-approvals.mjs"
+    "test:acceptance:deployment-approvals": "node e2e/live-deployment-approvals.mjs",
+    "test:acceptance:kubernetes-autoscaling": "node e2e/live-kubernetes-autoscaling.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.2",
