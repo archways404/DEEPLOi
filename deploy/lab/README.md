@@ -160,6 +160,22 @@ incorrect confirmations fail before installation starts.
 Run the archive-boundary tests with `python3 -B deploy/lab/test_full_recovery.py`.
 
 
+### Native k3s upgrade and rollback
+
+Use a disposable AMD64 Full host with a registered managed cluster. Write a
+marker to a `local-path` PVC, take the cold pre-upgrade backup, and follow the
+[reviewed native maintenance guide](../full/README.md#reviewed-native-k3s-upgrade-and-rollback).
+
+After upgrading, verify the original owner, managed cluster ID and scoped
+connection. Restart the workload and read the original marker. Write a
+second marker before cold rollback. Verify the previous k3s version and
+original marker after rollback, and check the retained directory for the
+post-upgrade marker.
+
+Run the plan and interruption tests with
+`python3 -B deploy/lab/test_full_maintenance.py`.
+
+
 ## Remove
 
 ```powershell

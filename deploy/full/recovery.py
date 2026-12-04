@@ -2,7 +2,7 @@
 """Offline recovery for the native single-node DEPLj Full preview."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import datetime
 import fcntl
 import hashlib
@@ -65,17 +65,37 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def bundle_identity():
-    artifacts = list((BUNDLE / "artifacts").glob("k3s-*-linux-amd64"))
-    require(len(artifacts) == 1, "The bundle must include exactly one k3s artifact.")
-    artifact = artifacts[0]
+def bundle_artifacts():
     command("sha256sum", "--check", "--status", "deploy/full/bundle.sha256", cwd=BUNDLE)
+    entries = {}
+    for line in (FULL / "bundle.sha256").read_text().splitlines():
+        checksum, name = line.split()
+        artifact = BUNDLE / name
+        if artifact.name.startswith("k3s-") and artifact.name.endswith("-linux-amd64"):
+            version = artifact.name.removeprefix("k3s-").removesuffix("-linux-amd64")
+            entries[version] = (artifact, checksum)
+    return entries
+
+
+def bundle_identity(version, artifacts):
+    require(version in artifacts, "This Full bundle does not provide the requested k3s version.")
+    artifact, checksum = artifacts[version]
     return artifact, {
-        "k3s_version": artifact.name.removeprefix("k3s-").removesuffix("-linux-amd64"),
-        "k3s_sha256": digest(artifact),
+        "k3s_version": version,
+        "k3s_sha256": checksum,
         "deplj_sha256": digest(BUNDLE / "bin/deplj"),
         "helper_sha256": digest(BUNDLE / "bin/deplj-host-helper"),
     }
+
+
+def installed_identity(artifacts):
+    checksum = digest(K3S)
+    version = next((version for version, (_, pin) in artifacts.items() if pin == checksum), None)
+    _, identity = bundle_identity(version, artifacts)
+    require(digest(Path("/usr/local/bin/deplj")) == identity["deplj_sha256"] and
+            digest(Path("/usr/local/libexec/deplj-host-helper")) == identity["helper_sha256"],
+            "Use the Full bundle that matches the installed DEPLj and helper binaries.")
+    return identity
 
 
 def validate_location(node, address, origin):
@@ -88,14 +108,14 @@ def validate_location(node, address, origin):
             "Unsupported public origin.")
 
 
-def offline_source():
+def offline_source(extra_paths=()):
     for unit in UNITS:
         state = command("systemctl", "show", "-p", "ActiveState", "--value", unit,
                         capture_output=True, text=True).stdout.strip()
         require(state == "inactive", f"Stop and disable {unit}, then reboot before backup.")
     for process in Path("/proc").glob("[0-9]*/exe"):
         try:
-            executable = os.readlink(process)
+            executable = os.readlink(process).removesuffix(" (deleted)")
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
         require(not executable.startswith("/var/lib/rancher/k3s/data/") and
@@ -108,7 +128,7 @@ def offline_source():
     for mount in Path("/proc/self/mountinfo").read_text().splitlines():
         # mountinfo encodes whitespace and backslash as octal sequences.
         mountpoint = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), mount.split()[4]))
-        require(not any(path == mountpoint or path in mountpoint.parents for path in DATA.values()),
+        require(not any(path == mountpoint or path in mountpoint.parents for path in (*DATA.values(), *extra_paths)),
                 "Unmount filesystems within the native backup paths before retrying.")
 
 
@@ -187,16 +207,7 @@ def require_scoped_link(path, root):
     require(path.resolve().is_relative_to(root.resolve()), "Link resolves outside its recovery root.")
 
 
-def backup(args, identity, scratch):
-    offline_source()
-    output = args.archive.absolute()
-    require(not os.path.lexists(output), "The backup archive already exists.")
-    require(not any(output.resolve().is_relative_to(path.resolve()) for path in DATA.values()),
-            "Write the backup archive outside the native data paths.")
-    require(digest(K3S) == identity["k3s_sha256"] and
-            digest(Path("/usr/local/bin/deplj")) == identity["deplj_sha256"] and
-            digest(Path("/usr/local/libexec/deplj-host-helper")) == identity["helper_sha256"],
-            "Use the same Full bundle that installed the source binaries.")
+def native_location():
     require(not any(
         Path(path).exists() for path in (
             "/etc/rancher/k3s/config.yaml.d",
@@ -216,6 +227,23 @@ def backup(args, identity, scratch):
     require(config == CONFIG.format(node=node, address=address) and
             environment == f"DEPLJ_PUBLIC_URL={origin}\nDEPLJ_HOST_ADDRESS={address}\n",
             "The source configuration is outside the native recovery layout.")
+    return node, address, origin
+
+
+def host_identity():
+    return {
+        "machine_id": Path("/etc/machine-id").read_text().strip(),
+        "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+    }
+
+
+def backup(args, identity, scratch):
+    offline_source()
+    output = args.archive.absolute()
+    require(not os.path.lexists(output), "The backup archive already exists.")
+    require(not any(output.resolve().is_relative_to(path.resolve()) for path in DATA.values()),
+            "Write the backup archive outside the native data paths.")
+    node, address, origin = native_location()
     require((DATA["server"] / "db/state.db").is_file(), "Native recovery requires SQLite.")
     require(re.fullmatch(r"age1[0-9a-z]{58}", args.recipient), "Enter an age X25519 public recipient.")
     metadata = {
@@ -239,7 +267,7 @@ def backup(args, identity, scratch):
         return member
 
     with tarfile.open(tar_path, "w") as archive:
-        manifest = json.dumps(metadata, sort_keys=True).encode()
+        manifest = json.dumps(metadata | host_identity(), sort_keys=True).encode()
         info = tarfile.TarInfo("manifest.json")
         info.size = len(manifest)
         info.mode = 0o600
@@ -294,11 +322,7 @@ def unpack(archive_path, destination):
     return metadata
 
 
-def restore(args, artifact, identity, scratch):
-    require(all(not os.path.lexists(path) for path in (
-        "/etc/deplj", "/var/lib/deplj", "/var/lib/deplj-host", "/etc/rancher",
-        "/var/lib/rancher", K3S, K3S_UNIT,
-    )), "Restore requires a clean replacement host with no DEPLj, Rancher, or k3s state.")
+def stage_backup(args, scratch):
     identity_info = args.identity.lstat()
     require(stat.S_ISREG(identity_info.st_mode) and identity_info.st_mode & 0o077 == 0,
             "Use a private regular age identity file with mode 0600.")
@@ -315,7 +339,18 @@ def restore(args, artifact, identity, scratch):
     metadata = unpack(tar_path, data)
     encrypted.unlink()
     tar_path.unlink()
-    require(metadata.get("schema") == 1 and all(metadata.get(key) == value for key, value in identity.items()),
+    require(metadata.get("schema") == 1, "Unsupported native recovery archive schema.")
+    return data, metadata, checksum
+
+
+def restore(args, artifacts, scratch):
+    require(all(not os.path.lexists(path) for path in (
+        "/etc/deplj", "/var/lib/deplj", "/var/lib/deplj-host", "/etc/rancher",
+        "/var/lib/rancher", K3S, K3S_UNIT,
+    )), "Restore requires a clean replacement host with no DEPLj, Rancher, or k3s state.")
+    data, metadata, checksum = stage_backup(args, scratch)
+    artifact, identity = bundle_identity(metadata["k3s_version"], artifacts)
+    require(all(metadata.get(key) == value for key, value in identity.items()),
             "Use the exact original Full bundle to restore this archive.")
     node = metadata["node_name"]
     address = metadata["advertise_address"]
@@ -383,19 +418,24 @@ def main():
     recover.add_argument("--archive", required=True, type=Path)
     recover.add_argument("--confirm", help="Exact restore ID returned by a successful review.")
     args = parser.parse_args()
+    with offline_environment() as scratch:
+        artifacts = bundle_artifacts()
+        if args.action == "backup":
+            backup(args, installed_identity(artifacts), scratch)
+        else:
+            restore(args, artifacts, scratch)
+
+
+@contextmanager
+def offline_environment():
     require(os.geteuid() == 0, "Run this command as root.")
     require(hasattr(tarfile, "data_filter"), "Install a security-updated Python 3 before recovery.")
     os.umask(0o077)
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"
     with open("/run/deplj-full-recovery.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        artifact, identity = bundle_identity()
         with tempfile.TemporaryDirectory(prefix="deplj-recovery-", dir="/var/lib") as temporary:
-            scratch = Path(temporary)
-            if args.action == "backup":
-                backup(args, identity, scratch)
-            else:
-                restore(args, artifact, identity, scratch)
+            yield Path(temporary)
 
 
 if __name__ == "__main__":

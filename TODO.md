@@ -93,8 +93,10 @@ evidence are present in the same revision.
   and local-path volumes. Prove recovery using the encrypted off-host archive
   and matching bundle on a clean replacement.
   [Native recovery guide](deploy/full/README.md#native-backup-and-restore)
-- [ ] Add reviewed native Full upgrades and rollback through the host lifecycle
-  service. Bundled project-cluster recovery has its own lifecycle.
+- [x] Support reviewed native Full k3s upgrades and rollback during a cold
+  maintenance window. Verify the same managed connection and local-path
+  workload after both transitions.
+  [Native maintenance guide](deploy/full/README.md#reviewed-native-k3s-upgrade-and-rollback)
 - [ ] Add typed repair and data-preserving uninstall operations for the
   Full host service. Verify interrupted repair resumes safely and uninstall
   preserves workload data and external clusters.

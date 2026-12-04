@@ -20,6 +20,16 @@ cluster credential, and default local-path data forward together. Restore is
 run directly from the trusted bundle by the system administrator while the
 control plane and k3s are offline.
 
+### Native k3s maintenance
+
+The [native maintenance guide](../deploy/full/README.md#reviewed-native-k3s-upgrade-and-rollback)
+covers the reviewed upgrade from `v1.37.2+k3s1` to `v1.37.3+k3s1` and
+rollback on the same host. Both operations use the cold maintenance window
+and the encrypted pre-upgrade checkpoint. Rollback restores the k3s
+datastore and default local-path volume data while retaining the current
+DEPLj account and deployment records.
+
+
 ## Implemented foundation
 
 `deplj-host-helper preflight` is a separate binary and the first host-side contract. It performs no mutation and emits human-readable or stable JSON output. Required checks cover:
@@ -132,9 +142,22 @@ restored PVC. Its SHA-256 matched the source marker
 
 [![Restored native k3s destination showing a connected healthy cluster and recorded backup](screenshots/full-managed-cluster.png)](screenshots/full-managed-cluster.png)
 
+### Native maintenance drill
+
+On a disposable Debian 13 AMD64 VM, the lab upgraded the registered native
+cluster from `v1.37.2+k3s1` to `v1.37.3+k3s1`, then rolled back using the
+same verified cold checkpoint. Both transitions preserved owner sign-in and
+the existing scoped managed connection. After rollback, a newly started Pod
+read the pre-upgrade PVC marker, and the retained volume directory still
+held the post-upgrade marker. Both reviews rejected incorrect confirmations.
+
+The emulated guest kernel panicked during the first workload restart after
+the upgrade. After reboot, the same upgraded cluster came back online and
+the workload verification and rollback completed.
+
 ## Remaining acceptance
 
-The installer, guided bootstrap, service restart gate, and offline native
-recovery have been verified on Debian 13 AMD64. Reviewed online upgrades and
-rollback, credential rotation, repair, uninstall, node enrollment, live
-autoscaling on native Full, and control-plane HA are tracked in [TODO.md](../TODO.md).
+The installer, guided bootstrap, service restart gate, offline recovery, and
+native maintenance have been verified on Debian 13 AMD64. Credential rotation,
+repair, uninstall, node enrollment, live autoscaling on native Full, and
+control-plane HA are tracked in [TODO.md](../TODO.md).

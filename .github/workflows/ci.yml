@@ -38,8 +38,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - name: Test native recovery archive validation
-        run: python3 -B deploy/lab/test_full_recovery.py
+      - name: Test native recovery and maintenance
+        run: |
+          python3 -B deploy/lab/test_full_recovery.py
+          python3 -B deploy/lab/test_full_maintenance.py
 
   frontend:
     runs-on: ubuntu-latest

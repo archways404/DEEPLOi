@@ -120,6 +120,8 @@ jobs:
           test -x deploy/full/install.sh
           test -x deploy/full/recovery.py
           python3 deploy/full/recovery.py --help >/dev/null
+          test -x deploy/full/maintain.py
+          python3 -B deploy/full/maintain.py --help >/dev/null
           tar -czf "$RUNNER_TEMP/deplj-full-linux-amd64.tar.gz" .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: matrix.arch == 'amd64' && github.ref != 'refs/heads/dev'
