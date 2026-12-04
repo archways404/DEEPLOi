@@ -294,6 +294,14 @@ pub fn router(state: AppState) -> Router {
             "/projects/{project_id}/webhook-deliveries",
             get(list_project_webhook_deliveries),
         )
+        .route(
+            "/projects/{id}/branch-previews",
+            get(project_branch_previews).put(configure_branch_previews),
+        )
+        .route(
+            "/projects/{id}/branch-previews/{environment}",
+            delete(expire_branch_preview),
+        )
         .route("/webhooks/github/{project_id}", post(github_webhook))
         .with_state(state)
 }
@@ -6978,7 +6986,7 @@ async fn list_environments(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.project_id=? ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
+    let rows=sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE e.project_id=? AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) ORDER BY e.name").bind(id).fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
     ))
@@ -6989,7 +6997,7 @@ async fn list_all_environments(
     State(state): State<AppState>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE p.status!='pending_deletion' ORDER BY p.name,e.name")
+    let rows = sqlx::query("SELECT e.id,e.project_id,p.name project_name,p.slug project_slug,p.source_strategy_json,(SELECT repo.provider FROM repositories repo WHERE repo.id=p.repository_id) repository_provider,e.name,e.slug,e.branch_pattern,e.trigger_mode,e.auto_deploy,e.approval_required,e.preview_policy,e.health_path,e.readiness_timeout_seconds,e.retention_count,e.resource_limits_json,e.runtime_engine,e.docker_destination_id,d.name docker_destination_name,d.status docker_destination_status,e.cluster_id,c.name cluster_name,c.status cluster_status,c.ownership_class cluster_ownership_class,c.distribution cluster_distribution,e.kubernetes_namespace,e.created_at,e.updated_at FROM environments e JOIN projects p ON p.id=e.project_id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id LEFT JOIN clusters c ON c.id=e.cluster_id WHERE p.status!='pending_deletion' AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) ORDER BY p.name,e.name")
         .fetch_all(&state.db).await?;
     Ok(axum::Json(
         json!({"items":rows.into_iter().map(environment_json).collect::<Vec<_>>()}),
@@ -7233,6 +7241,7 @@ async fn update_environment_branch(
     axum::Json(input): axum::Json<EnvironmentBranchInput>,
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
+    require_regular_environment(&state, &id).await?;
     let branch = input.branch_pattern.trim();
     if !valid_environment_branch(branch) {
         return Err(ApiError::bad_request(
@@ -7290,6 +7299,7 @@ async fn update_docker_readiness(
     axum::Json(input): axum::Json<DockerReadinessInput>,
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
+    require_regular_environment(&state, &id).await?;
     let path = input.health_path.trim();
     let timeout = input.readiness_timeout_seconds;
     validate_docker_readiness(path, timeout)?;
@@ -7368,6 +7378,7 @@ async fn update_environment(
     axum::Json(i): axum::Json<EnvironmentInput>,
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
+    require_regular_environment(&state, &id).await?;
     if let Some(limits) = &i.resource_limits {
         crate::runtime::validate_resource_limits(limits)
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
@@ -7420,6 +7431,7 @@ async fn create_release(
     axum::Json(i): axum::Json<ReleaseInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
+    require_regular_environment(&state, &i.environment_id).await?;
     validate_sha(&i.commit_sha)?;
     let row = sqlx::query("SELECT p.source_strategy_version,p.source_strategy_json,e.runtime_engine,e.docker_destination_id,d.status docker_destination_status FROM projects p JOIN environments e ON e.project_id=p.id LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id WHERE p.id=? AND e.id=?")
             .bind(&project_id).bind(&i.environment_id)
@@ -7552,8 +7564,10 @@ async fn get_release(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug FROM releases r JOIN environments e ON e.id=r.environment_id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
-    let release = release_json(row);
+    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id) branch_preview FROM releases r JOIN environments e ON e.id=r.environment_id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
+    let branch_preview: bool = row.get("branch_preview");
+    let mut release = release_json(row);
+    release["branch_preview"] = json!(branch_preview);
     let events=sqlx::query("SELECT id,from_status,to_status,message,metadata_json,created_at FROM release_events WHERE release_id=? ORDER BY id").bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<i64,_>("id"),"from_status":x.get::<Option<String>,_>("from_status"),"to_status":x.get::<String,_>("to_status"),"message":x.get::<String,_>("message"),"metadata":serde_json::from_str::<Value>(&x.get::<String,_>("metadata_json")).unwrap_or(json!({})),"created_at":x.get::<String,_>("created_at")})).collect::<Vec<_>>();
     let jobs=sqlx::query("SELECT id,job_type,status,attempts,max_attempts,next_retry_at,error_category,error_message,created_at,updated_at,finished_at FROM jobs WHERE json_extract(payload_json,'$.release_id')=? ORDER BY created_at")
         .bind(&id).fetch_all(&state.db).await?.into_iter().map(|x|json!({"id":x.get::<String,_>("id"),"job_type":x.get::<String,_>("job_type"),"status":x.get::<String,_>("status"),"attempts":x.get::<i64,_>("attempts"),"max_attempts":x.get::<i64,_>("max_attempts"),"next_retry_at":x.get::<Option<String>,_>("next_retry_at"),"error_category":x.get::<Option<String>,_>("error_category"),"error_message":x.get::<Option<String>,_>("error_message"),"created_at":x.get::<String,_>("created_at"),"updated_at":x.get::<String,_>("updated_at"),"finished_at":x.get::<Option<String>,_>("finished_at")})).collect::<Vec<_>>();
@@ -7709,6 +7723,7 @@ async fn promote_release(
     Path(id): Path<String>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
+    require_regular_release(&state, &id).await?;
     let status: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
         .bind(&id)
         .fetch_optional(&state.db)
@@ -7746,6 +7761,7 @@ async fn rollback_release(
     Path(id): Path<String>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
+    require_regular_release(&state, &id).await?;
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE release_id=?")
         .bind(&id)
         .fetch_one(&state.db)
@@ -9173,6 +9189,7 @@ async fn upsert_route(
     axum::Json(i): axum::Json<RouteInput>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
+    require_regular_environment(&state, &i.environment_id).await?;
     let domain = normalize_domain(&i.domain)
         .ok_or_else(|| ApiError::bad_request("A valid public domain is required"))?;
     let path = i.path.unwrap_or_else(|| "/".into());
@@ -9973,6 +9990,113 @@ async fn queue_test_notification(
     Ok(StatusCode::ACCEPTED)
 }
 
+async fn project_branch_previews(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    Ok(axum::Json(
+        crate::branch_previews::overview(&state.db, &id).await?,
+    ))
+}
+
+async fn configure_branch_previews(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<crate::branch_previews::SettingsInput>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    if input.enabled {
+        let template = input
+            .template_id
+            .as_deref()
+            .ok_or_else(|| ApiError::bad_request("Select a Docker environment"))?;
+        let prefix = input.branch_prefix.as_deref().unwrap_or("").trim();
+        if !crate::branch_previews::valid_prefix(prefix) {
+            return Err(ApiError::bad_request(
+                "Use a branch prefix such as preview/",
+            ));
+        }
+        let hours = input
+            .ttl_hours
+            .filter(|value| (1..=168).contains(value))
+            .ok_or_else(|| ApiError::bad_request("Enter a lifetime from 1 to 168 hours"))?;
+        if !crate::branch_previews::save(&state.db, &id, template, prefix, hours).await? {
+            return Err(ApiError::conflict(
+                "Select an existing Docker environment for this GitHub Dockerfile or command source",
+            ));
+        }
+    } else {
+        sqlx::query("DELETE FROM branch_preview_settings WHERE project_id=?")
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "preview.configure",
+        "project",
+        Some(&id),
+        "success",
+        json!({"enabled":input.enabled}),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn expire_branch_preview(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((id, environment)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    if !crate::branch_previews::expire(&state.db, &id, &environment).await? {
+        return Err(ApiError::not_found("Branch preview not found"));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "preview.expire",
+        "environment",
+        Some(&environment),
+        "success",
+        json!({}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn require_regular_environment(state: &AppState, environment: &str) -> ApiResult<()> {
+    let is_preview: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branch_previews WHERE environment_id=?)")
+            .bind(environment)
+            .fetch_one(&state.db)
+            .await?;
+    if is_preview {
+        return Err(ApiError::conflict(
+            "Branch previews are managed by GitHub pushes and expiration",
+        ));
+    }
+    Ok(())
+}
+
+async fn require_regular_release(state: &AppState, release: &str) -> ApiResult<()> {
+    let environment: Option<String> =
+        sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
+            .bind(release)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some(environment) = environment {
+        require_regular_environment(state, &environment).await?;
+    }
+    Ok(())
+}
+
 async fn list_project_webhook_deliveries(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -10056,15 +10180,38 @@ async fn github_webhook(
         ));
     }
     let ref_name = payload.get("ref").and_then(Value::as_str).unwrap_or("");
-    if !ref_name.starts_with("refs/heads/") || payload["deleted"] == true {
+    let Some(branch) = ref_name.strip_prefix("refs/heads/") else {
         return Ok(StatusCode::ACCEPTED);
-    }
-    let sha = payload.get("after").and_then(Value::as_str).unwrap_or("");
+    };
     let sender = payload
         .pointer("/sender/login")
         .and_then(Value::as_str)
         .unwrap_or("github");
-    validate_sha(sha)?;
+    let deleted = payload["deleted"] == true;
+    let sha = payload.get("after").and_then(Value::as_str).unwrap_or("");
+    if !deleted {
+        validate_sha(sha)?;
+    }
+    let normalized_sha = sha.to_ascii_lowercase();
+    let preview = crate::branch_previews::Push {
+        project: &project_id,
+        branch,
+        reference: ref_name,
+        commit: (!deleted).then_some(normalized_sha.as_str()),
+        delivery,
+        repository: repository_id.as_deref(),
+        sender,
+    };
+    if let Some(duplicate) = crate::branch_previews::handle_push(&state, preview).await? {
+        return Ok(if duplicate {
+            StatusCode::OK
+        } else {
+            StatusCode::ACCEPTED
+        });
+    }
+    if deleted {
+        return Ok(StatusCode::ACCEPTED);
+    }
     let queued_review =
         queue_pushed_branch_reviews(&state, &project_id, ref_name, &sha.to_ascii_lowercase())
             .await?;

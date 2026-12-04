@@ -58,6 +58,7 @@ pub(crate) fn announce_queued(state: &AppState, id: &str) {
 
 pub fn spawn(state: AppState) {
     crate::project_backup_scheduler::spawn(state.clone());
+    crate::branch_previews::spawn(state.clone());
     tokio::spawn(async move {
         let worker_id = format!("worker-{}", Uuid::new_v4());
         crate::deplj_updates::spawn(state.clone());
@@ -171,6 +172,12 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
         "release.promote" => run_promotion(state, job_id, &payload).await,
         "release.rollback" => run_rollback(state, job_id, &payload).await,
         "project.cleanup" => run_project_cleanup(state, job_id, &payload).await,
+        "preview.cleanup" => match payload["environment_id"].as_str() {
+            Some(environment) => {
+                crate::branch_previews::run_cleanup(state, job_id, environment).await
+            }
+            None => Err(anyhow::anyhow!("preview environment missing")),
+        },
         "cluster.application.apply" => run_cluster_application_apply(state, job_id, &payload).await,
         kubernetes_source::JOB_TYPE => kubernetes_source::prepare(state, job_id, &payload).await,
         other => bail!("unsupported job type {other}"),
@@ -986,17 +993,24 @@ async fn run_project_cleanup(state: &AppState, job_id: &str, payload: &Value) ->
             "project still owns managed routes; remove them through a verified Nginx UI reconciliation before cleanup"
         );
     }
-    let releases = sqlx::query_scalar::<_, String>(
-        "SELECT r.id FROM releases r WHERE r.project_id=? ORDER BY r.created_at DESC",
+    let releases = sqlx::query_as::<_, (String, bool)>(
+        "SELECT r.id,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id)
+         FROM releases r WHERE r.project_id=? ORDER BY r.created_at DESC",
     )
     .bind(project_id)
     .fetch_all(&state.db)
     .await?;
-    for release_id in &releases {
-        runtime::cleanup_failed(state, job_id, release_id).await?;
+    for (release_id, preview) in &releases {
+        if *preview {
+            runtime::remove_preview_release(state, job_id, release_id).await?;
+        } else {
+            runtime::cleanup_failed(state, job_id, release_id).await?;
+        }
     }
     let repository_id: Option<String> = project.get("repository_id");
     let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM port_leases WHERE deployment_id IN (SELECT d.id FROM deployments d JOIN branch_previews b ON b.environment_id=d.environment_id WHERE b.project_id=?)")
+        .bind(project_id).execute(&mut *tx).await?;
     sqlx::query(
         "DELETE FROM deployments WHERE release_id IN (SELECT id FROM releases WHERE project_id=?)",
     )

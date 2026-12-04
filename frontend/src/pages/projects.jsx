@@ -1,3 +1,4 @@
+import { BranchPreviewEnvironments } from "../components/branch-preview-environments";
 import { GitHubPushHistory } from "../components/github-push-history";
 import { GitHubRepositoryPicker } from "../components/github-repository-picker";
 import { useCallback, useState } from "react";
@@ -1009,6 +1010,7 @@ export function EnvironmentsPage() {
           Add environment
         </Button>}
       </div>
+      {!publicDemo && project.repository?.provider === "github" && <BranchPreviewEnvironments project={project} environments={query.data.items} />}
       <div className="grid gap-4 lg:grid-cols-2">
         {query.data.items.map((item) => (
           <Card key={item.id}>
@@ -1503,7 +1505,7 @@ export function ReleaseDetailPage() {
         </div>
         <div className="flex items-center gap-2">
           <Status value={pipeline.status || release.status} />
-          {!publicDemo && release.status === "ready" && (
+          {!publicDemo && !release.branch_preview && release.status === "ready" && (
             <Button
               loading={promote.isPending}
               onClick={() => promote.mutate()}
@@ -1512,7 +1514,7 @@ export function ReleaseDetailPage() {
               Promote
             </Button>
           )}
-          {!publicDemo && ["retired", "rolled_back"].includes(release.status) && (
+          {!publicDemo && !release.branch_preview && ["retired", "rolled_back"].includes(release.status) && (
             <Button
               variant="secondary"
               loading={rollback.isPending}
