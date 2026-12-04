@@ -4,6 +4,7 @@ import { Check, FileCode2, Gauge, Network, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Dialog, ErrorState, Input, SelectField, Status, Textarea } from '../components/ui'
+import { CheckGateReview } from '../components/checkgate-review'
 import { KubernetesVariables } from '../components/kubernetes-variables'
 import { queries } from '../lib/api'
 import { scalingLabel } from '../lib/kubernetes-application'
@@ -176,6 +177,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
           onEdit={setEditingVariables} onCancel={() => { setEditingVariables(null); variables.reset() }} onReview={variables.mutate} />
         {variablesReview && !apply.isSuccess && <p role="status" className="rounded-[var(--radius-sm)] bg-success-soft p-3 text-sm text-success">Variables updated in the plan. Apply to deploy the changes.</p>}
         <PlanResult plan={currentPlan} />
+        <CheckGateReview environmentId={environmentId} connection={environment?.checkgate} />
         {!gitReview && <ScalingEditor plan={currentPlan} mutation={scaling} disabled={editorLocked} />}
       </>}
       {apply.data?.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">Simulated rollout complete on {target?.name}.</div>}

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { formatTime } from '../lib/utils'
+import { CheckGateReview } from './checkgate-review'
 import { CheckGateLink } from './environment-checkgate'
 import { RejectDeploymentDialog } from './reject-deployment-dialog'
 import { api } from '../lib/api'
@@ -48,6 +49,7 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
             {request.approval_expires_at && <p className="text-xs">Expires {formatTime(request.approval_expires_at * 1000)}</p>}
           </div>}
       </div>
+      <CheckGateReview environmentId={request.environment_id} connection={request.checkgate} />
       <details className="text-sm">
         <summary className="w-fit cursor-pointer font-medium">Plan details</summary>
         <dl className="mt-2 grid gap-2">

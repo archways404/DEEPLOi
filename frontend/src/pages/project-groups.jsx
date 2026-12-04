@@ -1,3 +1,4 @@
+import { CheckGateReview } from '../components/checkgate-review'
 import { CheckGateLink } from '../components/environment-checkgate'
 import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -361,6 +362,9 @@ export function ProjectGroupPage() {
                 {queued === release.id ? 'Promotion queued' : 'Promote release'}
               </Button>}
             </div>
+            {protectedRelease && release.checkgate && <div className="basis-full">
+              <CheckGateReview environmentId={release.environment_id} connection={release.checkgate} />
+            </div>}
           </div>
         })}
       </div>
@@ -381,6 +385,7 @@ export function ProjectGroupPage() {
         <Button variant="secondary" disabled={review.isPending} onClick={closeReview}>Cancel</Button>
         <Button loading={review.isPending} onClick={() => review.mutate(approval)}>Approve release</Button>
       </>}>
+      <CheckGateReview environmentId={approval.environment_id} connection={approval.checkgate} />
       {review.error && <ErrorState error={review.error} />}
     </Dialog>}
     {rejection && <RejectDeploymentDialog target={`${rejection.project_name} / ${rejection.environment_name} / ${shortSha(rejection.commit_sha)}`}

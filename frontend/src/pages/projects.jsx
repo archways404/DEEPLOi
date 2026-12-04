@@ -35,6 +35,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { CheckGateReview } from "../components/checkgate-review";
 import { CheckGateLink, EnvironmentCheckGateDialog } from "../components/environment-checkgate";
 import { api, queries } from "../lib/api";
 import {
@@ -1143,7 +1144,7 @@ export function EnvironmentsPage() {
       {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
       {checkGateEnvironment && <EnvironmentCheckGateDialog key={checkGateEnvironment.id}
-        environment={checkGateEnvironment} projectId={project.id} onClose={() => setCheckGateEnvironment(null)} />}
+        environment={checkGateEnvironment} onClose={() => setCheckGateEnvironment(null)} />}
       {readinessEnvironment && <DockerReadinessDialog environment={readinessEnvironment} onClose={() => setReadinessEnvironment(null)} />}
     </div>
   );
@@ -1442,6 +1443,7 @@ function ReleaseEnvironmentReview({ environment, projectId }) {
       {environment.branch_pattern && <div><dt className="text-xs text-muted">Branch variables</dt><dd className="mt-1 break-all font-mono text-xs">{environment.branch_pattern}</dd></div>}
     </dl>
     <CheckGateLink connection={environment.checkgate} />
+    <CheckGateReview environmentId={environment.id} connection={environment.checkgate} />
     <div className="border-t pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Deployment variables</h3><Link to={`/projects/${projectId}/secrets?environment=${encodeURIComponent(environment.id)}`} className="text-xs font-semibold text-accent hover:underline">Manage variables</Link></div>
       {variables.isLoading ? <p className="mt-2 text-xs text-muted" role="status">Loading variable names</p> : variables.error ? <p className="mt-2 text-xs text-warning" role="status">Variable names are unavailable. The release will use the saved configuration.</p> : variables.data.items.length ? (
@@ -1540,6 +1542,7 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
+      <CheckGateReview environmentId={release.environment_id} connection={release.checkgate} />
       {release.status === "ready" && (release.required_reviewers > 0 || release.approval_rejected) && (
         <Card className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm">{release.approval_rejected ? "Deployment rejected." : release.approval_expired ? "Deployment approval expired." : `${release.approval_count} of ${release.required_reviewers} deployment approvals recorded`}</p>

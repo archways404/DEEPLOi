@@ -6,6 +6,9 @@ test('the owner can require approvals and a project admin can review before prom
   let approvals = 0
   let expired = false
   let rejected = false
+  let flagReads = 0
+  let checkGateDown = true
+  const checkgate = { integration_id: 'production-flags', name: 'Production flags', status: 'connected', dashboard_url: 'https://flags.example.test/flags' }
   const environment = { id: 'prod', name: 'Production', project_name: 'Alpha source', runtime_engine: 'docker', branch_pattern: 'main' }
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/api'.length)
@@ -20,12 +23,18 @@ test('the owner can require approvals and a project admin can review before prom
       project: { id: 'alpha', name: 'Alpha' }, role: owner ? null : 'admin', sources: [],
       environments: [{ ...environment, required_reviewers: required }],
       recent_releases: [{
-        id: 'ready', project_id: 'a', project_name: 'Alpha source', environment_name: 'Production',
+        id: 'ready', project_id: 'a', project_name: 'Alpha source', environment_name: 'Production', environment_id: 'prod', checkgate,
         commit_sha: 'abc1234', created_at: '2026-01-01T10:00:00Z', status: 'ready',
         required_reviewers: required, approval_count: approvals, approved: approvals > 0, approval_expired: expired, approval_rejected: rejected,
         policy_revision: 1, can_approve: required > 0 && !expired && !rejected, can_reject: required > 0 && !expired && !rejected, can_promote: approvals >= required && !expired && !rejected,
       }],
     } })
+    if (path === '/environments/prod/checkgate/flags') {
+      expect(new URL(route.request().url()).searchParams.get('connection_id')).toBe('production-flags')
+      flagReads += 1
+      if (checkGateDown) return route.fulfill({ status: 502, json: { error: { message: 'CheckGate could not be reached' } } })
+      return route.fulfill({ json: { checked_at: '2026-01-01T10:00:00Z', items: [{ key: 'new-checkout', is_enabled: false }] } })
+    }
     if (path.endsWith('/approval-rule')) {
       expect(route.request().postDataJSON()).toEqual({ required_reviewers: 1, approval_expiry_hours: 72, approval_escalation_hours: 24 })
       required = 1
@@ -76,7 +85,16 @@ test('the owner can require approvals and a project admin can review before prom
   await expect(page.getByRole('button', { name: 'Approval rule', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Promote release' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Approve release' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Approve release' }).click()
+  const review = page.getByRole('dialog', { name: 'Approve deployment?' })
+  expect(flagReads).toBe(0)
+  await review.getByText('CheckGate flag status', { exact: true }).press('Enter')
+  await expect(review.getByText('CheckGate could not be reached')).toBeVisible()
+  await expect(review.getByRole('button', { name: 'Approve release' })).toBeEnabled()
+  checkGateDown = false
+  await review.getByRole('button', { name: 'Try again' }).click()
+  await expect(review.getByText('new-checkout')).toBeVisible()
+  await expect(review.getByText('Disabled', { exact: true })).toBeVisible()
+  await review.getByRole('button', { name: 'Approve release' }).click()
   await expect(page.getByText('1 of 1 approvals')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Promote release' })).toBeEnabled()
 

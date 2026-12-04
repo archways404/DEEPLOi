@@ -570,18 +570,27 @@ mod tests {
         let app = crate::api::router(state.clone());
         let production_id = "cc89a0e8-151a-4cf3-8541-07d3b12b8fc1";
         let staging_id = "63d13f47-bc31-47da-97bf-1b0e491d7e86";
+        let drifted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fixture_drift = drifted.clone();
         let checkgate = Router::new().route(
             "/flags/snapshot",
-            get(move |headers: HeaderMap| async move {
-                let id = match headers
+            get(move |headers: HeaderMap| {
+                let drifted = fixture_drift.load(std::sync::atomic::Ordering::Relaxed);
+                async move {
+                let (id, flags) = match headers
                     .get(header::AUTHORIZATION)
                     .and_then(|value| value.to_str().ok())
                 {
-                    Some("Bearer production-fixture-key") => production_id,
-                    Some("Bearer staging-fixture-key") => staging_id,
+                    Some("Bearer production-fixture-key") if !drifted => (production_id, json!([
+                        {"key":"z-disabled","is_enabled":false,"default_value":"internal"},
+                        {"key":"a-enabled","is_enabled":true,"rules":[{"attribute":"private"}]},
+                    ])),
+                    Some("Bearer production-fixture-key" | "Bearer staging-fixture-key") =>
+                        (staging_id, json!([{"key":"stage-only","is_enabled":true}])),
                     _ => panic!("unexpected test key"),
                 };
-                ([("x-checkgate-environment-id", id)], Json(json!([])))
+                ([("x-checkgate-environment-id", id)], Json(flags))
+                }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -720,6 +729,45 @@ mod tests {
                 .1["release"]["checkgate"],
             *prod
         );
+        let flags_path = "/environments/prod/checkgate/flags";
+        let (status, flags, _) =
+            request(&app, "GET", flags_path, Some(&reviewer), Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(flags["checked_at"].is_string());
+        assert_eq!(
+            flags["items"],
+            json!([
+                {"key":"a-enabled","is_enabled":true},
+                {"key":"z-disabled","is_enabled":false}
+            ])
+        );
+        assert_eq!(
+            request(&app, "GET", flags_path, None, Value::Null).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request(&app, "GET", flags_path, Some(&other), Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("{flags_path}?connection_id={}", ids[1]),
+                Some(&reviewer),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        drifted.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (status, drifted_response, _) =
+            request(&app, "GET", flags_path, Some(&reviewer), Value::Null).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!drifted_response.to_string().contains("stage-only"));
         let id = &ids[0];
         let path = format!("/integrations/{id}");
         let update = |url: &str| json!({"id":id,"kind":"checkgate","name":"Production flags","base_url":url,"credential":"staging-fixture-key"});

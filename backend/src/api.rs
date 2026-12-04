@@ -5917,7 +5917,7 @@ async fn recent_project_releases<'a>(
         "WITH candidates AS (
            SELECT r.id,r.commit_sha,r.status,r.created_at,p.id project_id,p.name project_name,
                   p.group_id,g.name group_name,e.name environment_name, e.required_reviewers,
-                  r.requested_by,cg.summary_json checkgate,
+                  r.requested_by,e.id environment_id,cg.summary_json checkgate,
                   NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id) regular,
                   ROW_NUMBER() OVER (ORDER BY r.created_at DESC,r.id DESC) position
            FROM releases r JOIN projects p ON p.id=r.project_id
@@ -5959,6 +5959,7 @@ async fn recent_project_releases<'a>(
                 "group_id":row.get::<Option<String>,_>("group_id"),
                 "group_name":row.get::<Option<String>,_>("group_name"),
                 "environment_name":row.get::<String,_>("environment_name"),
+                "environment_id":row.get::<String,_>("environment_id"),
                 "checkgate":checkgate::summary(&row),
                 "can_promote":ready && !expired && !rejected && count >= required,
                 "required_reviewers":required,
@@ -7756,10 +7757,12 @@ async fn get_release(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug,cg.summary_json checkgate,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id) branch_preview FROM releases r JOIN environments e ON e.id=r.environment_id LEFT JOIN environment_checkgate_links cg ON cg.environment_id=e.id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
+    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug,e.id environment_id,cg.summary_json checkgate,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id) branch_preview FROM releases r JOIN environments e ON e.id=r.environment_id LEFT JOIN environment_checkgate_links cg ON cg.environment_id=e.id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
     let branch_preview: bool = row.get("branch_preview");
     let link = checkgate::summary(&row);
+    let environment_id: String = row.get("environment_id");
     let mut release = release_json(row);
+    release["environment_id"] = json!(environment_id);
     release["checkgate"] = json!(link);
     release["branch_preview"] = json!(branch_preview);
     let review: Option<(i64, i64, Option<String>, bool, bool)> = sqlx::query_as(

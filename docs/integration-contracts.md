@@ -42,6 +42,14 @@ reviews, and Kubernetes approval cards. The dashboard opens with your last
 selected CheckGate project and environment. Confirm it matches the connection
 before changing flags. Project members can follow links for their own projects.
 
+Expand **CheckGate flag status** in a Docker release review or Kubernetes
+plan or approval to load the linked environment's current flag keys and enabled
+states. **Refresh flags** requests a fresh snapshot. These are the environment's
+global switches. Rollout and targeting still control what each user sees.
+DEPLj verifies the environment ID on every read and sends only flag keys and
+enabled states to project members. If CheckGate is unavailable, the panel
+shows the error and the review can continue.
+
 After rotating an SDK key, test the connection again. DEPLj verifies that the
 new key belongs to the original CheckGate environment. To switch environments,
 create a separate connection and select it. Choose **No connection** to
