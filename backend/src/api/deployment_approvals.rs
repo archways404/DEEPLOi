@@ -1,20 +1,25 @@
 use super::{
-    ApiError, ApiResult, AppState, audit, project_access, require_auth,
+    ApiError, ApiResult, AppState, UserSession, audit, project_access, require_auth,
     require_auth_with_demo_policy,
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{post, put},
+    routing::{get, post, put},
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/project-groups/{group}/approval-history", get(history))
+        .route(
+            "/project-groups/{group}/releases/{release}/reject-approval",
+            post(reject),
+        )
         .route(
             "/project-groups/{group}/environments/{environment}/approval-rule",
             put(save_rule),
@@ -115,37 +120,115 @@ struct ApprovalInput {
     policy_revision: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RejectInput {
+    policy_revision: i64,
+    reason: String,
+}
+
+pub(super) fn rejection_reason(reason: &str) -> ApiResult<&str> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > 500 {
+        return Err(ApiError::bad_request(
+            "Enter a rejection reason of up to 500 characters",
+        ));
+    }
+    Ok(reason)
+}
+
+pub(super) async fn reviewer_role(
+    connection: &mut SqliteConnection,
+    group: &str,
+    user: &UserSession,
+) -> ApiResult<String> {
+    if user.role == "member" {
+        return project_access::membership(connection, group, &user.user_id).await;
+    }
+    super::require_owner(user.clone())?;
+    super::ensure_project_group_exists(connection, Some(group)).await?;
+    Ok(user.role.clone())
+}
+
+pub(super) async fn require_reviewer(
+    connection: &mut SqliteConnection,
+    group: &str,
+    user: &UserSession,
+) -> ApiResult<()> {
+    if matches!(
+        reviewer_role(connection, group, user).await?.as_str(),
+        "owner" | "admin"
+    ) {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "A project administrator must review this deployment",
+    ))
+}
+
 async fn approve(
     headers: HeaderMap,
     State(state): State<AppState>,
     Path((group, release)): Path<(String, String)>,
     Json(input): Json<ApprovalInput>,
 ) -> ApiResult<Json<Value>> {
-    let user = require_auth_with_demo_policy(&headers, &state, true, false).await?;
+    let count = review_release(
+        &state,
+        &headers,
+        &group,
+        &release,
+        input.policy_revision,
+        None,
+    )
+    .await?;
+    Ok(Json(json!({"approval_count":count})))
+}
+
+async fn reject(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((group, release)): Path<(String, String)>,
+    Json(input): Json<RejectInput>,
+) -> ApiResult<StatusCode> {
+    let reason = rejection_reason(&input.reason)?;
+    review_release(
+        &state,
+        &headers,
+        &group,
+        &release,
+        input.policy_revision,
+        Some(reason),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn review_release(
+    state: &AppState,
+    headers: &HeaderMap,
+    group: &str,
+    release: &str,
+    policy_revision: i64,
+    reason: Option<&str>,
+) -> ApiResult<i64> {
+    let user = require_auth_with_demo_policy(headers, state, true, false).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    if user.role != "owner"
-        && (user.role != "member"
-            || project_access::membership(&mut tx, &group, &user.user_id).await? != "admin")
-    {
-        return Err(ApiError::forbidden(
-            "A project administrator must approve this release",
-        ));
-    }
+    require_reviewer(&mut tx, group, &user).await?;
     let rule = sqlx::query(
-        "SELECT s.* FROM release_approval_status s
-         JOIN releases r ON r.id=s.release_id JOIN projects p ON p.id=r.project_id
+        "SELECT s.*,p.name subject,e.name environment_name,r.commit_sha FROM docker_review_decisions s
+         JOIN releases r ON r.id=s.release_id JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=s.environment_id
          WHERE s.release_id=? AND s.group_id=? AND p.status!='pending_deletion'
            AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=s.environment_id)",
     )
-    .bind(&release)
-    .bind(&group)
+    .bind(release)
+    .bind(group)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("Release not found in this project"))?;
     let revision: i64 = rule.get("approval_revision");
     if rule.get::<String, _>("status") != "ready"
         || rule.get::<i64, _>("required_reviewers") == 0
-        || revision != input.policy_revision
+        || revision != policy_revision
     {
         return Err(ApiError::conflict(
             "The release or approval rule changed. Refresh and review it again.",
@@ -158,39 +241,103 @@ async fn approve(
     }
     if rule.get::<Option<&str>, _>("requested_by") == Some(user.user_id.as_str()) {
         return Err(ApiError::forbidden(
-            "The person who requested the release cannot approve it",
+            "The person who requested the release cannot review it",
         ));
     }
-    let inserted = sqlx::query(
-        "INSERT INTO release_approvals(release_id,reviewer_id,policy_revision,created_at)
-         VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
-    )
-    .bind(&release)
-    .bind(&user.user_id)
-    .bind(revision)
-    .bind(Utc::now().to_rfc3339())
-    .execute(&mut *tx)
-    .await?;
-    if inserted.rows_affected() != 0 {
-        audit(
-            &mut *tx,
-            "user",
-            Some(&user.user_id),
-            "deployment_approval.approve",
-            "release",
-            Some(&release),
-            "success",
-            json!({"group_id":group,"policy_revision":revision}),
+    let (action, inserted) = if reason.is_some() {
+        let inserted = sqlx::query("INSERT INTO deployment_rejections(docker_release_id) VALUES (?) ON CONFLICT DO NOTHING")
+            .bind(release).execute(&mut *tx).await?;
+        ("deployment_approval.reject", inserted)
+    } else {
+        if rule.get::<bool, _>("approval_rejected") {
+            return Err(ApiError::conflict(
+                "Deployment was rejected. Request a fresh review.",
+            ));
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO release_approvals(release_id,reviewer_id,policy_revision,created_at)
+             VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
         )
+        .bind(release)
+        .bind(&user.user_id)
+        .bind(revision)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&mut *tx)
         .await?;
+        ("deployment_approval.approve", inserted)
+    };
+    if inserted.rows_affected() != 0 {
+        audit(&mut *tx, "user", Some(&user.user_id), action, "release", Some(release), "success", json!({
+            "group_id":group,"policy_revision":revision,"reason":reason,
+            "subject":rule.get::<&str,_>("subject"),"environment":rule.get::<&str,_>("environment_name"),"revision":rule.get::<&str,_>("commit_sha")
+        })).await?;
     }
     let count: i64 =
         sqlx::query_scalar("SELECT approval_count FROM release_approval_status WHERE release_id=?")
-            .bind(&release)
+            .bind(release)
             .fetch_one(&mut *tx)
             .await?;
     tx.commit().await?;
-    Ok(Json(json!({"approval_count":count})))
+    Ok(count)
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    before: Option<i64>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct HistoryEntry {
+    id: i64,
+    action: String,
+    actor: Option<String>,
+    target_id: String,
+    subject: Option<String>,
+    environment: Option<String>,
+    revision: Option<String>,
+    reason: Option<String>,
+    created_at: String,
+}
+
+async fn history(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(group): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> ApiResult<Json<Value>> {
+    const PAGE_SIZE: usize = 30;
+    let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
+    let mut tx = state.db.begin().await?;
+    reviewer_role(&mut tx, &group, &user).await?;
+    let mut entries = sqlx::query_as::<_, HistoryEntry>(
+        "SELECT a.id,a.action,u.username actor,a.target_id,a.created_at,
+                COALESCE(json_extract(a.detail_json,'$.subject'),p.name,k.application) subject,
+                COALESCE(json_extract(a.detail_json,'$.environment'),e.name,ke.name) environment,
+                COALESCE(json_extract(a.detail_json,'$.revision'),r.commit_sha,k.manifest_hash) revision,
+                CASE WHEN a.action IN ('deployment_approval.reject','kubernetes_approval.reject')
+                    THEN json_extract(a.detail_json,'$.reason') END reason
+         FROM audit_events a LEFT JOIN users u ON a.actor_type='user' AND u.id=a.actor_id
+         LEFT JOIN releases r ON a.target_type='release' AND r.id=a.target_id
+              AND EXISTS(SELECT 1 FROM projects p WHERE p.id=r.project_id AND p.group_id=?1)
+         LEFT JOIN projects p ON p.id=r.project_id
+         LEFT JOIN environments e ON e.id=r.environment_id
+         LEFT JOIN kubernetes_deployment_requests k ON a.target_type='kubernetes_deployment_request' AND k.id=a.target_id
+              AND EXISTS(SELECT 1 FROM environments e JOIN projects p ON p.id=e.project_id
+                         WHERE e.id=k.environment_id AND p.group_id=?1)
+         LEFT JOIN environments ke ON ke.id=k.environment_id
+         WHERE json_extract(a.detail_json,'$.group_id')=?1 AND a.id<?2 AND a.target_id IS NOT NULL
+           AND a.action IN ('deployment_approval.approve','deployment_approval.reject','deployment_approval.renew',
+                             'kubernetes_approval.request','kubernetes_approval.approve','kubernetes_approval.reject','kubernetes_approval.apply')
+         ORDER BY a.id DESC LIMIT ?3",
+    ).bind(&group).bind(query.before.unwrap_or(i64::MAX)).bind((PAGE_SIZE+1) as i64).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let next = if entries.len() > PAGE_SIZE {
+        entries.truncate(PAGE_SIZE);
+        entries.last().map(|entry| entry.id)
+    } else {
+        None
+    };
+    Ok(Json(json!({"items":entries,"next_before":next})))
 }
 
 async fn renew(
@@ -200,11 +347,12 @@ async fn renew(
 ) -> ApiResult<StatusCode> {
     let owner = require_auth(&headers, &state, true).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let policy: i64 = sqlx::query_scalar(
-        "SELECT e.approval_revision FROM release_approval_status s
+    let renewal = sqlx::query(
+        "SELECT e.approval_revision,p.name subject,e.name environment_name,r.commit_sha FROM docker_review_decisions s
+         JOIN releases r ON r.id=s.release_id
          JOIN environments e ON e.id=s.environment_id JOIN projects p ON p.id=e.project_id
          WHERE s.release_id=? AND s.group_id=? AND s.status='ready' AND s.required_reviewers>0
-           AND s.approval_expired AND e.runtime_engine='docker' AND p.status!='pending_deletion'
+           AND (s.approval_expired OR s.approval_rejected) AND e.runtime_engine='docker' AND p.status!='pending_deletion'
            AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id)",
     )
     .bind(&release)
@@ -212,15 +360,19 @@ async fn renew(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| {
-        ApiError::conflict("Only a ready release with expired approval can be renewed")
+        ApiError::conflict("Only a ready release with expired or rejected approval can be renewed")
     })?;
+    sqlx::query("DELETE FROM deployment_rejections WHERE docker_release_id=?")
+        .bind(&release)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM docker_approval_renewals WHERE release_id=?")
         .bind(&release)
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO docker_approval_renewals(release_id,policy_revision) VALUES (?,?)")
         .bind(&release)
-        .bind(policy)
+        .bind(renewal.get::<i64, _>("approval_revision"))
         .execute(&mut *tx)
         .await?;
     audit(
@@ -231,7 +383,7 @@ async fn renew(
         "release",
         Some(&release),
         "success",
-        json!({"group_id":group}),
+        json!({"group_id":group,"subject":renewal.get::<&str,_>("subject"),"environment":renewal.get::<&str,_>("environment_name"),"revision":renewal.get::<&str,_>("commit_sha")}),
     )
     .await?;
     tx.commit().await?;

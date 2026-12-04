@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { formatTime } from '../lib/utils'
+import { RejectDeploymentDialog } from './reject-deployment-dialog'
 import { api } from '../lib/api'
 import { Button, Card, Dialog, ErrorState, LoadingState } from './ui'
 
@@ -13,11 +14,12 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
   const [notice, setNotice] = useState('')
   const requests = useQuery({ queryKey: key, queryFn: () => api(path), refetchInterval: 10_000 })
   const change = useMutation({
-    mutationFn: ({ request, operation }) => api(`${path}/${encodeURIComponent(request.id)}/${operation}`, { method: 'POST' }),
+    mutationFn: ({ request, operation, reason }) => api(`${path}/${encodeURIComponent(request.id)}/${operation}`, { method: 'POST', body: reason ? { reason } : undefined }),
     onSuccess: async (_result, { operation }) => {
       await client.invalidateQueries({ queryKey: key })
+      void client.invalidateQueries({ queryKey: ['approval-history', groupId] })
       setAction(null)
-      setNotice(operation === 'approve' ? 'Approval recorded.' : 'Kubernetes deployment queued.')
+      setNotice(operation === 'approve' ? 'Approval recorded.' : operation === 'reject' ? 'Deployment rejected.' : 'Kubernetes deployment queued.')
     },
   })
   function close() {
@@ -38,7 +40,7 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
           <h3 className="break-all font-semibold">{request.application} / {request.environment_name}</h3>
           <p className="break-all text-sm text-muted">{request.cluster_name} / {request.namespace}</p>
         </div>
-        {request.approval_expired ? <span className="text-sm font-medium text-warning">Approval expired</span> :
+        {request.approval_expired || request.approval_rejected ? <span className="text-sm font-medium text-warning">{request.approval_rejected ? 'Deployment rejected' : 'Approval expired'}</span> :
           <div className="text-sm tabular-nums text-muted">
             <p>{request.approval_count} of {request.required_reviewers} approvals</p>
             {request.approval_expires_at && <p className="text-xs">Expires {formatTime(request.approval_expires_at * 1000)}</p>}
@@ -58,13 +60,18 @@ export function KubernetesApprovals({ groupId, canResubmit }) {
         </dl>
       </details>
       <div className="flex flex-wrap items-center gap-2">
-        {request.approval_expired && canResubmit && <Link className="text-sm font-medium text-accent-strong underline" to={`/clusters?plan=true&environment=${encodeURIComponent(request.environment_id)}`}>Open planner to resubmit</Link>}
-        {!request.approval_expired && request.approved && <span className="text-sm text-muted">You approved</span>}
+        {(request.approval_expired || request.approval_rejected) && canResubmit && <Link className="text-sm font-medium text-accent-strong underline" to={`/clusters?plan=true&environment=${encodeURIComponent(request.environment_id)}`}>Open planner to resubmit</Link>}
+        {request.queued && !request.approval_rejected && <span className="text-sm text-muted">Apply queued</span>}
+        {!request.approval_expired && !request.approval_rejected && request.approved && <span className="text-sm text-muted">You approved</span>}
         {request.can_approve && <Button size="sm" variant="secondary" onClick={() => setAction({ request, operation: 'approve' })}>Approve plan</Button>}
+        {request.can_reject && <Button size="sm" variant="secondary" onClick={() => setAction({ request, operation: 'reject' })}>Reject plan</Button>}
         {request.can_apply && <Button size="sm" onClick={() => setAction({ request, operation: 'apply' })}>Apply approved plan</Button>}
       </div>
     </Card>)}
-    {action && <Dialog open title={action.operation === 'approve' ? 'Approve Kubernetes plan?' : 'Apply approved Kubernetes plan?'}
+    {action?.operation === 'reject' && <RejectDeploymentDialog
+      target={`${action.request.application} / ${action.request.environment_name} on ${action.request.cluster_name}`}
+      pending={change.isPending} error={change.error} onClose={close} onReject={(reason) => change.mutate({ ...action, reason })} />}
+    {action && action.operation !== 'reject' && <Dialog open title={action.operation === 'approve' ? 'Approve Kubernetes plan?' : 'Apply approved Kubernetes plan?'}
       onClose={close}
       description={`${action.request.application} / ${action.request.environment_name} on ${action.request.cluster_name}`}
       actions={<>

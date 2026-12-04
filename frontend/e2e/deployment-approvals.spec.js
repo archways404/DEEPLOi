@@ -5,6 +5,7 @@ test('the owner can require approvals and a project admin can review before prom
   let required = 0
   let approvals = 0
   let expired = false
+  let rejected = false
   const environment = { id: 'prod', name: 'Production', project_name: 'Alpha source', runtime_engine: 'docker', branch_pattern: 'main' }
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/api'.length)
@@ -21,8 +22,8 @@ test('the owner can require approvals and a project admin can review before prom
       recent_releases: [{
         id: 'ready', project_id: 'a', project_name: 'Alpha source', environment_name: 'Production',
         commit_sha: 'abc1234', created_at: '2026-01-01T10:00:00Z', status: 'ready',
-        required_reviewers: required, approval_count: approvals, approved: approvals > 0, approval_expired: expired,
-        policy_revision: 1, can_approve: required > 0 && !expired, can_promote: approvals >= required && !expired,
+        required_reviewers: required, approval_count: approvals, approved: approvals > 0, approval_expired: expired, approval_rejected: rejected,
+        policy_revision: 1, can_approve: required > 0 && !expired && !rejected, can_reject: required > 0 && !expired && !rejected, can_promote: approvals >= required && !expired && !rejected,
       }],
     } })
     if (path.endsWith('/approval-rule')) {
@@ -34,6 +35,20 @@ test('the owner can require approvals and a project admin can review before prom
       approvals = 0
       expired = false
       return route.fulfill({ status: 204 })
+    }
+    if (path.endsWith('/reject-approval')) {
+      expect(route.request().postDataJSON()).toEqual({ policy_revision: 1, reason: 'Missing smoke test' })
+      rejected = true
+      return route.fulfill({ status: 204 })
+    }
+    if (path.endsWith('/approval-history')) {
+      const before = new URL(route.request().url()).searchParams.get('before')
+      const entry = { actor: 'admin', target_id: 'ready', subject: 'Alpha source', environment: 'Production', revision: 'abc1234', created_at: '2026-01-01T10:00:00Z' }
+      return route.fulfill({ json: before ? {
+        items: [{ ...entry, id: 1, action: 'deployment_approval.approve' }], next_before: null,
+      } : {
+        items: [{ ...entry, id: 2, action: 'deployment_approval.reject', reason: 'Missing smoke test' }], next_before: 2,
+      } })
     }
     if (path.endsWith('/approval')) {
       expect(route.request().postDataJSON()).toEqual({ policy_revision: 1 })
@@ -72,4 +87,20 @@ test('the owner can require approvals and a project admin can review before prom
   await expect(page.getByRole('button', { name: 'Promote release' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Request fresh approval' }).click()
   await expect(page.getByText('0 of 1 approvals')).toBeVisible()
+
+  owner = false
+  await page.reload()
+  await page.getByRole('button', { name: 'Reject release' }).click()
+  const rejection = page.getByRole('dialog')
+  await expect(rejection.getByRole('button', { name: 'Reject deployment' })).toBeDisabled()
+  await rejection.getByLabel('Reason for rejection').fill('Missing smoke test')
+  await rejection.getByRole('button', { name: 'Reject deployment' }).click()
+  await expect(page.getByText('Deployment rejected', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approve release' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Approval history', exact: true }).click()
+  const history = page.getByRole('list', { name: 'Deployment review activity' })
+  await expect(history.getByText('Missing smoke test')).toBeVisible()
+  await expect(history.getByText('admin')).toBeVisible()
+  await page.getByRole('button', { name: 'Load older activity' }).click()
+  await expect(history.getByText('Docker/Compose release approved')).toBeVisible()
 })

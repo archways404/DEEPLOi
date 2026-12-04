@@ -1531,6 +1531,226 @@ spec:
     }
 
     #[tokio::test]
+    async fn review_veto_stops_queued_work_and_keeps_project_history() {
+        let (_directory, state) = fixture(false).await;
+        let app = crate::api::router(state.clone());
+        let db = &state.db;
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','',''),('admin','admin','','member','',''),
+                      ('operator','operator','','member','',''),('viewer','viewer','','member','',''),('other','other','','member','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('alpha','Alpha','',''),('beta','Beta','','');
+             INSERT INTO project_memberships VALUES ('alpha','admin','admin'),('alpha','operator','operator'),
+                ('alpha','viewer','viewer'),('beta','other','admin');
+             INSERT INTO clusters(id,name,provider,server_url,status,created_at,updated_at)
+                VALUES ('cluster','Lab','kubernetes','https://cluster.invalid','connected','','');
+             INSERT INTO projects(id,group_id,slug,name,created_at,updated_at)
+                VALUES ('a','alpha','app','Source','','');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,required_reviewers,
+                                      runtime_engine,cluster_id,kubernetes_namespace)
+                VALUES ('docker','a','Docker prod','docker','main','','',1,'docker',NULL,NULL),
+                       ('kube','a','Kubernetes prod','kube','main','','',1,'kubernetes','cluster','production');
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at,requested_by)
+                VALUES ('release','a','docker','abcdef','main','operator','manual','ready',1,'{}','','','operator');",
+        ).execute(db).await.unwrap();
+        async fn actor(state: &AppState, id: &str) -> Session {
+            let (token, csrf) = crate::api::create_session(state, id).await.unwrap();
+            Session {
+                cookie: format!("deplj_session={token}"),
+                csrf,
+            }
+        }
+
+        let owner = actor(&state, "owner").await;
+        let admin = actor(&state, "admin").await;
+        let operator = actor(&state, "operator").await;
+        let viewer = actor(&state, "viewer").await;
+        let other = actor(&state, "other").await;
+        let release = "/project-groups/alpha/releases/release";
+        let approve = format!("{release}/approval");
+        let deploy = format!("{release}/promote");
+        let reject = format!("{release}/reject-approval");
+        let vote = json!({"policy_revision":0});
+        let veto = json!({"policy_revision":0,"reason":"  Missing smoke test  "});
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&admin), vote.clone())
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let (status, queued, _) =
+            request(&app, "POST", &deploy, Some(&operator), Value::Null).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(
+            request(&app, "POST", &reject, Some(&viewer), veto.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", &reject, Some(&other), veto.clone())
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &reject,
+                Some(&owner),
+                json!({"policy_revision":0,"reason":" "})
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                request(&app, "POST", &reject, Some(&owner), veto.clone())
+                    .await
+                    .0,
+                StatusCode::NO_CONTENT
+            );
+        }
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&admin), vote).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&app, "POST", &deploy, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        jobs::run_one(&state, "veto-test").await.unwrap();
+        let rejected: bool = sqlx::query_scalar(
+            "SELECT json_extract(metadata_json,'$.approval_rejected') FROM job_events WHERE job_id=? AND event_type='approval_required'",
+        )
+        .bind(queued["job_id"].as_str().unwrap())
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert!(rejected);
+        let renew = format!("{release}/renew-approval");
+        assert_eq!(
+            request(&app, "POST", &renew, Some(&owner), Value::Null)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(&app, "POST", &deploy, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        let revision: i64 = sqlx::query_scalar(
+            "SELECT approval_revision FROM release_approval_status WHERE release_id='release'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &approve,
+                Some(&admin),
+                json!({"policy_revision":revision})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+
+        let manifest = format!(
+            "apiVersion: deplj.io/v1alpha1
+kind: Application
+metadata: {{name: app, namespace: production}}
+spec:
+  services:
+    - name: web
+      role: stateless
+      image: nginx@sha256:{}
+",
+            "a".repeat(64),
+        );
+        let submit_path = "/clusters/cluster/applications/apply";
+        let submit = json!({"manifest":manifest,"environment_id":"kube"});
+        let (_, plan, _) = request(&app, "POST", submit_path, Some(&owner), submit.clone()).await;
+        let id = plan["approval_id"].as_str().unwrap();
+        let base = format!("/project-groups/alpha/kubernetes-approvals/{id}");
+        let approve = format!("{base}/approve");
+        let deploy = format!("{base}/apply");
+        let reject = format!("{base}/reject");
+        let reason = json!({"reason":"Wrong maintenance window"});
+        assert_eq!(
+            request(&app, "POST", &reject, Some(&owner), reason.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request(&app, "POST", &approve, Some(&admin), Value::Null)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(&app, "POST", &deploy, Some(&operator), Value::Null)
+                .await
+                .0,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            request(&app, "POST", &reject, Some(&admin), reason).await.0,
+            StatusCode::NO_CONTENT
+        );
+        jobs::run_one(&state, "veto-test").await.unwrap();
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM kubernetes_applications WHERE environment_id='kube'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(status, "approval_blocked");
+        let (_, new_plan, _) = request(&app, "POST", submit_path, Some(&owner), submit).await;
+        assert_ne!(plan["approval_id"], new_plan["approval_id"]);
+
+        // Decisions are readable by a project Viewer, even after the original release is gone.
+        sqlx::query("DELETE FROM releases WHERE id='release'")
+            .execute(db)
+            .await
+            .unwrap();
+        let history = "/project-groups/alpha/approval-history";
+        let (status, result, _) = request(&app, "GET", history, Some(&viewer), Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let entries = result["items"].as_array().unwrap();
+        let rejected: Vec<_> = entries
+            .iter()
+            .filter(|row| row["action"].as_str().unwrap().ends_with(".reject"))
+            .collect();
+        assert_eq!(rejected.len(), 2);
+        assert_eq!(rejected[0]["reason"], "Wrong maintenance window");
+        assert_eq!(rejected[0]["actor"], "admin");
+        assert_eq!(rejected[1]["reason"], "Missing smoke test");
+        assert_eq!(rejected[1]["subject"], "Source");
+        assert_eq!(rejected[1]["environment"], "Docker prod");
+        assert!(
+            entries
+                .iter()
+                .any(|row| row["action"] == "deployment_approval.approve")
+        );
+        assert_eq!(
+            request(&app, "GET", history, Some(&other), Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
     async fn invitations_are_unavailable_in_public_demo() {
         let (_directory, state) = fixture(true).await;
         let app = crate::api::router(state);

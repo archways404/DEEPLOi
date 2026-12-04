@@ -1473,7 +1473,7 @@ export function ReleaseDetailPage() {
     job_events: jobEvents,
     pipeline = { stages: [], active_stage: null, status: release.status },
   } = query.data;
-  const awaitingApprovals = release.approval_expired || release.approval_count < release.required_reviewers;
+  const awaitingApprovals = release.approval_rejected || release.approval_expired || release.approval_count < release.required_reviewers;
   const activeStage =
     pipeline.stages.find((stage) => stage.id === pipeline.active_stage) ||
     pipeline.stages.find((stage) => stage.state === "running") ||
@@ -1532,9 +1532,9 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
-      {release.status === "ready" && release.required_reviewers > 0 && (
+      {release.status === "ready" && (release.required_reviewers > 0 || release.approval_rejected) && (
         <Card className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm">{release.approval_expired ? "Deployment approval expired." : `${release.approval_count} of ${release.required_reviewers} deployment approvals recorded`}</p>
+          <p className="text-sm">{release.approval_rejected ? "Deployment rejected." : release.approval_expired ? "Deployment approval expired." : `${release.approval_count} of ${release.required_reviewers} deployment approvals recorded`}</p>
           {release.group_id && <Link className="text-sm font-semibold text-accent-strong underline" to={`/projects/groups/${release.group_id}#project-releases`}>Open project approvals</Link>}
         </Card>
       )}

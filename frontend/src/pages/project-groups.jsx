@@ -6,6 +6,8 @@ import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
 import { api, queries } from '../lib/api'
 import { KubernetesApprovals } from '../components/kubernetes-approvals'
+import { ApprovalHistory } from '../components/approval-history'
+import { RejectDeploymentDialog } from '../components/reject-deployment-dialog'
 import { ProjectAccess } from '../components/project-access'
 import { ProjectK3s } from '../components/project-k3s'
 import { ScopedVariables } from '../components/scoped-variables'
@@ -134,6 +136,8 @@ export function ProjectGroupPage() {
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['project-groups', groupId], queryFn: () => queries.projectGroup(groupId), refetchInterval: 20_000 })
   const sources = useQuery({ queryKey: ['projects'], queryFn: queries.projects, enabled: canManage })
+  const [showHistory, setShowHistory] = useState(false)
+  const [rejection, setRejection] = useState(null)
   const [showAccess, setShowAccess] = useState(false)
   const [approval, setApproval] = useState(null)
   const [ruleEnvironment, setRuleEnvironment] = useState(null)
@@ -168,6 +172,7 @@ export function ProjectGroupPage() {
     }),
     onSuccess: async () => {
       await query.refetch()
+      void client.invalidateQueries({ queryKey: ['approval-history', groupId] })
       setApproval(null)
     },
   })
@@ -183,11 +188,27 @@ export function ProjectGroupPage() {
     promote.reset()
   }
 
+  const reject = useMutation({
+    mutationFn: (reason) => api(`/project-groups/${encodeURIComponent(groupId)}/releases/${encodeURIComponent(rejection.id)}/reject-approval`, {
+      body: { policy_revision: rejection.policy_revision, reason },
+    }),
+    onSuccess: async () => {
+      await query.refetch()
+      void client.invalidateQueries({ queryKey: ['approval-history', groupId] })
+      setRejection(null)
+    },
+  })
+  function closeRejection() {
+    setRejection(null)
+    reject.reset()
+  }
+
   const renewApproval = useMutation({
     mutationFn: (id) => api(`/project-groups/${encodeURIComponent(groupId)}/releases/${encodeURIComponent(id)}/renew-approval`, { method: 'POST' }),
     onSuccess: async () => {
       setQueued(null)
       await query.refetch()
+      void client.invalidateQueries({ queryKey: ['approval-history', groupId] })
     },
   })
   const projectLoaded = query.isSuccess
@@ -214,7 +235,8 @@ export function ProjectGroupPage() {
           {role && <p className="mt-2 text-sm font-medium capitalize text-accent-strong">{role}</p>}
           {project.description && <p className="mt-2 max-w-[70ch] break-words text-sm text-muted">{project.description}</p>}
         </div>
-        {canManageAccess && <div className="flex flex-wrap gap-2">
+        {!demo && <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" aria-expanded={showHistory} aria-controls="approval-history-panel" onClick={() => setShowHistory(!showHistory)}>Approval history</Button>
           {canManageAccess && <Button variant="secondary" aria-expanded={showAccess} aria-controls="project-access-panel" onClick={() => setShowAccess(!showAccess)}>Project access</Button>}
           {canManage && <>
           <Button variant="secondary" onClick={() => setEditing(true)}>Project settings</Button>
@@ -227,6 +249,10 @@ export function ProjectGroupPage() {
     <div id="project-variable-panel" hidden={!showVariables}>
       {showVariables && <ScopedVariables scope="project-group" ownerId={groupId} title="Project variables" />}
     </div>
+
+    {!demo && <div id="approval-history-panel" hidden={!showHistory}>
+      {showHistory && <ApprovalHistory key={groupId} groupId={groupId} />}
+    </div>}
 
     {canManageAccess && <div id="project-access-panel" hidden={!showAccess}>
       {showAccess && <ProjectAccess key={groupId} groupId={groupId} installationOwner={canManage} />}
@@ -299,15 +325,15 @@ export function ProjectGroupPage() {
             <Status value={release.status} />
           </>
           const row = 'flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-3'
-          const protectedRelease = release.status === 'ready' && release.required_reviewers > 0
+          const protectedRelease = release.status === 'ready' && (release.required_reviewers > 0 || release.approval_rejected)
           const detail = `/projects/${release.project_id}/releases/${release.id}`
           if (!member && !protectedRelease) return <Link className={`${row} hover:bg-surface-raised`} key={release.id} to={detail}>{content}</Link>
           return <div className={row} key={release.id}>{content}
             <div className="flex flex-wrap items-center gap-2">
               {protectedRelease && <>
-                {release.approval_expired ? <>
-                  <span className="text-xs font-medium text-warning">Approval expired</span>
-                  {canManage && <Button size="sm" variant="secondary" disabled={renewApproval.isPending}
+                {release.approval_expired || release.approval_rejected ? <>
+                  <span className="text-xs font-medium text-warning">{release.approval_rejected ? 'Deployment rejected' : 'Approval expired'}</span>
+                  {canManage && release.required_reviewers > 0 && <Button size="sm" variant="secondary" disabled={renewApproval.isPending}
                     onClick={() => renewApproval.mutate(release.id)}>Request fresh approval</Button>}
                 </> : <>
                   <span className="text-xs text-muted">{release.approval_count} of {release.required_reviewers} approvals</span>
@@ -315,6 +341,7 @@ export function ProjectGroupPage() {
                   {(canManage || role === 'admin') && !release.approved && !release.can_approve && <span className="text-xs text-muted">Another reviewer must approve</span>}
                   {release.approved ? <span className="text-xs text-muted">You approved</span> :
                     release.can_approve && <Button size="sm" variant="secondary" onClick={() => setApproval(release)}>Approve release</Button>}
+                  {release.can_reject && <Button size="sm" variant="secondary" onClick={() => setRejection(release)}>Reject release</Button>}
                 </>}
                 {!member && <Link className={linkClass} to={detail}>Release details</Link>}
               </>}
@@ -344,6 +371,8 @@ export function ProjectGroupPage() {
       </>}>
       {review.error && <ErrorState error={review.error} />}
     </Dialog>}
+    {rejection && <RejectDeploymentDialog target={`${rejection.project_name} / ${rejection.environment_name} / ${shortSha(rejection.commit_sha)}`}
+      pending={reject.isPending} error={reject.error} onClose={closeRejection} onReject={(reason) => reject.mutate(reason)} />}
     {editing && <ProjectGroupForm project={project} onClose={closeSettings} onSaved={closeSettings} />}
   </div>
 }

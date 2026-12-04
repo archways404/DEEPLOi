@@ -3016,10 +3016,10 @@ async fn apply_kubernetes_plan(
     if let Some((group, request)) = &approved_request {
         kubernetes_approvals::authorize_apply(&mut transaction, group, &user).await?;
         let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM kubernetes_deployment_review_status
+            "SELECT EXISTS(SELECT 1 FROM kubernetes_review_decisions
              WHERE id=? AND group_id=? AND environment_id=? AND manifest_hash=? AND branch_review_id IS ?
                AND base_job_id IS ? AND job_id IS NULL AND superseded_at IS NULL
-               AND required_reviewers>0 AND NOT approval_expired AND policy_revision=approval_revision AND approval_count>=required_reviewers)",
+               AND required_reviewers>0 AND NOT approval_expired AND NOT approval_rejected AND policy_revision=approval_revision AND approval_count>=required_reviewers)",
         ).bind(request).bind(group).bind(&environment_id).bind(hash).bind(&branch_review_id).bind(&base_job)
             .fetch_one(&mut *transaction).await?;
         if !valid || protected.is_none() {
@@ -5922,10 +5922,10 @@ async fn recent_project_releases<'a>(
            JOIN environments e ON e.id=r.environment_id AND e.project_id=p.id
            LEFT JOIN project_groups g ON g.id=p.group_id WHERE (?1 IS NULL OR p.group_id=?1)
          )
-         SELECT c.*,s.approval_count,s.approval_revision,s.expires_at,s.approval_expired,
+         SELECT c.*,s.approval_count,s.approval_revision,s.expires_at,s.approval_expired,s.approval_rejected,
                 EXISTS(SELECT 1 FROM release_approvals a WHERE a.release_id=c.id AND a.policy_revision=s.approval_revision AND a.reviewer_id=?2) approved
-         FROM candidates c JOIN release_approval_status s ON s.release_id=c.id
-         WHERE c.position<=8 OR (?1 IS NOT NULL AND c.regular AND c.required_reviewers>0 AND c.status='ready')
+         FROM candidates c JOIN docker_review_decisions s ON s.release_id=c.id
+         WHERE c.position<=8 OR (?1 IS NOT NULL AND c.regular AND (c.required_reviewers>0 OR s.approval_rejected) AND c.status='ready')
          ORDER BY c.position",
     )
     .bind(group_id)
@@ -5939,6 +5939,13 @@ async fn recent_project_releases<'a>(
             let required = row.get::<i64, _>("required_reviewers");
             let count = row.get::<i64, _>("approval_count");
             let expired = ready && row.get::<bool, _>("approval_expired");
+            let rejected = row.get::<bool, _>("approval_rejected");
+            let can_review = ready
+                && !expired
+                && !rejected
+                && required > 0
+                && reviewer.is_some()
+                && reviewer != row.get::<Option<&str>, _>("requested_by");
             json!({
                 "id":row.get::<String,_>("id"),
                 "commit_sha":row.get::<String,_>("commit_sha"),
@@ -5949,15 +5956,16 @@ async fn recent_project_releases<'a>(
                 "group_id":row.get::<Option<String>,_>("group_id"),
                 "group_name":row.get::<Option<String>,_>("group_name"),
                 "environment_name":row.get::<String,_>("environment_name"),
-                "can_promote":ready && !expired && count >= required,
+                "can_promote":ready && !expired && !rejected && count >= required,
                 "required_reviewers":required,
                 "approval_count":count,
                 "policy_revision":row.get::<i64,_>("approval_revision"),
                 "approved":row.get::<bool,_>("approved"),
                 "approval_expired":expired,
+                "approval_rejected":rejected,
                 "approval_expires_at":row.get::<Option<i64>,_>("expires_at"),
-                "can_approve":ready && !expired && required > 0 && reviewer.is_some()
-                    && reviewer != row.get::<Option<&str>,_>("requested_by"),
+                "can_approve":can_review,
+                "can_reject":can_review,
             })
         })
         .collect())
@@ -7723,10 +7731,11 @@ async fn get_release(
     let branch_preview: bool = row.get("branch_preview");
     let mut release = release_json(row);
     release["branch_preview"] = json!(branch_preview);
-    let review: Option<(i64, i64, Option<String>, bool)> = sqlx::query_as(
-        "SELECT required_reviewers,approval_count,group_id,approval_expired FROM release_approval_status WHERE release_id=?",
+    let review: Option<(i64, i64, Option<String>, bool, bool)> = sqlx::query_as(
+        "SELECT required_reviewers,approval_count,group_id,approval_expired,approval_rejected FROM docker_review_decisions WHERE release_id=?",
     ).bind(&id).fetch_optional(&state.db).await?;
-    if let Some((required, count, group, expired)) = review {
+    if let Some((required, count, group, expired, rejected)) = review {
+        release["approval_rejected"] = json!(rejected);
         release["approval_expired"] = json!(expired);
         release["required_reviewers"] = json!(required);
         release["approval_count"] = json!(count);
@@ -7917,10 +7926,15 @@ async fn enqueue_promotion(
             "Only a healthy ready release can be promoted",
         ));
     }
-    let (approved, expired, revision, timed): (bool,bool,i64,bool) = sqlx::query_as(
-        "SELECT approval_count>=required_reviewers,approval_expired,approval_revision,expires_at IS NOT NULL
-         FROM release_approval_status WHERE release_id=?",
+    let (approved, expired, rejected, revision, review_required): (bool,bool,bool,i64,bool) = sqlx::query_as(
+        "SELECT approval_count>=required_reviewers,approval_expired,approval_rejected,approval_revision,(expires_at IS NOT NULL OR required_reviewers>0)
+         FROM docker_review_decisions WHERE release_id=?",
     ).bind(id).fetch_one(&mut *connection).await?;
+    if rejected {
+        return Err(ApiError::conflict(
+            "Deployment was rejected. Request a fresh review.",
+        ));
+    }
     if expired {
         return Err(ApiError::conflict(
             "Deployment approval expired. Request a fresh review.",
@@ -7934,7 +7948,7 @@ async fn enqueue_promotion(
     let pending: Option<String> = sqlx::query_scalar(
         "SELECT id FROM jobs WHERE job_type='release.promote' AND json_extract(payload_json,'$.release_id')=?
          AND json_extract(payload_json,'$.manual')=1 AND (NOT ? OR json_extract(payload_json,'$.approval_revision')=?) AND status IN ('queued','running','retrying') AND cancellation_requested=0 LIMIT 1",
-    ).bind(id).bind(timed).bind(revision).fetch_optional(&mut *connection).await?;
+    ).bind(id).bind(review_required).bind(revision).fetch_optional(&mut *connection).await?;
     if let Some(job) = pending {
         return Ok(job);
     }
