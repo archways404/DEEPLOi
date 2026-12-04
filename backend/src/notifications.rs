@@ -131,23 +131,38 @@ pub(crate) async fn test_delivery(db: &SqlitePool) -> Result<bool> {
 }
 
 async fn claim(db: &SqlitePool, target: &str, now: i64) -> Result<Option<Delivery>> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "DELETE FROM notification_deliveries AS d
+         WHERE d.target=? AND d.status='pending' AND d.approval_ref IS NOT NULL AND d.next_at<=?
+           AND NOT EXISTS (
+               SELECT 1 FROM pending_approval_notifications n
+               WHERE n.event=d.event AND n.approval_ref=d.approval_ref AND n.approval_revision=d.approval_revision
+           )",
+    )
+    .bind(target)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE notification_deliveries SET status='failed',finished_at=?,last_error='Notification delivery window expired'
          WHERE status='pending' AND target=? AND next_at<=? AND (attempts>=? OR created_at<?)",
     )
-    .bind(now).bind(target).bind(now).bind(MAX_ATTEMPTS).bind(now - EXPIRE_SECONDS).execute(db).await?;
+    .bind(now).bind(target).bind(now).bind(MAX_ATTEMPTS).bind(now - EXPIRE_SECONDS).execute(&mut *tx).await?;
     sqlx::query(
         "DELETE FROM notification_deliveries WHERE id IN (
             SELECT id FROM notification_deliveries WHERE status!='pending' ORDER BY sequence DESC LIMIT -1 OFFSET 200
          )",
     )
-    .execute(db).await?;
-    Ok(sqlx::query_as::<_, Delivery>(
+    .execute(&mut *tx).await?;
+    let delivery = sqlx::query_as::<_, Delivery>(
         "UPDATE notification_deliveries SET attempts=attempts+1,next_at=?
          WHERE id=(SELECT id FROM notification_deliveries WHERE target=? AND status='pending' AND next_at<=? AND attempts<? ORDER BY sequence LIMIT 1)
          RETURNING id,event,subject,scope,path,created_at,status,attempts,last_error",
     )
-    .bind(now + CLAIM_SECONDS).bind(target).bind(now).bind(MAX_ATTEMPTS).fetch_optional(db).await?)
+    .bind(now + CLAIM_SECONDS).bind(target).bind(now).bind(MAX_ATTEMPTS).fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(delivery)
 }
 
 async fn deliver_one(state: &AppState, client: &reqwest::Client, target: &Target) -> Result<bool> {
@@ -294,6 +309,123 @@ mod tests {
                 "backup.database.ready",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn pending_approval_alerts_use_current_rules_and_skip_resolved_work() {
+        let db = database().await;
+        sqlx::raw_sql(
+            "INSERT INTO users(id,username,password_hash,role,created_at,updated_at)
+               VALUES ('owner','owner','','owner','',''),('admin','admin','','member','','');
+             INSERT INTO project_groups(id,name,created_at,updated_at) VALUES ('group','Studio','now','now');
+             INSERT INTO project_memberships VALUES ('group','admin','admin');
+             INSERT INTO projects(id,slug,name,group_id,created_at,updated_at) VALUES ('source','studio','Studio','group','now','now');
+             INSERT INTO clusters(id,name,provider,created_at,updated_at) VALUES ('cluster','Cluster','kubernetes','now','now');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at,runtime_engine,cluster_id,kubernetes_namespace,required_reviewers)
+               VALUES ('docker','source','Production','prod','main','now','now','docker',NULL,NULL,1),
+                      ('kube','source','Kubernetes','kube','main','now','now','kubernetes','cluster','prod',1);
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at)
+               VALUES ('offline','source','docker','a','main','owner','manual','queued',1,'{}','now','now'),
+                      ('candidate','source','docker','b','main','owner','manual','queued',1,'{}','now','now');
+             UPDATE releases SET status='ready' WHERE id='offline';
+             INSERT INTO kubernetes_deployment_requests(id,environment_id,cluster_id,application,namespace,manifest_hash,source_manifest,review_summary_json,requested_by,policy_revision,created_at)
+               VALUES ('old-request','kube','cluster','studio','prod','old-hash','private manifest','{}','owner',0,'now');
+             UPDATE kubernetes_deployment_requests SET superseded_at='now' WHERE id='old-request';",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let now = Utc::now().timestamp();
+        assert!(claim(&db, "receiver", now).await.unwrap().is_none());
+
+        sqlx::raw_sql(
+            "UPDATE releases SET status='active' WHERE id='offline';
+             INSERT INTO notification_target VALUES (1,'receiver');
+             UPDATE releases SET status='ready' WHERE id='candidate';
+             UPDATE releases SET status='ready' WHERE id='candidate';
+             UPDATE environments SET required_reviewers=2,approval_revision=1 WHERE id='docker';
+             INSERT INTO kubernetes_deployment_requests(id,environment_id,cluster_id,application,namespace,manifest_hash,source_manifest,review_summary_json,requested_by,policy_revision,created_at)
+               VALUES ('superseded','kube','cluster','studio','prod','stale-hash','private manifest','{}','owner',0,'now');
+             UPDATE kubernetes_deployment_requests SET superseded_at='now' WHERE id='superseded';
+             INSERT INTO kubernetes_deployment_requests(id,environment_id,cluster_id,application,namespace,manifest_hash,source_manifest,review_summary_json,requested_by,policy_revision,created_at)
+               VALUES ('current','kube','cluster','studio','prod','hash','private manifest','{}','owner',0,'now');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let recorded: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT event,approval_ref,approval_revision FROM notification_deliveries ORDER BY sequence",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            recorded,
+            [
+                (
+                    "deployment.docker.approval_pending".into(),
+                    "candidate".into(),
+                    0
+                ),
+                (
+                    "deployment.docker.approval_pending".into(),
+                    "candidate".into(),
+                    1
+                ),
+                (
+                    "deployment.kubernetes.approval_pending".into(),
+                    "superseded".into(),
+                    0
+                ),
+                (
+                    "deployment.kubernetes.approval_pending".into(),
+                    "current".into(),
+                    0
+                ),
+            ]
+        );
+
+        let docker = claim(&db, "receiver", now).await.unwrap().unwrap();
+        assert_eq!(docker.event, "deployment.docker.approval_pending");
+        assert_eq!(docker.path, "/projects/groups/group#project-releases");
+        assert_eq!(docker.scope.as_deref(), Some("Production"));
+        record_result(&db, &docker, true, Some("Retry".into()), now)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO release_approvals VALUES ('candidate','admin',1,'now'),('candidate','owner',1,'now');",
+        ).execute(&db).await.unwrap();
+        let kube = claim(&db, "receiver", now + 30).await.unwrap().unwrap();
+        assert_eq!(kube.event, "deployment.kubernetes.approval_pending");
+        assert_eq!(kube.path, "/projects/groups/group#kubernetes-approvals");
+        assert_eq!(kube.scope.as_deref(), Some("Kubernetes"));
+        record_result(&db, &kube, true, Some("Retry".into()), now + 30)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO kubernetes_deployment_votes VALUES ('current','admin','now')")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(claim(&db, "receiver", now + 60).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_approval_blocked_kubernetes_job_does_not_send_a_success_alert() {
+        let db = database().await;
+        sqlx::raw_sql(
+            "INSERT INTO notification_target VALUES (1,'receiver');
+             INSERT INTO clusters(id,name,provider,created_at,updated_at) VALUES ('cluster','Cluster','kubernetes','now','now');
+             INSERT INTO jobs(id,job_type,payload_json,idempotency_key,created_at,updated_at)
+               VALUES ('apply','cluster.application.apply','{}','apply-key','now','now');
+             INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,job_id,status,created_at,updated_at)
+               VALUES ('application','cluster','Studio','prod','','hash','apply','approval_blocked','now','now');
+             UPDATE jobs SET status='succeeded' WHERE id='apply';",
+        ).execute(&db).await.unwrap();
+        let delivery = claim(&db, "receiver", Utc::now().timestamp())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.event, "deployment.kubernetes.approval_blocked");
     }
 
     type Requests = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
