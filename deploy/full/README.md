@@ -107,6 +107,80 @@ and that a newly started Pod can read expected data from its restored PVC
 before routing traffic to the replacement. Return the recovery identity to
 offline storage and remove the temporary copy from the host.
 
+## Reviewed native k3s upgrade and rollback
+
+Native Full supports the pinned single-node SQLite upgrade from
+`v1.37.2+k3s1` to `v1.37.3+k3s1`. The bundle carries both binaries with their
+published SHA-256 digests. Maintenance runs as root on the native host and
+requires a cold maintenance window. The review identifies both versions, the
+backup hash, the managed destination, and the expected effects. [K3s manual upgrades](https://docs.k3s.io/upgrades/manual) [K3s SQLite rollback](https://docs.k3s.io/upgrades/roll-back)
+
+Use the bundle matching your installed DEPLj and host-helper binaries. If
+those came from an earlier bundle that included native cold recovery, keep
+its `bin` and `frontend` directories and overlay the maintenance files from
+the newer, trusted bundle. Run these commands from the original bundle
+directory with `/path/to/new-full-bundle` set to the newer one.
+
+```sh
+cp -a /path/to/new-full-bundle/deploy/full/. deploy/full/
+mkdir -p artifacts/upgrades
+cp -a /path/to/new-full-bundle/artifacts/upgrades/. artifacts/upgrades/
+```
+
+1. Use **Test connection** in **Kubernetes** and confirm the managed
+   destination shows one node. Shut down stateful workloads cleanly. Disable
+   all three native services and reboot as in [Create an off-host backup](#create-an-off-host-backup).
+   Create a new cold backup in that boot and verify its SHA-256 off-host.
+2. Copy your private age identity to a protected location on the host for
+   maintenance. Run the upgrade review.
+
+   ```sh
+   sudo python3 -B deploy/full/maintain.py upgrade \
+     --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+   ```
+
+3. Run the same command with `--confirm 'upgrade:REVIEWED_SHA256'`, using the
+   full confirmation from the review. The command replaces the binary,
+   verifies the API, matching Ready node, and core deployments, then starts
+   DEPLj and records the new version. In **Kubernetes**, use **Test
+   connection** on the existing managed destination and check your workloads.
+   Keep the pre-upgrade backup and matching bundle for rollback.
+
+### Roll back a native upgrade
+
+Rollback uses the exact pre-upgrade archive recorded on this host. It rewinds
+Kubernetes state and default local-path volume data to that backup. Save any
+changes you need from after the backup, including data on external storage,
+before proceeding. The current DEPLj database, vault, and owner are
+preserved. Reconcile application or environment changes made in DEPLj after
+the checkpoint with the restored Kubernetes state.
+
+Disable the services and reboot into a cold maintenance window again. Review
+and then confirm with the separate `rollback:<sha256>` shown by review.
+
+```sh
+sudo python3 -B deploy/full/maintain.py rollback \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+sudo python3 -B deploy/full/maintain.py rollback \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age \
+  --confirm 'rollback:REVIEWED_SHA256'
+```
+
+Allow space under `/var/lib` for the staged archive, extracted checkpoint, and
+restored data. Rollback retains the displaced state and runtime directories
+beside their original paths with a `.before-deplj-rollback-*` suffix. After verifying the
+managed connection and workload data, review those copies before reclaiming
+their disk space. Return the recovery identity to offline storage and remove
+the temporary host copy.
+
+The root-owned journal is `/var/lib/deplj-host/native-k3s-transition.json`.
+If the upgrade fails after changes begin, inspect `journalctl -u k3s -u deplj`
+and use reviewed rollback after a cold shutdown. An interrupted rollback can
+be reviewed and confirmed again with the same archive after a cold shutdown.
+After upgrading, fresh-host recovery uses the same maintenance-capable bundle
+and a backup taken on the installed version.
+
+
 ## Run host preflight manually
 
 Build and run the preflight on the intended Linux host:
