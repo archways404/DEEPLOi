@@ -6739,6 +6739,13 @@ fn project_json(row: sqlx::sqlite::SqliteRow) -> Value {
     })
 }
 
+fn repository_write_error(error: sqlx::Error) -> ApiError {
+    if matches!(&error, sqlx::Error::Database(database) if database.is_unique_violation()) {
+        return ApiError::conflict("This source is already attached to a project");
+    }
+    error.into()
+}
+
 async fn create_project(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -6758,7 +6765,7 @@ async fn create_project(
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     ensure_project_group_exists(&mut tx, input.group_id.as_deref()).await?;
     sqlx::query("INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,private,integration_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
-        .bind(&repo_id).bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&now).execute(&mut *tx).await?;
+        .bind(&repo_id).bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&now).execute(&mut *tx).await.map_err(repository_write_error)?;
     sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at,group_id) VALUES (?,?,?,?,?,?,?,'configured',?,?,?)")
         .bind(&project_id).bind(&input.slug).bind(input.name.trim()).bind(&repo_id).bind(input.description.as_deref().unwrap_or("")).bind(&strategy_json).bind(if strategy_json.is_some(){1}else{0}).bind(&now).bind(&now).bind(&input.group_id).execute(&mut *tx).await?;
     if let Some(strategy) = strategy_json {
@@ -6880,7 +6887,7 @@ async fn update_project(
     sqlx::query("UPDATE projects SET name=?,slug=?,description=?,source_strategy_json=?,source_strategy_version=?,updated_at=? WHERE id=?")
         .bind(input.name.trim()).bind(&input.slug).bind(input.description.as_deref().unwrap_or("")).bind(&strategy).bind(version).bind(&now).bind(&id).execute(&mut *tx).await?;
     sqlx::query("UPDATE repositories SET provider=?,owner=?,name=?,clone_url=?,default_branch=?,private=?,integration_id=?,updated_at=? WHERE id=?")
-        .bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&repository_id).execute(&mut *tx).await?;
+        .bind(input.repository.provider.trim()).bind(input.repository.owner.trim()).bind(input.repository.name.trim()).bind(input.repository.clone_url.trim()).bind(input.repository.default_branch.as_deref().unwrap_or("main")).bind(input.repository.private.unwrap_or(false)).bind(&input.repository.integration_id).bind(&now).bind(&repository_id).execute(&mut *tx).await.map_err(repository_write_error)?;
     if strategy_changed && let Some(strategy) = strategy {
         sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES (?,?,?,?,?,?)").bind(Uuid::now_v7().to_string()).bind(&id).bind(version).bind(strategy).bind(&user.user_id).bind(&now).execute(&mut *tx).await?;
     }
