@@ -143,6 +143,59 @@ mod tests {
         assert_eq!(captured.len(), MAX_COMMAND_STREAM_BYTES);
         assert!(truncated);
     }
+
+    #[tokio::test]
+    async fn checkgate_probe_reads_only_the_sdk_snapshot() {
+        use axum::{Json, Router, http::HeaderMap, routing::get};
+
+        let app = Router::new().route("/flags/snapshot", get(|headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer fixture-sdk-key");
+            Json(serde_json::json!([{"key":"sample-feature","is_enabled":true,"rules":[{"private":"discard"}]}]))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let probe = probe_checkgate(&base, Some("fixture-sdk-key")).await;
+        assert!(probe.reachable);
+        assert_eq!(probe.capabilities, ["flags:snapshot:read"]);
+        assert_eq!(probe.detail, "1 flag in the environment snapshot");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn checkgate_probe_rejects_redirects_and_invalid_snapshots() {
+        use axum::{Json, Router, response::Redirect, routing::get};
+
+        let app = Router::new()
+            .route(
+                "/redirect/flags/snapshot",
+                get(|| async { Redirect::temporary("/invalid/flags/snapshot") }),
+            )
+            .route(
+                "/invalid/flags/snapshot",
+                get(|| async { Json(serde_json::json!([{}])) }),
+            )
+            .route(
+                "/oversized/flags/snapshot",
+                get(|| async { "x".repeat(4 * 1024 * 1024 + 1) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (path, expected) in [
+            ("redirect", "redirected the request"),
+            ("invalid", "valid CheckGate flag snapshot"),
+            ("oversized", "exceeded 4 MiB"),
+        ] {
+            let probe = probe_checkgate(&format!("{base}/{path}"), Some("fixture-sdk-key")).await;
+            assert!(!probe.reachable);
+            assert!(probe.capabilities.is_empty());
+            assert!(probe.detail.contains(expected), "{}", probe.detail);
+        }
+        server.abort();
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -150,6 +203,8 @@ pub struct CapabilityProbe {
     pub reachable: bool,
     pub capabilities: Vec<String>,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkgate_environment_id: Option<uuid::Uuid>,
 }
 
 pub async fn probe_http_integration(
@@ -158,6 +213,9 @@ pub async fn probe_http_integration(
     base_url: &str,
     token: Option<&str>,
 ) -> CapabilityProbe {
+    if kind == "checkgate" {
+        return probe_checkgate(base_url, token).await;
+    }
     let endpoint = match kind {
         "nginx_ui" => format!(
             "{}/api/ingresses?owner=deplj",
@@ -185,12 +243,114 @@ pub async fn probe_http_integration(
                 reachable,
                 capabilities,
                 detail: format!("HTTP {code}"),
+                checkgate_environment_id: None,
             }
         }
         Err(error) => CapabilityProbe {
             reachable: false,
             capabilities: vec![],
             detail: error.to_string(),
+            checkgate_environment_id: None,
         },
     }
+}
+
+async fn probe_checkgate(base_url: &str, token: Option<&str>) -> CapabilityProbe {
+    let result = match token.filter(|value| !value.is_empty()) {
+        Some(token) => fetch_checkgate_snapshot(base_url, token, None).await,
+        None => Err("Add a CheckGate environment SDK key"),
+    };
+    match result {
+        Ok(snapshot) => {
+            let count = snapshot.flags.len();
+            let noun = if count == 1 { "flag" } else { "flags" };
+            CapabilityProbe {
+                reachable: true,
+                capabilities: vec!["flags:snapshot:read".into()],
+                detail: format!("{count} {noun} in the environment snapshot"),
+                checkgate_environment_id: snapshot.environment_id,
+            }
+        }
+        Err(detail) => CapabilityProbe {
+            reachable: false,
+            capabilities: vec![],
+            detail: detail.into(),
+            checkgate_environment_id: None,
+        },
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct CheckGateFlag {
+    pub key: String,
+    pub is_enabled: bool,
+}
+
+pub(crate) struct CheckGateSnapshot {
+    pub environment_id: Option<uuid::Uuid>,
+    pub flags: Vec<CheckGateFlag>,
+}
+
+pub(crate) async fn fetch_checkgate_snapshot(
+    base_url: &str,
+    token: &str,
+    expected_environment: Option<uuid::Uuid>,
+) -> Result<CheckGateSnapshot, &'static str> {
+    const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+    const INVALID_SNAPSHOT: &str = "The server did not return a valid CheckGate flag snapshot";
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| "Could not initialize the CheckGate connection test")?;
+    let endpoint = format!("{}/flags/snapshot", base_url.trim_end_matches('/'));
+    let mut response = client
+        .get(endpoint)
+        .header("Accept", "application/json")
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "CheckGate could not be reached. Check the URL and TLS configuration.")?;
+    match response.status().as_u16() {
+        200 => {}
+        300..=399 => return Err("CheckGate redirected the request. Use the final server URL."),
+        400 | 401 | 403 => return Err("CheckGate rejected the key. Use an environment SDK key."),
+        404 => return Err("The CheckGate flag snapshot was not found. Check the server URL."),
+        429 => return Err("CheckGate rate-limited the connection test. Try again later."),
+        _ => return Err("CheckGate did not return a flag snapshot. Try again later."),
+    }
+
+    let environment_id = response
+        .headers()
+        .get("x-checkgate-environment-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    if expected_environment.is_some() && environment_id != expected_environment {
+        return Err("The SDK key did not verify the linked CheckGate environment");
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "The CheckGate flag snapshot could not be read")?
+    {
+        if body.len() + chunk.len() > MAX_SNAPSHOT_BYTES {
+            return Err("The CheckGate flag snapshot exceeded 4 MiB");
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    let mut flags: Vec<CheckGateFlag> =
+        serde_json::from_slice(&body).map_err(|_| INVALID_SNAPSHOT)?;
+    if flags.iter().any(|flag| flag.key.is_empty()) {
+        return Err(INVALID_SNAPSHOT);
+    }
+    flags.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    flags.dedup_by(|a, b| a.key == b.key);
+    Ok(CheckGateSnapshot {
+        environment_id,
+        flags,
+    })
 }

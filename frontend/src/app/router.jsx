@@ -30,6 +30,7 @@ export const router = createBrowserRouter([
     children: [
       { path: '/setup', lazy: page(pages.auth, 'SetupPage') },
       { path: '/login', lazy: page(pages.auth, 'AuthPage') },
+      { path: '/invite', lazy: page(pages.auth, 'InvitationPage') },
       {
         element: <AppLayout />,
         HydrateFallback: LoadingState,

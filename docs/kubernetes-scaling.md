@@ -34,4 +34,15 @@ Stateful and database components remain one-replica StatefulSets with stable PVC
 | Missing resources and foreign ownership block readiness without force | `application_drift_reports_missing_and_foreign_resources` and the browser ownership-conflict scenario |
 | Metrics absence has an explicit degraded state | `cluster_overview_explains_unhealthy_workloads` and the Metrics Server planning browser scenario |
 
-These tests establish the manifest, API, ownership, UI, and observation contracts. They do not replace the separate release gate for a real Metrics Server, sustained load, HPA scale-up, scale-down, metrics loss, or managed-k3s lifecycle. DEPLj must not describe managed automatic scaling as production-ready until those live gates pass.
+The [live autoscaling gate](../deploy/lab/README.md#live-kubernetes-autoscaling)
+uses a disposable k3s cluster with real Metrics Server. Two components
+start at one replica. The test drives sustained CPU load in only one,
+waits for that component to reach three ready replicas, removes the load,
+and waits for the configured scale-down window and return to one replica.
+The control component stays at one replica. Stopping Metrics Server must
+disable the reported automatic scaling capability while leaving fixed scaling
+and workload observation available. The gate then restarts Metrics Server
+and checks that DEPLj detects it again.
+
+Native Full still requires a separate lifecycle acceptance run on a
+supported host, including Metrics Server provisioning and recovery.

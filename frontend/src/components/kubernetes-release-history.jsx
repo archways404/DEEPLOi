@@ -1,3 +1,4 @@
+import { SmokeCheckResult } from './deployment-smoke-check'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../app/providers'
@@ -57,6 +58,7 @@ export function KubernetesReleaseHistory({ clusterId, application }) {
               <p className="text-sm font-semibold">Ready {formatTime(revision.ready_at)}</p>
               <p className="break-all font-mono text-xs text-muted">{revision.commit_sha ? shortSha(revision.commit_sha) : revision.manifest_hash.slice(0, 12)}</p>
               {revision.blocked && <p className="mt-1 text-xs text-muted">{revision.blocked}</p>}
+              <SmokeCheckResult check={revision.smoke_check} />
             </div>
             {!revision.blocked && <Button size="sm" variant="secondary" onClick={() => { rollback.reset(); setSelection(revision) }}>Review rollback</Button>}
           </li>)}

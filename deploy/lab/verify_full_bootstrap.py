@@ -5,7 +5,9 @@ import argparse
 import http.cookiejar
 import ipaddress
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -46,7 +48,7 @@ class FullControlPlane:
             RejectRedirects(),
         )
 
-    def request(self, path, body=None):
+    def request(self, path, body=None, timeout=900):
         headers = {"Accept": "application/json"}
         if self.csrf:
             headers["X-CSRF-Token"] = self.csrf
@@ -56,10 +58,88 @@ class FullControlPlane:
             data = json.dumps(body).encode()
         request = urllib.request.Request(self.origin + "/api" + path, headers=headers, data=data)
         try:
-            with self.connection.open(request, timeout=900) as response:
+            with self.connection.open(request, timeout=timeout) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             raise RequestFailed(path, error.code) from error
+
+
+def wait_until(check, description, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if check():
+                return
+        except (urllib.error.URLError, TimeoutError, RequestFailed):
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def verify_service_restarts(plane, cluster_id, owner):
+    if os.geteuid() != 0:
+        raise RuntimeError("Run the service restart check as root on the disposable Full host")
+    container = subprocess.run(
+        ["systemd-detect-virt", "--container"], capture_output=True, timeout=10,
+    )
+    if container.returncode != 1:
+        raise RuntimeError("Use a supported disposable Linux VM or physical host")
+
+    endpoint = urllib.parse.urlsplit(plane.origin)
+    port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+    pid = subprocess.run(
+        ["systemctl", "show", "deplj.service", "--property=MainPID", "--value"],
+        check=True, capture_output=True, text=True, timeout=10,
+    ).stdout.strip()
+    listeners = subprocess.run(
+        ["ss", "-H", "-ltnp", f"sport = :{port}"],
+        check=True, capture_output=True, text=True, timeout=10,
+    ).stdout
+    if not pid.isdecimal() or pid == "0" or not re.search(rf"pid={pid},", listeners):
+        raise RuntimeError("The origin must be served by this host's deplj.service, not a tunnel")
+
+    def cluster():
+        return next((row for row in plane.request("/clusters", timeout=10)["items"]
+                     if row["id"] == cluster_id), None)
+
+    registered = cluster()
+    if not registered or registered["ownership_class"] != "managed":
+        raise RuntimeError("The requested cluster is not registered as a managed Full cluster")
+
+    def signed_in():
+        who = plane.request("/auth/me", timeout=10)
+        return who["user"]["username"] == owner
+
+    def reachable():
+        return plane.request(f"/clusters/{cluster_id}/test", {}, timeout=30)["reachable"]
+
+    if not reachable():
+        raise RuntimeError("The registered cluster must be healthy before restarting services")
+
+    subprocess.run(["systemctl", "restart", "deplj.service"], check=True, timeout=90)
+    wait_until(signed_in, "the owner session after restarting DEPLj")
+    wait_until(reachable, "stored Kubernetes credentials after restarting DEPLj")
+
+    try:
+        subprocess.run(["systemctl", "stop", "k3s.service"], check=True, timeout=90)
+        if not signed_in():
+            raise RuntimeError("The control plane lost its owner session while k3s was stopped")
+        if reachable():
+            raise RuntimeError("The stopped k3s service still responds")
+    finally:
+        subprocess.run(["systemctl", "start", "--no-block", "k3s.service"], check=True, timeout=15)
+
+    wait_until(reachable, "the managed cluster after restarting k3s", timeout=240)
+    recovered = cluster()
+    if not recovered or recovered["ownership_class"] != "managed":
+        raise RuntimeError("The existing managed registration did not survive service restart")
+    print(json.dumps({"cluster_id": cluster_id, "checks": [
+        "owner_session_after_deplj_restart",
+        "stored_cluster_credential_after_deplj_restart",
+        "control_plane_available_during_k3s_loss",
+        "same_cluster_registration_after_k3s_restart",
+    ], "status": "connected"}))
+    return 0
 
 
 def verify(args):
@@ -78,6 +158,10 @@ def verify(args):
     password = args.password_file.read_text().removesuffix("\n").removesuffix("\r")
     plane.csrf = plane.request("/auth/login", {"username": args.owner, "password": password})["csrf_token"]
     del password
+    if args.check_restarts is not None:
+        return verify_service_restarts(plane, str(args.check_restarts), args.owner)
+    if args.node_name is None or args.advertise_address is None:
+        raise ValueError("Provide --node-name and --advertise-address for bootstrap")
     if not plane.request("/managed-host/status")["available"]:
         raise RuntimeError("The authenticated host helper is unavailable")
     preflight = plane.request("/managed-host/preflight")
@@ -144,9 +228,12 @@ def main():
     parser.add_argument("--origin", default="http://127.0.0.1:8080")
     parser.add_argument("--owner", required=True)
     parser.add_argument("--password-file", type=Path, required=True)
-    parser.add_argument("--node-name", required=True)
-    parser.add_argument("--advertise-address", type=ipaddress.IPv4Address, required=True)
-    parser.add_argument("--confirm-plan", help="Execute the reviewed plan on this disposable host")
+    parser.add_argument("--node-name")
+    parser.add_argument("--advertise-address", type=ipaddress.IPv4Address)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--confirm-plan", help="Execute the reviewed plan on this disposable host")
+    action.add_argument("--check-restarts", type=uuid.UUID, metavar="CLUSTER_ID",
+                        help="Restart services on this disposable host and verify a previously registered cluster")
     try:
         return verify(parser.parse_args())
     except (OSError, RuntimeError, KeyError, ValueError) as error:

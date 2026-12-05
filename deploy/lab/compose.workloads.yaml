@@ -1,0 +1,37 @@
+services:
+  deplj:
+    image: "${DEPLJ_ACCEPTANCE_IMAGE:?Set a local DEPLj acceptance image}"
+    ports:
+      - "127.0.0.1::8080"
+    environment:
+      DEPLJ_PUBLIC_URL: http://localhost:8080
+      DEPLJ_HOST_ADDRESS: 127.0.0.1
+      DEPLJ_DOCKER_BIND_ADDRESS: 0.0.0.0
+      DEPLJ_PORT_RANGE: 22960-22990
+      DEPLJ_SETUP_TOKEN: "${DEPLJ_ACCEPTANCE_SETUP_TOKEN:?Run the workload acceptance command}"
+      DEPLJ_NOTIFICATIONS_WEBHOOK_URL: "${DEPLJ_ACCEPTANCE_WEBHOOK_URL:-https://webhook.invalid/deplj}"
+      DEPLJ_CHECK_UPDATES: "false"
+      DOCKER_HOST: unix:///run/acceptance-docker/docker.sock
+    volumes:
+      - control_plane_data:/var/lib/deplj
+      - docker_socket:/run/acceptance-docker
+    security_opt: [no-new-privileges=true]
+  docker:
+    image: docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+    privileged: true
+    command: [dockerd, --host=unix:///run/acceptance-docker/docker.sock]
+    volumes:
+      - docker_data:/var/lib/docker
+      - docker_socket:/run/acceptance-docker
+  k3s:
+    hostname: k3s
+    image: rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+    privileged: true
+    command: [server, --disable=traefik,servicelb, --tls-san=k3s]
+    volumes:
+      - k3s_data:/var/lib/rancher/k3s
+volumes:
+  control_plane_data:
+  docker_data:
+  docker_socket:
+  k3s_data:

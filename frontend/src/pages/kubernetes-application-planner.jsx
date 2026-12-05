@@ -4,6 +4,7 @@ import { Check, FileCode2, Gauge, Network, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
 import { useAuth } from '../app/providers'
 import { Button, Dialog, ErrorState, Input, SelectField, Status, Textarea } from '../components/ui'
+import { CheckGateReview } from '../components/checkgate-review'
 import { KubernetesVariables } from '../components/kubernetes-variables'
 import { queries } from '../lib/api'
 import { scalingLabel } from '../lib/kubernetes-application'
@@ -28,6 +29,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
   const plan = useMutation({
     mutationFn: async (manifest) => ({ manifest, plan: await queries.applicationPlan(manifest, environmentId) }),
   })
+  const requiresApprovals = Number(environment?.required_reviewers) > 0
   const apply = useMutation({
     mutationFn: async ({ id, document }) => {
       if (publicDemo) return { simulated: true }
@@ -35,7 +37,11 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
         ? queries.applyBranchReview(id, environmentId, gitReview.id, currentPlan.manifest_hash)
         : queries.applyApplication(id, document, environmentId, currentPlan.manifest_hash)
     },
-    onSuccess: (_data, { id }) => {
+    onSuccess: (data, { id }) => {
+      if (data.status === 'awaiting_approval') {
+        void client.invalidateQueries({ queryKey: ['kubernetes-approvals', data.group_id] })
+        return
+      }
       if (publicDemo) return
       onQueued(id)
       void client.invalidateQueries({ queryKey: ['cluster-applications', id] })
@@ -109,7 +115,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     actions={<>
       <Button variant="secondary" onClick={onClose}>Close</Button>
       {!gitReview && <Button variant={currentPlan ? 'secondary' : 'primary'} type="submit" form="kubernetes-app-plan" loading={plan.isPending} disabled={!canValidate || editorLocked}>Validate and render</Button>}
-      <Button loading={apply.isPending} disabled={!canApply} onClick={() => apply.mutate({ id: target.id, document })}>{publicDemo ? 'Simulate rollout' : 'Apply to cluster'}</Button>
+      <Button loading={apply.isPending} disabled={!canApply} onClick={() => apply.mutate({ id: target.id, document })}>{publicDemo ? 'Simulate rollout' : requiresApprovals ? 'Request deployment approval' : 'Apply to cluster'}</Button>
     </>}
   >
     <div className="grid gap-5">
@@ -171,10 +177,15 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
           onEdit={setEditingVariables} onCancel={() => { setEditingVariables(null); variables.reset() }} onReview={variables.mutate} />
         {variablesReview && !apply.isSuccess && <p role="status" className="rounded-[var(--radius-sm)] bg-success-soft p-3 text-sm text-success">Variables updated in the plan. Apply to deploy the changes.</p>}
         <PlanResult plan={currentPlan} />
+        <CheckGateReview environmentId={environmentId} connection={environment?.checkgate} />
         {!gitReview && <ScalingEditor plan={currentPlan} mutation={scaling} disabled={editorLocked} />}
       </>}
       {apply.data?.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">Simulated rollout complete on {target?.name}.</div>}
-      {apply.data && !apply.data.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">
+      {apply.data?.status === 'awaiting_approval' && <div role="status" className="space-y-2 rounded-[var(--radius-md)] border bg-surface-raised p-4 text-sm">
+        <p className="font-semibold">Deployment approval requested</p>
+        <Link className="text-accent-strong underline" to={`/projects/groups/${encodeURIComponent(apply.data.group_id)}#kubernetes-approvals`}>Open project approvals</Link>
+      </div>}
+      {apply.data && apply.data.status !== 'awaiting_approval' && !apply.data.simulated && <div role="status" className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success">
         <p className="font-semibold">{apply.data.idempotent ? 'Application already matches this plan' : 'Application queued'}</p>
         <p className="mt-1 text-xs">{apply.data.idempotent ? 'No rollout required' : `Follow rollout status under Managed applications on ${target?.name}.`}</p>
         {apply.data.job_id && <p className="mt-1 font-mono text-xs">job {apply.data.job_id}</p>}

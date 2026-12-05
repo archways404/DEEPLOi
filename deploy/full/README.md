@@ -22,7 +22,393 @@ The host installer checks prerequisites and existing installations, generates th
 
 Open `http://127.0.0.1:8080` or your configured HTTPS origin. Read the token with `sudo cat /etc/deplj/setup-token` on the host. Create the owner, confirm the console and node addresses, then follow the k3s review, install, verification, and registration steps. The helper verifies the bundled k3s binary before installing it. Kubernetes still needs registry access for its system images and acceptance workloads.
 
-This preview covers fresh installs. See the [Full lifecycle guide](../../docs/deplj-full.md#remaining-acceptance) for recovery and upgrade limits.
+## Native backup and restore
+
+Native cold recovery covers a single-node Full installation with a registered
+managed k3s cluster, SQLite, and the default local-path storage. Retain the exact
+Full bundle used to install the source. The encrypted archive includes the DEPLj
+database, owner and deployment state, master key, host operation journal, k3s
+datastore and server token, node password, and local-path volume contents. Plan
+separate recovery for external storage, custom host paths, proxy configuration,
+and external services. [K3s datastore recovery](https://docs.k3s.io/datastore/backup-restore#backup-and-restore-with-sqlite)
+
+Install `age` and an up-to-date Python 3 on both hosts. Allow space under
+`/var/lib` for the decrypted archive and copies of the restored data. For review
+or restore, allow at least three times the plaintext size in addition to the
+normal Full preflight disk headroom.
+
+### Create an off-host backup
+
+1. On a trusted machine, run `age-keygen -o native-recovery.agekey` and keep
+   the private identity there. Copy the public recipient from
+   `age-keygen -y native-recovery.agekey`.
+2. From the source console, confirm the managed cluster is healthy. Schedule a
+   maintenance window and shut down stateful applications cleanly. Disable the
+   services and reboot so containers and volume writes are stopped.
+
+   ```sh
+   sudo systemctl disable --now deplj.service deplj-host-helper.service k3s.service
+   sudo reboot
+   ```
+
+3. Reconnect and run from the exact Full bundle. Replace the recipient with
+   your public key. Copy the encrypted archive off the source, record its
+   printed SHA-256, and keep the original bundle accessible off-host.
+
+   ```sh
+   sudo apt-get install -y age python3
+   sudo python3 deploy/full/recovery.py backup \
+     --recipient AGE_PUBLIC_RECIPIENT --archive /root/deplj-native.tar.age
+   ```
+
+4. If the source will keep serving workloads, start its services again.
+
+   ```sh
+   sudo systemctl enable --now --no-block k3s.service deplj-host-helper.service deplj.service
+   ```
+
+### Review and restore on a replacement host
+
+Power off or isolate the source. Use a fresh supported host with the original
+advertise IPv4 address assigned to an interface. Restore preserves the k3s node
+name and configured console origin. Install the normal Full prerequisites and
+`age` plus Python 3, then extract the original Full bundle. Restore prepares
+the services itself.
+
+Copy the trusted archive and recovery identity to the replacement with private
+permissions and compare the archive SHA-256 to your off-host record. Review the
+cluster ID, origin, node address, pinned version, paths, and confirmation ID.
+
+```sh
+sudo python3 deploy/full/recovery.py restore \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+```
+
+Run it again with the full `restore:<sha256>` shown by review when ready to proceed.
+
+```sh
+sudo python3 deploy/full/recovery.py restore \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age \
+  --confirm 'restore:REPLACE_WITH_REVIEWED_SHA256'
+```
+
+The command stages and validates the archive privately before installation,
+creates the fresh service account and helper configuration, restores state,
+starts the services, and checks control-plane readiness and the restored node.
+The managed destination shows the restored archive's backup time. Restore
+requires a host with no existing Full or Rancher installation. If interrupted after installation begins, reprovision the
+replacement and rerun review before retrying. If service startup fails after
+publication, inspect `journalctl -u deplj -u deplj-host-helper -u k3s` and
+the status of the three units.
+
+Verify `/health/ready`, sign in with the original owner, and use **Test
+connection** on the existing managed destination. Check that the node is Ready
+and that a newly started Pod can read expected data from its restored PVC
+before routing traffic to the replacement. Return the recovery identity to
+offline storage and remove the temporary copy from the host.
+
+## Reviewed native k3s upgrade and rollback
+
+Native Full supports the pinned single-node SQLite upgrade from
+`v1.37.2+k3s1` to `v1.37.3+k3s1`. The bundle carries both binaries with their
+published SHA-256 digests. Maintenance runs as root on the native host and
+requires a cold maintenance window. The review identifies both versions, the
+backup hash, the managed destination, and the expected effects. [K3s manual upgrades](https://docs.k3s.io/upgrades/manual) [K3s SQLite rollback](https://docs.k3s.io/upgrades/roll-back)
+
+Use the bundle matching your installed DEPLj and host-helper binaries. If
+those came from an earlier bundle that included native cold recovery, keep
+its `bin` and `frontend` directories and overlay the maintenance files from
+the newer, trusted bundle. Run these commands from the original bundle
+directory with `/path/to/new-full-bundle` set to the newer one.
+
+```sh
+cp -a /path/to/new-full-bundle/deploy/full/. deploy/full/
+mkdir -p artifacts/upgrades
+cp -a /path/to/new-full-bundle/artifacts/upgrades/. artifacts/upgrades/
+```
+
+1. Use **Test connection** in **Kubernetes** and confirm the managed
+   destination shows one node. Shut down stateful workloads cleanly. Disable
+   all three native services and reboot as in [Create an off-host backup](#create-an-off-host-backup).
+   Create a new cold backup in that boot and verify its SHA-256 off-host.
+2. Copy your private age identity to a protected location on the host for
+   maintenance. Run the upgrade review.
+
+   ```sh
+   sudo python3 -B deploy/full/maintain.py upgrade \
+     --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+   ```
+
+3. Run the same command with `--confirm 'upgrade:REVIEWED_SHA256'`, using the
+   full confirmation from the review. The command replaces the binary,
+   verifies the API, matching Ready node, and core deployments, then starts
+   DEPLj and records the new version. In **Kubernetes**, use **Test
+   connection** on the existing managed destination and check your workloads.
+   Keep the pre-upgrade backup and matching bundle for rollback.
+
+### Roll back a native upgrade
+
+Rollback uses the exact pre-upgrade archive recorded on this host. It rewinds
+Kubernetes state and default local-path volume data to that backup. Save any
+changes you need from after the backup, including data on external storage,
+before proceeding. The current DEPLj database, vault, and owner are
+preserved. Reconcile application or environment changes made in DEPLj after
+the checkpoint with the restored Kubernetes state. Complete this rollback before
+rotating the cluster credential if you still need the upgrade checkpoint.
+Rollback refuses a checkpoint with older credential state because it would
+restore revoked token Secrets.
+
+Disable the services and reboot into a cold maintenance window again. Review
+and then confirm with the separate `rollback:<sha256>` shown by review.
+
+```sh
+sudo python3 -B deploy/full/maintain.py rollback \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+sudo python3 -B deploy/full/maintain.py rollback \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age \
+  --confirm 'rollback:REVIEWED_SHA256'
+```
+
+Allow space under `/var/lib` for the staged archive, extracted checkpoint, and
+restored data. Rollback retains the displaced state and runtime directories
+beside their original paths with a `.before-deplj-rollback-*` suffix. After verifying the
+managed connection and workload data, review those copies before reclaiming
+their disk space. Return the recovery identity to offline storage and remove
+the temporary host copy.
+
+The root-owned journal is `/var/lib/deplj-host/native-k3s-transition.json`.
+If the upgrade fails after changes begin, inspect `journalctl -u k3s -u deplj`
+and use reviewed rollback after a cold shutdown. An interrupted rollback can
+be reviewed and confirmed again with the same archive after a cold shutdown.
+After upgrading, fresh-host recovery uses the same maintenance-capable bundle
+and a backup taken on the installed version.
+
+
+## Rotate the native k3s credential
+
+Run the rotation from the Full bundle as the installation owner. Keep the
+native control plane, host helper, and k3s running. The CLI uses the
+control plane on `127.0.0.1:8080`, prompts for the owner password, and selects
+the single managed k3s cluster. Use `--cluster CLUSTER_UUID` to select one
+explicitly. An authenticated owner can find the ID in `GET /api/clusters`.
+
+```sh
+python3 deploy/full/rotate-credential.py --owner OWNER
+```
+
+Review the endpoint, service account, and the token Secret to be replaced.
+Run the command again with the full `rotate:<sha256>` shown by review.
+
+```sh
+python3 deploy/full/rotate-credential.py --owner OWNER \
+  --confirm 'rotate:REVIEWED_SHA256'
+```
+
+DEPLj creates a new token Secret for the existing
+`deplj-system/deplj-control-plane` service account, verifies its
+authentication and permissions, and proves it can read the native node
+before storing it in the encrypted vault. DEPLj probes the stored replacement
+again before deleting the previous token Secret. Namespace grants continue to
+use the same service account. [Kubernetes service account token lifecycle](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#manual-secret-management-for-serviceaccounts)
+
+When recovering an older Full backup, rotate the recovered credential before
+reopening access to the restored cluster.
+
+After an interruption, rerun review and use the same confirmation for the
+pending rotation. A `switched` result means the replacement is stored and
+revocation is still pending. Repeating the final confirmation returns the
+completed result. The API returns phase and identity information and keeps
+token material within the helper and vault. An owner client can use
+`GET /api/clusters/CLUSTER_UUID/credential-rotation` to review and send
+`POST` to the same endpoint with a CSRF token and
+`{"confirmation":"rotate:REVIEWED_SHA256"}` to advance one phase.
+
+
+## Reviewed repair and uninstall
+
+Use `lifecycle.py` from the Full bundle that matches the installed DEPLj and
+host helper. For a previous installation, use the bundle overlay described
+in [native maintenance](#reviewed-native-k3s-upgrade-and-rollback). These
+commands target a registered native single-node SQLite cluster. They run
+as root in a cold maintenance window.
+
+Shut down stateful workloads cleanly. Disable and stop the native services
+and reboot, following [Create an off-host backup](#create-an-off-host-backup).
+If the k3s unit is already missing, disable the two DEPLj units and reboot.
+
+### Repair the installed k3s pin
+
+Use a verified native backup from this host at the recorded k3s version.
+Review the binary, systemd unit, and configuration against the bundle and
+the backup's node identity.
+
+```sh
+sudo python3 -B deploy/full/lifecycle.py repair \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+```
+
+Run it again with the full `--confirm 'repair:REVIEWED_SHA256'` from review.
+The command keeps copies of the changed originals and reinstalls the reviewed
+files. It starts k3s, verifies the API, node, and core deployments, then brings
+DEPLj back. Use **Test connection** on the existing managed destination and
+check your workloads. Use [native recovery](#native-backup-and-restore) for
+lost or damaged SQLite data or volumes.
+
+### Uninstall native k3s and retain its data
+
+In the same cold maintenance window, create a fresh backup and verify its
+SHA-256 off-host. Review the installed paths and their local retention
+destinations.
+
+```sh
+sudo python3 -B deploy/full/lifecycle.py uninstall \
+  --identity /root/native-recovery.agekey --archive /root/deplj-native.tar.age
+```
+
+Run it again with the full `--confirm 'uninstall:REVIEWED_SHA256'` from review.
+The command retires the native binary, service unit, config, node identity,
+and k3s data tree. Keep the reviewed `.deplj-uninstall-*` paths, which include
+the datastore and local-path volumes, and the encrypted off-host backup.
+DEPLj returns with its native destination disconnected and its configuration,
+owner, and external destinations intact. External storage and shared host
+networking state are kept in place. Recovery uses the reviewed backup on a
+clean Full host. [K3s storage and uninstall behavior](https://docs.k3s.io/installation/uninstall)
+
+If either command is interrupted after confirmation, return to a cold
+maintenance window, rerun review with the same archive, and use the saved
+confirmation. The root-owned
+`/var/lib/deplj-host/native-k3s-lifecycle.json` records the reviewed paths
+and progress. Return the recovery identity to offline storage when done.
+
+
+## Enroll a native k3s worker
+
+Run enrollment from the Full bundle that matches the installed DEPLj and
+host-helper binaries. Enrollment adds scheduling capacity to the existing
+managed cluster in **Kubernetes**. Its API and datastore stay on the original
+server. Use a separate, clean Linux AMD64 worker with systemd, Python 3 and
+`iproute2`. Assign a fixed IPv4 address, use synchronized clocks, and verify
+the [K3s networking and firewall requirements](https://docs.k3s.io/installation/requirements#networking).
+The nodes need private connectivity to each other's Flannel VXLAN addresses
+as well as to the server API. Take an off-host backup before adding workers. Native cold backup, upgrade, rollback, repair, and uninstall cover
+single-node installations. They refuse to proceed while enrollment is
+pending or a managed worker is registered.
+
+1. On the Full server, review a specific unused worker name and address.
+   Check the returned cluster ID, API endpoint, k3s pin, and worker identity.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py review \
+     --node worker-one --address 192.168.1.31 --plan /root/worker-one.plan.json
+   ```
+
+2. On the server, confirm with the full `enroll:<sha256>` shown by review.
+   Issuing the ticket does not restart k3s. The agent ticket expires after
+   20 minutes and authorizes agent bootstrap on the managed cluster.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py issue \
+     --plan /root/worker-one.plan.json --ticket /root/worker-one.join.json \
+     --confirm 'enroll:REVIEWED_SHA256'
+   ```
+
+3. Transfer the ticket directly to root on the trusted worker over an
+   encrypted connection, keeping mode `0600`. Treat it as a bearer credential
+   until verification or expiry. Anyone who obtains an active ticket can try
+   agent bootstrap, so keep it out of chat, logs, the browser, and backup
+   bundles. On the worker, extract the trusted Full bundle and independently
+   compare the full review ID with the server operator.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py join \
+     --ticket /root/worker-one.join.json --plan-id 'REVIEWED_SHA256'
+   ```
+
+4. When the worker finishes starting, verify from the server.
+
+   ```sh
+   sudo python3 -B deploy/full/enroll.py verify --plan /root/worker-one.plan.json
+   ```
+
+   Verification checks that the reviewed worker is Ready with its reviewed
+   IPv4, pinned kubelet version, and worker role. It records the Kubernetes
+   Node UID and revokes bootstrap authentication. The worker's node
+   certificates handle later service restarts. Remove both copies of the
+   transferred ticket. Keep the non-secret plan for retirement. Use **Refresh**
+   on the existing Kubernetes destination and check the new node. Repeat
+   review for each additional worker.
+
+If the worker is still starting, check `journalctl -u k3s-agent` on that host
+and retry server verification. An interrupted issue or worker install can be
+retried with the same plan and still-valid ticket. If no worker registered,
+stop any partial worker before cancelling on the server:
+
+```sh
+sudo python3 -B deploy/full/enroll.py cancel --plan /root/worker-one.plan.json \
+  --confirm 'cancel:REVIEWED_SHA256'
+```
+
+If you need to re-enroll after cancellation, start with a clean worker and a
+new review. [Bootstrap token lifecycle](https://docs.k3s.io/cli/token#agent-tokens)
+
+## Remove a native k3s worker
+
+Run the removal commands on the Full server using the matching Full bundle.
+Use the operator's worker host access for the shutdown step. Keep another
+Ready, schedulable node available to receive workloads.
+
+1. Review the worker and confirm its Kubernetes Node UID and workload list.
+   Take care of local persistent volumes, static or unmanaged Pods, and Pods
+   with node-local data before making a new review. Move any data that must
+   remain available to workloads on other nodes.
+
+   ```sh
+   sudo python3 -B deploy/full/remove_worker.py review \
+     --node worker-one --plan /root/worker-one.remove.json
+   ```
+
+2. Use the exact `drain:<sha256>` shown by review. The command cordons the
+   worker and asks Kubernetes to evict the reviewed Pods. It honors Pod
+   disruption budgets and leaves DaemonSet Pods for shutdown. If Pods are
+   still terminating or storage remains attached, run the same command
+   until it reports `drained`. Address any deployment or disruption-budget blockers, and review again
+   with a new plan file if new Pods appeared. Confirm your applications are
+   running on their remaining nodes before shutting the worker down.
+
+   ```sh
+   sudo python3 -B deploy/full/remove_worker.py drain \
+     --plan /root/worker-one.remove.json --confirm 'drain:REVIEWED_SHA256'
+   ```
+
+3. On the worker, disable and stop `k3s-agent.service`, then shut down the
+   host to stop any remaining node-local containers. Leave the old agent
+   disabled if you boot that host again to recover its files. Reprovision
+   it before enrolling it as a new worker.
+
+   ```sh
+   sudo systemctl disable --now k3s-agent.service
+   sudo systemctl poweroff
+   ```
+
+4. Back on the server, use the separate `remove:<sha256>` confirmation.
+   Removal checks for a stale heartbeat, a cordoned worker outside Ready,
+   and detached storage. It deletes the reviewed Node UID and retires the
+   enrollment record. It leaves the worker's files and node-local data on
+   the worker. Use **Test connection** in **Kubernetes** to refresh the
+   recorded node count before single-node cold maintenance.
+
+   ```sh
+   sudo python3 -B deploy/full/remove_worker.py remove \
+     --plan /root/worker-one.remove.json --confirm 'remove:REVIEWED_SHA256'
+   ```
+
+Retry with the same plan after an interrupted removal. If the operation is
+abandoned before shutdown, use your Kubernetes admin kubeconfig to uncordon
+the worker after checking it and the workloads are healthy. If you already
+removed a worker manually, `enroll.py forget` remains available to retire its
+enrollment using the original enrollment plan.
+
+[Kubernetes node drain](https://kubernetes.io/docs/tasks/administer-cluster/safely-drain-node/)
 
 ## Run host preflight manually
 
@@ -69,7 +455,14 @@ Set non-secret overrides such as `DEPLJ_PUBLIC_URL` in root-owned `/etc/deplj/de
 
 ## Authenticated service boundary
 
-The service has no configurable socket or executable path. It listens only at `/run/deplj/host-helper.sock`, reads only `/etc/deplj/host-helper.json`, and accepts exactly nine protocol operations: `status`, `preflight`, `plan_install`, `execute_install`, `verify_install`, `provision_credentials`, `complete_registration`, `plan_namespace_grant`, and `apply_namespace_grant`. The mutating operations require exact confirmations bound to freshly recomputed plans and operation identities. Unknown fields and operations, command/argument objects, payloads over 16 KiB, and protocol versions other than `deplj.host.v1` are rejected.
+The service listens at the fixed `/run/deplj/host-helper.sock` path and reads
+`/etc/deplj/host-helper.json`. Its typed operations cover status, preflight,
+native bootstrap and registration, managed namespace grants, and credential
+preparation and revocation. The installation owner confirms the reviewed
+plan through the control plane. Rotation revocation also requires distinct
+credential generations and verified token fingerprints. The protocol
+rejects unknown fields and operations, command or argument objects, payloads
+over 16 KiB, and versions other than `deplj.host.v1`.
 
 Authentication uses the kernel's Unix peer credentials, not a bearer secret. The root-owned config contains the one numeric UID allowed to call the service. Root is also accepted for recovery. The socket is `0660` and owned by `root:deplj`; group membership grants reachability, while the configured UID remains the authorization decision. If the control plane runs in a container, `allowed_uid` must be the numeric host-kernel UID observed for that container process. User-namespace remapping must be accounted for explicitly.
 
@@ -95,7 +488,7 @@ sudo -u '#991' /usr/local/libexec/deplj-host-helper request verify-install OPERA
 
 The two client examples assume the example `allowed_uid` of `991`; replace both with the value you configured.
 
-The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after systemd accepts the start request. Acceptance can be retried while the service activates. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Adding upgrade, backup, restore, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
+The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after systemd accepts the start request. Acceptance can be retried while the service activates. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Online upgrade, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
 
 `provision_credentials` is intentionally absent from the diagnostic CLI because its successful response contains the one credential envelope that the control plane must immediately encrypt. An authenticated socket client supplies `credentials:<operation-id>:<plan-id>:<cluster-id>`. The helper creates a dedicated service account, read-only cluster discovery and resource-metrics access, plus application-operator permissions only in `deplj-system`; it proves that node deletion and cross-namespace secret reads are denied. Project namespaces receive only the separately reviewed grant described below rather than implicit cluster-wide administration. The embedded-CA/token kubeconfig is never written by the helper or placed in its journal or logs.
 
@@ -119,4 +512,4 @@ The target artifact is pinned in source:
 - official Linux amd64 binary URL, not a moving channel or install pipe
 - SHA-256 `265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda`
 
-Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Until installation, enrollment, backup, rollback, and recovery contracts are implemented and accepted, use **DEPLj Connect** for Docker and external Kubernetes.
+Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Use **DEPLj Connect** for Docker and external Kubernetes.

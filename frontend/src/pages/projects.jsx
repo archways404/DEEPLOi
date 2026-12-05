@@ -1,3 +1,6 @@
+import { ReleaseComparison } from "../components/release-comparison";
+import { BranchPreviewEnvironments } from "../components/branch-preview-environments";
+import { GitHubPushHistory } from "../components/github-push-history";
 import { GitHubRepositoryPicker } from "../components/github-repository-picker";
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -33,6 +36,8 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { CheckGateReview } from "../components/checkgate-review";
+import { CheckGateLink, EnvironmentCheckGateDialog } from "../components/environment-checkgate";
 import { api, queries } from "../lib/api";
 import {
   Button,
@@ -49,11 +54,16 @@ import {
 import { formatTime, shortSha, titleCase } from "../lib/utils";
 import { useAuth } from "../app/providers";
 import { ProjectXray } from "../components/project-xray";
+import { SmokeCheckResult, SmokeCheckSettings } from "../components/deployment-smoke-check";
 import { LiveTerminal } from "../components/live-terminal";
 import { releaseTerminalEntries } from "../lib/release-terminal";
-import { ProjectGroupCard, ProjectGroupForm } from "./project-groups";
+import { AssignedProjectsPage, ProjectGroupCard, ProjectGroupForm } from "./project-groups";
 
 export function ProjectsPage() {
+  return useAuth().user?.role === 'member' ? <AssignedProjectsPage /> : <OwnerProjectsPage />
+}
+
+function OwnerProjectsPage() {
   const auth = useAuth();
   const demoMode = Boolean(auth.bootstrap?.demo_mode);
   const navigate = useNavigate();
@@ -873,6 +883,7 @@ function RepositoryWebhook({ projectId }) {
     </form>
     {(secrets.error || save.error) && <ErrorState error={secrets.error || save.error} />}
     {save.isSuccess && <p role="status" className="text-sm text-success">Webhook secret saved.</p>}
+    {!bootstrap?.public_demo && <GitHubPushHistory projectId={projectId} />}
   </Card>;
 }
 
@@ -891,6 +902,8 @@ export function EnvironmentsPage() {
   const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
   const [readinessEnvironment, setReadinessEnvironment] = useState(null);
+  const [smokeEnvironment, setSmokeEnvironment] = useState(null);
+  const [checkGateEnvironment, setCheckGateEnvironment] = useState(null);
   const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
   const [form, setForm] = useState({
     name: "Development",
@@ -1007,6 +1020,7 @@ export function EnvironmentsPage() {
           Add environment
         </Button>}
       </div>
+      {!publicDemo && project.repository?.provider === "github" && <BranchPreviewEnvironments project={project} environments={query.data.items} />}
       <div className="grid gap-4 lg:grid-cols-2">
         {query.data.items.map((item) => (
           <Card key={item.id}>
@@ -1062,11 +1076,14 @@ export function EnvironmentsPage() {
               </div>
               {item.runtime_engine === "kubernetes" && <div className="col-span-2 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><dt className="text-xs text-muted">Dedicated namespace</dt><dd className="mt-1 font-mono text-xs font-semibold">{item.kubernetes_namespace}</dd></div>}
             </dl>
+            {item.checkgate && <div className="mt-3"><CheckGateLink connection={item.checkgate} /></div>}
             <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
               {!publicDemo && <><Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
               <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
               {item.runtime_engine !== "kubernetes" && <Button variant="secondary" size="sm" onClick={() => setReadinessEnvironment(item)}>Readiness settings</Button>}
-              <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
+              <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>
+              <Button variant="secondary" size="sm" onClick={() => setSmokeEnvironment(item)}>Smoke check</Button>
+              <Button variant="secondary" size="sm" onClick={() => setCheckGateEnvironment(item)}>CheckGate</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
         ))}
       </div>
@@ -1130,6 +1147,9 @@ export function EnvironmentsPage() {
       </Dialog>
       {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
+      {smokeEnvironment && <SmokeCheckSettings environment={smokeEnvironment} onClose={() => setSmokeEnvironment(null)} />}
+      {checkGateEnvironment && <EnvironmentCheckGateDialog key={checkGateEnvironment.id}
+        environment={checkGateEnvironment} onClose={() => setCheckGateEnvironment(null)} />}
       {readinessEnvironment && <DockerReadinessDialog environment={readinessEnvironment} onClose={() => setReadinessEnvironment(null)} />}
     </div>
   );
@@ -1427,6 +1447,8 @@ function ReleaseEnvironmentReview({ environment, projectId }) {
       <div><dt className="text-xs text-muted">Promotion</dt><dd className="mt-1 font-medium">{environment.approval_required || !environment.auto_deploy ? "Manual approval" : "Automatic after readiness checks"}</dd></div>
       {environment.branch_pattern && <div><dt className="text-xs text-muted">Branch variables</dt><dd className="mt-1 break-all font-mono text-xs">{environment.branch_pattern}</dd></div>}
     </dl>
+    <CheckGateLink connection={environment.checkgate} />
+    <CheckGateReview environmentId={environment.id} connection={environment.checkgate} />
     <div className="border-t pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Deployment variables</h3><Link to={`/projects/${projectId}/secrets?environment=${encodeURIComponent(environment.id)}`} className="text-xs font-semibold text-accent hover:underline">Manage variables</Link></div>
       {variables.isLoading ? <p className="mt-2 text-xs text-muted" role="status">Loading variable names</p> : variables.error ? <p className="mt-2 text-xs text-warning" role="status">Variable names are unavailable. The release will use the saved configuration.</p> : variables.data.items.length ? (
@@ -1465,6 +1487,7 @@ export function ReleaseDetailPage() {
     job_events: jobEvents,
     pipeline = { stages: [], active_stage: null, status: release.status },
   } = query.data;
+  const awaitingApprovals = release.approval_rejected || release.approval_expired || release.approval_count < release.required_reviewers;
   const activeStage =
     pipeline.stages.find((stage) => stage.id === pipeline.active_stage) ||
     pipeline.stages.find((stage) => stage.state === "running") ||
@@ -1498,11 +1521,13 @@ export function ReleaseDetailPage() {
           <p className="mt-2 text-sm text-muted">
             {release.environment_name} · started by {release.actor}
           </p>
+          <CheckGateLink connection={release.checkgate} />
         </div>
         <div className="flex items-center gap-2">
           <Status value={pipeline.status || release.status} />
-          {!publicDemo && release.status === "ready" && (
+          {!publicDemo && !release.branch_preview && release.status === "ready" && (
             <Button
+              disabled={awaitingApprovals}
               loading={promote.isPending}
               onClick={() => promote.mutate()}
             >
@@ -1510,7 +1535,7 @@ export function ReleaseDetailPage() {
               Promote
             </Button>
           )}
-          {!publicDemo && ["retired", "rolled_back"].includes(release.status) && (
+          {!publicDemo && !release.branch_preview && ["retired", "rolled_back"].includes(release.status) && (
             <Button
               variant="secondary"
               loading={rollback.isPending}
@@ -1522,9 +1547,18 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
+      {release.status === "ready" && <ReleaseComparison id={release.id} />}
+      <CheckGateReview environmentId={release.environment_id} connection={release.checkgate} />
+      {release.status === "ready" && (release.required_reviewers > 0 || release.approval_rejected) && (
+        <Card className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm">{release.approval_rejected ? "Deployment rejected." : release.approval_expired ? "Deployment approval expired." : `${release.approval_count} of ${release.required_reviewers} deployment approvals recorded`}</p>
+          {release.group_id && <Link className="text-sm font-semibold text-accent-strong underline" to={`/projects/groups/${release.group_id}#project-releases`}>Open project approvals</Link>}
+        </Card>
+      )}
       {(promote.error || rollback.error) && (
         <ErrorState error={promote.error || rollback.error} />
       )}
+      <SmokeCheckResult check={release.smoke_check} />
       <Card className="overflow-hidden p-0">
         <div className="grid gap-px bg-border sm:grid-cols-3">
           <RunMetric label="Current stage" value={activeStage?.label || titleCase(release.status)} detail={activeStage ? titleCase(activeStage.state) : "Run state"} />

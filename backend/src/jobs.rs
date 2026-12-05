@@ -58,6 +58,7 @@ pub(crate) fn announce_queued(state: &AppState, id: &str) {
 
 pub fn spawn(state: AppState) {
     crate::project_backup_scheduler::spawn(state.clone());
+    crate::branch_previews::spawn(state.clone());
     tokio::spawn(async move {
         let worker_id = format!("worker-{}", Uuid::new_v4());
         crate::deplj_updates::spawn(state.clone());
@@ -73,7 +74,7 @@ pub fn spawn(state: AppState) {
     });
 }
 
-async fn run_one(state: &AppState, worker_id: &str) -> Result<()> {
+pub(crate) async fn run_one(state: &AppState, worker_id: &str) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     let lease_until = (Utc::now() + ChronoDuration::seconds(30)).to_rfc3339();
     let mut tx = state.db.begin().await?;
@@ -170,7 +171,14 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
         "release.pipeline" => run_release_pipeline(state, job_id, &payload).await,
         "release.promote" => run_promotion(state, job_id, &payload).await,
         "release.rollback" => run_rollback(state, job_id, &payload).await,
+        crate::deployment_smoke::JOB_TYPE => crate::deployment_smoke::run(state, job_id).await,
         "project.cleanup" => run_project_cleanup(state, job_id, &payload).await,
+        "preview.cleanup" => match payload["environment_id"].as_str() {
+            Some(environment) => {
+                crate::branch_previews::run_cleanup(state, job_id, environment).await
+            }
+            None => Err(anyhow::anyhow!("preview environment missing")),
+        },
         "cluster.application.apply" => run_cluster_application_apply(state, job_id, &payload).await,
         kubernetes_source::JOB_TYPE => kubernetes_source::prepare(state, job_id, &payload).await,
         other => bail!("unsupported job type {other}"),
@@ -276,6 +284,17 @@ async fn run_cluster_application_apply(
     let application_id = payload["application_id"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("application_id missing"))?;
+    if !authorize_cluster_application_start(
+        state,
+        job_id,
+        application_id,
+        payload["rollback_from"].as_str(),
+        payload["approval_id"].as_str(),
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let result = apply_cluster_application(state, job_id, application_id).await;
     if let Err(error) = &result {
         let now = Utc::now().to_rfc3339();
@@ -298,6 +317,81 @@ async fn run_cluster_application_apply(
         .await?;
     }
     result
+}
+
+async fn authorize_cluster_application_start(
+    state: &AppState,
+    job_id: &str,
+    application_id: &str,
+    rollback: Option<&str>,
+    request: Option<&str>,
+) -> Result<bool> {
+    use crate::api::kubernetes_approvals::{ApprovalTarget, protected_target};
+
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(app) = sqlx::query("SELECT environment_id,cluster_id,namespace,application,manifest_hash FROM kubernetes_applications WHERE id=? AND job_id=?")
+        .bind(application_id).bind(job_id).fetch_optional(&mut *tx).await? else {
+        return Ok(false);
+    };
+    let environment = app.get::<Option<&str>, _>("environment_id");
+    let protected = protected_target(
+        &mut tx,
+        ApprovalTarget {
+            environment,
+            cluster: app.get("cluster_id"),
+            namespace: app.get("namespace"),
+        },
+    )
+    .await?;
+    let hash: &str = app.get("manifest_hash");
+    let mut allowed = protected.is_none() && request.is_none();
+    if let Some(revision) = rollback {
+        allowed = protected.as_deref().is_none_or(|id| Some(id) == environment) && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kubernetes_revisions WHERE id=? AND application_id=? AND manifest_hash=?)")
+            .bind(revision).bind(application_id).bind(hash).fetch_one(&mut *tx).await?;
+    } else if let Some(request) = request
+        && protected
+            .as_deref()
+            .is_none_or(|id| Some(id) == environment)
+    {
+        allowed = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kubernetes_review_decisions
+            WHERE id=? AND job_id=? AND environment_id=? AND cluster_id=? AND namespace=? AND application=? AND manifest_hash=?
+              AND (started_at IS NOT NULL OR (required_reviewers>0 AND NOT approval_expired AND NOT approval_rejected AND policy_revision=approval_revision AND approval_count>=required_reviewers)))")
+            .bind(request).bind(job_id).bind(environment).bind(app.get::<&str,_>("cluster_id")).bind(app.get::<&str,_>("namespace"))
+            .bind(app.get::<&str,_>("application")).bind(hash).fetch_one(&mut *tx).await?;
+    }
+    let now = Utc::now().to_rfc3339();
+    if allowed {
+        sqlx::query("UPDATE kubernetes_deployment_requests SET started_at=COALESCE(started_at,?) WHERE job_id=?")
+            .bind(&now).bind(job_id).execute(&mut *tx).await?;
+    } else {
+        let rejected: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM deployment_rejections WHERE kubernetes_request_id=?)",
+        )
+        .bind(request)
+        .fetch_one(&mut *tx)
+        .await?;
+        let reason = if rejected {
+            "Deployment was rejected. Submit the plan again for review."
+        } else {
+            "Deployment approval is no longer valid. Submit the plan again for review."
+        };
+        sqlx::query("UPDATE kubernetes_applications SET status='approval_blocked',last_error=?,updated_at=? WHERE id=? AND job_id=?")
+            .bind(reason)
+            .bind(&now).bind(application_id).bind(job_id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    if !allowed {
+        event(
+            state,
+            job_id,
+            "warning",
+            "approval_required",
+            "Kubernetes apply was held before contacting the cluster",
+            json!({}),
+        )
+        .await?;
+    }
+    Ok(allowed)
 }
 
 async fn apply_cluster_application(
@@ -823,10 +917,11 @@ async fn run_release_pipeline(state: &AppState, job_id: &str, payload: &Value) -
                 .await?;
             }
             ReleaseStatus::Ready => {
-                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
+                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required,e.required_reviewers FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
                     .bind(release_id).fetch_one(&state.db).await?;
                 if policy.get::<i64, _>("auto_deploy") != 0
                     && policy.get::<i64, _>("approval_required") == 0
+                    && policy.get::<i64, _>("required_reviewers") == 0
                 {
                     event(
                         state,
@@ -856,16 +951,13 @@ async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Resul
     let release_id = payload["release_id"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
-    let environment_id: String =
-        sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
-            .bind(release_id)
-            .fetch_one(&state.db)
-            .await?;
-    let current: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
-        .bind(release_id)
-        .fetch_one(&state.db)
-        .await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query("SELECT environment_id,status,required_reviewers,approval_count,expires_at,approval_expired,approval_rejected,approval_revision FROM docker_review_decisions WHERE release_id=?")
+        .bind(release_id).fetch_one(&mut *tx).await?;
+    let environment_id: String = row.get("environment_id");
+    let current: String = row.get("status");
     if current == "active" {
+        tx.commit().await?;
         stop_pending_retired(state, job_id, &environment_id).await?;
         prune_excess_retired(state, job_id, &environment_id).await?;
         return Ok(());
@@ -874,13 +966,45 @@ async fn run_promotion(state: &AppState, job_id: &str, payload: &Value) -> Resul
         bail!("release cannot be promoted from {current}");
     }
     if current == "ready" {
-        transition_release(
-            state,
+        let required: i64 = row.get("required_reviewers");
+        let approvals: i64 = row.get("approval_count");
+        let expired = row.get::<bool, _>("approval_expired");
+        let rejected = row.get::<bool, _>("approval_rejected");
+        let revision: i64 = row.get("approval_revision");
+        let matches_window = payload["approval_revision"].as_i64().map_or_else(
+            || row.get::<Option<i64>, _>("expires_at").is_none() && revision >= 0,
+            |queued_revision| queued_revision == revision,
+        );
+        if rejected
+            || (required > 0
+                && (payload["manual"] != true
+                    || approvals < required
+                    || expired
+                    || !matches_window))
+        {
+            tx.commit().await?;
+            let reason = if rejected {
+                "Promotion was held because the deployment review was rejected"
+            } else {
+                "Promotion is on hold until the current deployment approval rule is satisfied and promotion is requested"
+            };
+            event(state, job_id, "info", "approval_required", reason,
+                  json!({"required_reviewers":required,"approval_count":approvals,"approval_expired":expired,"approval_rejected":rejected})).await?;
+            return Ok(());
+        }
+        let message = "Promotion checks passed; switching the active deployment";
+        transition_release_on(
+            &mut tx,
             release_id,
+            &current,
             ReleaseStatus::Promoting,
-            "Promotion checks passed; switching the active deployment",
+            message,
         )
         .await?;
+        tx.commit().await?;
+        announce_transition(state, release_id, ReleaseStatus::Promoting, message);
+    } else {
+        tx.commit().await?;
     }
     let reconciled =
         ingress::reconcile_environment_routes(state, &environment_id, release_id).await?;
@@ -986,17 +1110,24 @@ async fn run_project_cleanup(state: &AppState, job_id: &str, payload: &Value) ->
             "project still owns managed routes; remove them through a verified Nginx UI reconciliation before cleanup"
         );
     }
-    let releases = sqlx::query_scalar::<_, String>(
-        "SELECT r.id FROM releases r WHERE r.project_id=? ORDER BY r.created_at DESC",
+    let releases = sqlx::query_as::<_, (String, bool)>(
+        "SELECT r.id,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id)
+         FROM releases r WHERE r.project_id=? ORDER BY r.created_at DESC",
     )
     .bind(project_id)
     .fetch_all(&state.db)
     .await?;
-    for release_id in &releases {
-        runtime::cleanup_failed(state, job_id, release_id).await?;
+    for (release_id, preview) in &releases {
+        if *preview {
+            runtime::remove_preview_release(state, job_id, release_id).await?;
+        } else {
+            runtime::cleanup_failed(state, job_id, release_id).await?;
+        }
     }
     let repository_id: Option<String> = project.get("repository_id");
     let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM port_leases WHERE deployment_id IN (SELECT d.id FROM deployments d JOIN branch_previews b ON b.environment_id=d.environment_id WHERE b.project_id=?)")
+        .bind(project_id).execute(&mut *tx).await?;
     sqlx::query(
         "DELETE FROM deployments WHERE release_id IN (SELECT id FROM releases WHERE project_id=?)",
     )
@@ -1048,7 +1179,8 @@ async fn run_rollback(state: &AppState, job_id: &str, payload: &Value) -> Result
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("release_id missing"))?;
     let environment_id: String =
-        sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
+        sqlx::query_scalar("SELECT r.environment_id FROM releases r JOIN deployments d ON d.release_id=r.id
+            WHERE r.id=? AND (r.status IN ('retired','rolled_back') OR (r.status='active' AND d.active=1))")
             .bind(release_id)
             .fetch_one(&state.db)
             .await?;
@@ -1120,32 +1252,47 @@ async fn transition_release(
     next: ReleaseStatus,
     message: &str,
 ) -> Result<()> {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let current: String = sqlx::query_scalar("SELECT status FROM releases WHERE id=?")
         .bind(release_id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
-    let current_status = parse_status(&current)?;
+    transition_release_on(&mut tx, release_id, &current, next, message).await?;
+    tx.commit().await?;
+    announce_transition(state, release_id, next, message);
+    Ok(())
+}
+
+async fn transition_release_on(
+    connection: &mut sqlx::SqliteConnection,
+    release_id: &str,
+    current: &str,
+    next: ReleaseStatus,
+    message: &str,
+) -> Result<()> {
+    let current_status = parse_status(current)?;
     if !current_status.can_transition_to(next) {
         bail!("illegal release transition {current} -> {}", next.as_str());
     }
     let now = Utc::now().to_rfc3339();
-    let mut tx = state.db.begin().await?;
     sqlx::query("INSERT INTO release_events(release_id, from_status, to_status, message, created_at) VALUES (?, ?, ?, ?, ?)")
-        .bind(release_id).bind(&current).bind(next.as_str()).bind(message).bind(&now).execute(&mut *tx).await?;
+        .bind(release_id).bind(current).bind(next.as_str()).bind(message).bind(&now).execute(&mut *connection).await?;
     sqlx::query("UPDATE releases SET status=?, updated_at=?, started_at=COALESCE(started_at, ?), finished_at=CASE WHEN ? IN ('active','failed','canceled','retired') THEN ? ELSE finished_at END WHERE id=?")
-        .bind(next.as_str()).bind(&now).bind(&now).bind(next.as_str()).bind(&now).bind(release_id).execute(&mut *tx).await?;
+        .bind(next.as_str()).bind(&now).bind(&now).bind(next.as_str()).bind(&now).bind(release_id).execute(&mut *connection).await?;
     if next == ReleaseStatus::Staging {
         let environment_id: String =
             sqlx::query_scalar("SELECT environment_id FROM releases WHERE id=?")
                 .bind(release_id)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut *connection)
                 .await?;
         sqlx::query("INSERT INTO deployments(id, release_id, environment_id, engine, runtime_name, status, created_at, updated_at) VALUES (?, ?, ?, 'docker', ?, 'staging', ?, ?) ON CONFLICT(runtime_name) DO NOTHING")
-            .bind(Uuid::now_v7().to_string()).bind(release_id).bind(environment_id).bind(format!("deplj-{}", release_runtime_key(release_id))).bind(&now).bind(&now).execute(&mut *tx).await?;
+            .bind(Uuid::now_v7().to_string()).bind(release_id).bind(environment_id).bind(format!("deplj-{}", release_runtime_key(release_id))).bind(&now).bind(&now).execute(&mut *connection).await?;
     }
-    tx.commit().await?;
-    let _ = state.events.send(json!({"kind":"release.transition","release_id":release_id,"status":next.as_str(),"message":message}).to_string());
     Ok(())
+}
+
+fn announce_transition(state: &AppState, release_id: &str, next: ReleaseStatus, message: &str) {
+    let _ = state.events.send(json!({"kind":"release.transition","release_id":release_id,"status":next.as_str(),"message":message}).to_string());
 }
 
 fn parse_status(value: &str) -> Result<ReleaseStatus> {

@@ -348,10 +348,51 @@ test('an environment selects one runtime and binds Kubernetes plans to its clust
   await expect(page.getByRole('button', { name: 'Queue release' })).toBeDisabled()
 })
 
+test('a deployment environment can link and unlink a verified CheckGate connection', async ({ page }) => {
+  await mockDashboard(page)
+  const environment = { id: 'environment-1', name: 'Production', slug: 'production', branch_pattern: 'main', runtime_engine: 'docker', trigger_mode: 'manual' }
+  const link = { integration_id: 'production-flags', name: 'Production flags', status: 'connected', dashboard_url: 'https://flags.example.test/flags' }
+  let linked = null
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [{ ...environment, checkgate: linked ? link : null }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: { items: [
+    { id: link.integration_id, kind: 'checkgate', name: link.name, status: 'connected', checkgate_environment_id: 'cc89a0e8-151a-4cf3-8541-07d3b12b8fc1' },
+    { id: 'unverified', kind: 'checkgate', name: 'Untested flags', status: 'not_tested' },
+  ] } }))
+  await page.route('**/api/environments/environment-1/checkgate', (route) => {
+    expect(route.request().method()).toBe('PUT')
+    linked = route.request().postDataJSON().integration_id
+    return route.fulfill({ status: 204 })
+  })
+
+  await page.goto('/projects/project-1/environments')
+  const edit = page.getByRole('button', { name: 'CheckGate', exact: true })
+  await edit.click()
+  const dialog = page.getByRole('dialog', { name: 'Link CheckGate environment' })
+  const select = dialog.getByRole('button', { name: /CheckGate connection/ })
+  await select.press('ArrowDown')
+  await expect(dialog.getByRole('option', { name: /Untested flags/ })).toHaveCount(0)
+  await select.press('Enter')
+  await dialog.getByRole('button', { name: 'Save link' }).click()
+  await expect(dialog).toBeHidden()
+  expect(linked).toBe('production-flags')
+  const dashboard = page.getByRole('link', { name: /CheckGate flags for Production flags/ })
+  await expect(dashboard).toHaveAttribute('href', 'https://flags.example.test/flags')
+  await edit.click()
+  await select.click()
+  await dialog.getByRole('option', { name: 'No connection' }).click()
+  await dialog.getByRole('button', { name: 'Save link' }).click()
+  await expect(dialog).toBeHidden()
+  expect(linked).toBeNull()
+  await expect(dashboard).toHaveCount(0)
+})
+
 test('Docker readiness settings are saved separately from environment placement', async ({ page }) => {
   await mockDashboard(page)
   const environment = { id: 'environment-1', name: 'Production', slug: 'production', branch_pattern: 'main', runtime_engine: 'docker', trigger_mode: 'manual', health_path: '/health', readiness_timeout_seconds: 120, retention_count: 5 }
   let updated
+  let smokeUrl
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
   await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [{ ...environment, ...updated }] } }))
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
@@ -359,6 +400,14 @@ test('Docker readiness settings are saved separately from environment placement'
     expect(route.request().method()).toBe('PUT')
     updated = route.request().postDataJSON()
     return route.fulfill({ json: { id: environment.id, ...updated } })
+  })
+
+  await page.route('**/api/environments/environment-1/smoke-check', (route) => {
+    if (route.request().method() === 'PUT') {
+      smokeUrl = route.request().postDataJSON().url
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: { url: smokeUrl ?? null } })
   })
 
   await page.goto('/projects/project-1/environments')
@@ -372,6 +421,13 @@ test('Docker readiness settings are saved separately from environment placement'
   expect(updated).toEqual({ health_path: '/ready', readiness_timeout_seconds: 45 })
   await expect(page.getByText('/ready', { exact: true })).toBeVisible()
   await expect(page.getByText('45s timeout')).toBeVisible()
+  await page.getByRole('button', { name: 'Smoke check', exact: true }).click()
+  const check = page.getByRole('dialog', { name: 'Post-deploy smoke check' })
+  await check.getByLabel('Endpoint URL').fill('https://studio.example.test/ready')
+  await check.getByRole('button', { name: 'Save check' }).click()
+  await expect(check).toBeHidden()
+  expect(smokeUrl).toBe('https://studio.example.test/ready')
+
 })
 
 test('managed cluster placement requires a reviewed namespace grant', async ({ page }) => {
@@ -577,6 +633,54 @@ test('a Docker project imports .env into the selected branch scope', async ({ pa
   await expect(page.getByText('Imported 2 variables.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Replace MODE' })).toBeVisible()
   await expect(page.getByText('BuildKit secret', { exact: true })).toBeVisible()
+})
+
+test('a source configures signed branch previews and requests cleanup', async ({ page }) => {
+  await mockDashboard(page)
+  let settings = null
+  let closing = false
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+    id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+    source_strategy: { kind: 'dockerfile', runtime_port: 8080 },
+  } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [
+    { id: 'docker-env', name: 'Development', branch_pattern: 'dev', runtime_engine: 'docker' },
+  ] } }))
+  await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/projects/project-1/branch-previews', (route) => {
+    if (route.request().method() === 'PUT') {
+      settings = route.request().postDataJSON()
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: { settings, limit: 5, items: settings ? [{
+      id: 'preview-id', branch: 'preview/card', release_status: 'active', expires_at: 1893456000, expiring: closing,
+      cleanup_status: closing ? 'queued' : null, host_address: '127.0.0.1', host_port: 22001,
+      release_id: 'preview-release',
+    }] : [] } })
+  })
+  await page.route('**/api/projects/project-1/branch-previews/preview-id', (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    closing = true
+    return route.fulfill({ status: 202, json: {} })
+  })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/projects/project-1/environments')
+  await page.getByText('Branch previews', { exact: true }).click()
+  await page.getByRole('button', { name: 'Configure previews' }).click()
+  const config = page.getByRole('dialog', { name: 'Configure branch previews' })
+  await config.getByLabel('Enable automatic previews').check()
+  await config.getByLabel('Lifetime (hours)').fill('6')
+  await config.getByRole('button', { name: 'Save preview settings' }).click()
+  await expect(config).toBeHidden()
+  expect(settings).toEqual({ enabled: true, template_id: 'docker-env', branch_prefix: 'preview/', ttl_hours: 6 })
+  const previews = page.getByRole('list', { name: 'Branch preview environments' })
+  await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveAttribute('href', 'http://127.0.0.1:22001')
+  await previews.getByRole('button', { name: 'Expire preview' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Clean up branch preview' })
+  await confirm.getByRole('button', { name: 'Schedule cleanup' }).click()
+  await expect(previews.getByText('Expiring')).toBeVisible()
+  await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveCount(0)
 })
 
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
@@ -825,6 +929,57 @@ test('VoidAuth routes stay visibly blocked and can be removed safely', async ({ 
   await expect(page.getByRole('heading', { name: 'No routes configured' })).toBeVisible()
 })
 
+test('settings sends a test notification and shows deployment and backup delivery state', async ({ page }) => {
+  await mockDashboard(page)
+  let requested = false
+  let reads = 0
+  await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
+    ready: true, release_ready: false, database: { available: true }, worker: { available: true },
+    dependencies: [], port_range: { start: 22000, end: 22999 }, public_url: 'https://deploy.example.test',
+  } }))
+  await page.route('**/api/updates', (route) => route.fulfill({ json: {} }))
+  await page.route('**/api/notifications', (route) => {
+    reads++
+    return route.fulfill({ json: { configured: true, approval_reminder_hours: 24, items: [
+      ...(requested ? [{ id: 'test', event: 'notification.test', subject: 'DEPLj', path: '/settings', status: 'pending', attempts: 0, created_at: 1700000000 }] : []),
+      { id: 'deploy', event: 'deployment.docker.active', subject: 'Studio', scope: 'Production', path: '/projects/source/releases/release', status: 'delivered', attempts: 1, created_at: 1700000000 },
+      { id: 'docker-review', event: 'deployment.docker.approval_pending', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#project-releases', status: 'pending', attempts: 0, created_at: 1700000000 },
+      { id: 'kube-review', event: 'deployment.kubernetes.approval_pending', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#kubernetes-approvals', status: 'delivered', attempts: 1, created_at: 1700000000 },
+      { id: 'kube-reminder', event: 'deployment.kubernetes.approval_reminder', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#kubernetes-approvals', status: 'delivered', attempts: 1, created_at: 1700000000 },
+      { id: 'backup', event: 'backup.offhost.failed', subject: 'Studio', path: '/projects/groups/group', status: 'failed', attempts: 4, last_error: 'Receiver returned HTTP 503', created_at: 1700000000 },
+    ] } })
+  })
+  await page.route('**/api/notifications/test', (route) => {
+    expect(route.request().method()).toBe('POST')
+    requested = true
+    return route.fulfill({ status: 202, json: {} })
+  })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/settings')
+  const history = page.getByText('Deployment and backup notifications', { exact: true })
+  await expect(history).toBeVisible()
+  expect(reads).toBe(0)
+  await history.click()
+  const items = page.getByRole('list', { name: 'Recent notification deliveries' })
+  const deploy = items.getByRole('listitem').filter({ hasText: 'Docker or Compose release promoted' })
+  await expect(deploy).toContainText('Delivered')
+  await expect(deploy.getByRole('link')).toHaveAttribute('href', '/projects/source/releases/release')
+  const dockerApproval = items.getByRole('listitem').filter({ hasText: 'Docker or Compose release needs reviewers' })
+  await expect(dockerApproval).toContainText('Pending')
+  await expect(dockerApproval.getByRole('link')).toHaveAttribute('href', '/projects/groups/group#project-releases')
+  const kubeApproval = items.getByRole('listitem').filter({ hasText: 'Kubernetes plan needs reviewers' })
+  await expect(kubeApproval.getByRole('link')).toHaveAttribute('href', '/projects/groups/group#kubernetes-approvals')
+  await expect(page.getByText('Pending approval reminders repeat every 24 hours.')).toBeVisible()
+  const reminder = items.getByRole('listitem').filter({ hasText: 'Kubernetes approval reminder' })
+  await expect(reminder.getByRole('link')).toHaveAttribute('href', '/projects/groups/group#kubernetes-approvals')
+  const backup = items.getByRole('listitem').filter({ hasText: 'Off-host backup failed' })
+  await expect(backup).toContainText('Receiver returned HTTP 503')
+  await expect(backup.getByRole('link')).toHaveAttribute('href', '/projects/groups/group')
+  await page.getByRole('button', { name: 'Send test notification' }).click()
+  await expect(page.getByText('Test notification queued.')).toBeVisible()
+  await expect(items.getByRole('listitem').filter({ hasText: 'Test notification' })).toContainText('Pending')
+})
+
 test('host trust controls remain release-gated until the owner confirms them', async ({ page }) => {
   await mockDashboard(page)
   let saved
@@ -893,6 +1048,84 @@ test('unused encrypted integrations can be removed through the GUI', async ({ pa
   await dialog.getByRole('button', { name: 'Remove integration' }).click()
   await expect.poll(() => removed).toBe(true)
   await expect(page.getByText('not configured', { exact: false }).first()).toBeVisible()
+})
+
+test('CheckGate environments can be added and tested without displaying the SDK key', async ({ page }) => {
+  await mockDashboard(page)
+  let connection
+  let checked = false
+  await page.route('**/api/integrations', async (route) => {
+    if (route.request().method() === 'POST') {
+      connection = route.request().postDataJSON()
+      return route.fulfill({ status: 201, json: { id: 'checkgate-prod' } })
+    }
+    const items = connection ? [{
+      id: 'checkgate-prod', kind: connection.kind, name: connection.name, base_url: connection.base_url,
+      status: checked ? 'connected' : 'not_tested',
+      checkgate_snapshot: checked ? '1 flag in the environment snapshot' : null,
+    }] : []
+    return route.fulfill({ json: { items } })
+  })
+  await page.route('**/api/integrations/checkgate-prod/test', (route) => {
+    checked = true
+    return route.fulfill({ json: { status: 'connected' } })
+  })
+  await page.goto('/integrations')
+  await page.getByRole('heading', { name: 'CheckGate', exact: true }).locator('..').getByRole('button', { name: 'Connect' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add CheckGate environment' })
+  await dialog.getByLabel('Connection name').fill('Production flags')
+  await dialog.getByLabel('CheckGate URL').fill('https://flags.example.test')
+  await expect(dialog.getByRole('button', { name: 'Save connection' })).toBeDisabled()
+  await dialog.getByLabel('CheckGate SDK key').fill('fixture-sdk-key')
+  await dialog.getByRole('button', { name: 'Save connection' }).click()
+  await expect(dialog).toBeHidden()
+  expect(connection).toEqual({ kind: 'checkgate', name: 'Production flags', base_url: 'https://flags.example.test', credential: 'fixture-sdk-key' })
+  const card = page.getByRole('heading', { name: 'Production flags' }).locator('..')
+  await card.getByRole('button', { name: 'Test' }).click()
+  await expect(card).toContainText('1 flag in the environment snapshot')
+  await expect(card.getByRole('link', { name: 'Open CheckGate' })).toHaveAttribute('href', 'https://flags.example.test')
+  await card.getByRole('button', { name: 'Configure' }).click()
+  const edit = page.getByRole('dialog', { name: 'Configure CheckGate' })
+  await expect(edit.getByLabel('CheckGate SDK key')).toHaveValue('')
+  await edit.getByLabel('CheckGate URL').fill('https://other.example.test')
+  await expect(edit.getByRole('button', { name: 'Save connection' })).toBeDisabled()
+})
+
+test('a source shows recent GitHub push outcomes and links to the queued release', async ({ page }) => {
+  await mockDashboard(page)
+  const project = {
+    id: 'project-1', name: 'Studio', slug: 'studio', status: 'configured',
+    repository: { provider: 'github', owner: 'northstar', name: 'studio', clone_url: 'https://github.com/northstar/studio.git', default_branch: 'main' },
+  }
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/secrets?scope_id=project-1', (route) => route.fulfill({ json: { items: [
+    { scope_type: 'project', name: 'github_webhook_secret' },
+  ] } }))
+  let historyRequests = 0
+  await page.route('**/api/projects/project-1/webhook-deliveries', (route) => {
+    historyRequests++
+    return route.fulfill({ json: { items: [
+      { delivery_id: 'accepted-delivery', ref_name: 'refs/heads/main', commit_sha: 'a'.repeat(40), result: 'queued', release_id: 'release-1', received_at: '2026-12-04T10:00:00Z' },
+      { delivery_id: 'skipped-delivery', ref_name: 'refs/heads/feature/preview', commit_sha: 'b'.repeat(40), result: 'ignored_no_environment', received_at: '2026-12-04T09:00:00Z' },
+    ] } })
+  })
+
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/projects/project-1/settings')
+  const history = page.getByText('Recent push deliveries', { exact: true })
+  await expect(history).toBeVisible()
+  expect(historyRequests).toBe(0)
+  await history.click()
+  const items = page.getByRole('list', { name: 'Push deliveries' }).getByRole('listitem')
+  await expect(items).toHaveCount(2)
+  await expect(items.first()).toContainText('Docker release queued')
+  await expect(items.first().getByRole('link', { name: 'Open release' })).toHaveAttribute('href', '/projects/project-1/releases/release-1')
+  await expect(items.last()).toContainText('No matching push environment')
+  await expect(items.last()).toContainText('feature/preview')
+  await page.getByRole('button', { name: 'Refresh deliveries' }).click()
+  await expect.poll(() => historyRequests).toBeGreaterThan(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
 })
 
 test('multiple GitHub accounts can be saved and a private repository attached to a project', async ({ page }) => {

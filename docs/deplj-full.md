@@ -4,6 +4,43 @@ DEPLj currently ships the **Connect** distribution: the containerized control pl
 
 The [Full preview bundle](../deploy/full/README.md#install-from-the-bundle) packages the unprivileged control-plane service, typed helper, and pinned k3s and kubectl binaries. Its installer starts the two DEPLj services. First-run owner setup then opens the reviewed k3s installation in the console.
 
+## Install and recover
+
+Download the Linux AMD64 Full bundle and follow the [native installer
+guide](../deploy/full/README.md#install-from-the-bundle). The setup screen opens
+after the control-plane service starts. Create the owner account and then
+review the pinned k3s installation.
+
+[![DEPLj Full owner setup with first-run token, username, and password fields](screenshots/full-owner-setup.png)](screenshots/full-owner-setup.png)
+
+The [native recovery guide](../deploy/full/README.md#native-backup-and-restore)
+covers exporting an encrypted cold backup and reviewing its restoration on a
+clean replacement. The backup carries the owner, managed destination, scoped
+cluster credential, and default local-path data forward together. Restore is
+run directly from the trusted bundle by the system administrator while the
+control plane and k3s are offline.
+
+### Native k3s maintenance
+
+The [native maintenance guide](../deploy/full/README.md#reviewed-native-k3s-upgrade-and-rollback)
+covers the reviewed upgrade from `v1.37.2+k3s1` to `v1.37.3+k3s1` and
+rollback on the same host. Both operations use the cold maintenance window
+and the encrypted pre-upgrade checkpoint. Rollback restores the k3s
+datastore and default local-path volume data while retaining the current
+DEPLj account and deployment records.
+
+
+### Native repair and retirement
+
+The [repair and uninstall guide](../deploy/full/README.md#reviewed-repair-and-uninstall)
+covers reviewed offline repair of the current k3s pin and removal of the
+native runtime. Repair leaves the datastore and volumes in place. Uninstall
+moves the native files and data into reviewed retention paths while keeping
+the DEPLj console and external destinations available after maintenance.
+Both commands use the same cold backup format and host lock as native
+maintenance.
+
+
 ## Implemented foundation
 
 `deplj-host-helper preflight` is a separate binary and the first host-side contract. It performs no mutation and emits human-readable or stable JSON output. Required checks cover:
@@ -45,9 +82,18 @@ The helper also defines content-addressed `plan_namespace_grant` and `apply_name
 
 The authenticated control-plane endpoints persist only completed grant evidence and audit the operator. Managed environment placement and application apply both require an applied record for the exact cluster and namespace, and a database uniqueness boundary prevents two environments from claiming the same namespace on one cluster. The environment UI exposes the reviewed resources, full plan identity, exact typed confirmation, already-applied recovery state, and verified completion in both creation and placement workflows. External clusters remain on their separate operator-supplied credential path.
 
+[Reviewed credential rotation](../deploy/full/README.md#rotate-the-native-k3s-credential)
+keeps the existing native k3s service account and its namespace grants. The
+owner reviews the target and confirms the current plan. DEPLj verifies the
+replacement credential, atomically commits it with rotation progress, and
+then verifies the stored replacement before the helper removes the old
+Secret using Kubernetes object preconditions. An interrupted rotation
+resumes from its saved phase.
+
+
 The current grant includes the namespaced Role, RoleBinding, ResourceQuota, and LimitRange permissions used by application guardrails. Reopen and confirm any grant created with older preview builds before redeploying. Use a version-matched control plane and host helper. The cluster overview reads nodes and granted namespaces through their separate API scopes and reports any namespace it could not observe.
 
-Every future privileged operation must:
+Privileged lifecycle operations exposed through the console must:
 
 1. run as a dedicated root-owned systemd service outside the DEPLj container;
 2. listen on a root-controlled local Unix socket with an authenticated, versioned protocol;
@@ -58,6 +104,25 @@ Every future privileged operation must:
 7. leave application volumes and external clusters untouched unless a separately reviewed data-retention action says otherwise.
 
 No UI endpoint may claim to install, upgrade, repair, restore, or uninstall a managed cluster before the corresponding typed operation, journal, filesystem policy, recovery behavior, and failure tests exist. See [`../deploy/full/README.md`](../deploy/full/README.md) for the exact binary, config, socket, service, and client commands.
+
+## Native worker enrollment
+
+[Reviewed worker enrollment](../deploy/full/README.md#enroll-a-native-k3s-worker)
+runs on the native hosts as root. The server review binds the target cluster,
+CA hash, worker name and IPv4, pinned artifact, and a short ticket lifetime.
+It issues an agent-only bootstrap credential into a private file for direct
+transfer. The worker installs the matching pinned binary and k3s agent unit.
+Server verification records the Ready worker's Node UID and revokes bootstrap
+authentication. The console reads the new node through its existing managed
+Kubernetes connection. Cold maintenance remains restricted to a single-node
+cluster because worker-local volumes are outside that recovery layout.
+
+[Reviewed worker removal](../deploy/full/README.md#remove-a-native-k3s-worker)
+binds the cluster, enrolled Node UID, and active Pod identities to a
+separate removal review. It cordons the worker, respects Pod disruption
+budgets through the Eviction API, and blocks on node-local storage. The
+operator shuts the worker down before the server verifies its stale heartbeat
+and detached storage, deletes the exact Node, and retires its enrollment.
 
 ## Operation journal contract
 
@@ -73,8 +138,113 @@ The downloader is invoked only by the confirmed install bootstrap. Its returned 
 
 ## Durable ownership record
 
-The database has a separate `managed_cluster_installations` record for helper-owned lifecycle evidence: helper instance, lifecycle state, exact k3s version and digest, non-secret configuration, current operation summary, last backup identity/time, and available upgrade version. A cluster cannot be relabeled `managed` until that record exists. The public external-cluster endpoint refuses to update a managed record, and the ordinary disconnect path refuses managed ownership even when no workloads are assigned. The UI shows lifecycle and backup state and disables external disconnect. A future authenticated helper must be the only writer that creates and advances this record.
+The database has a separate `managed_cluster_installations` record for helper-owned lifecycle evidence: helper instance, lifecycle state, exact k3s version and digest, non-secret configuration, current operation summary, last backup identity/time, and available upgrade version. A cluster cannot be relabeled `managed` until that record exists. The public external-cluster endpoint refuses to update a managed record, and the ordinary disconnect path refuses managed ownership even when no workloads are assigned. The UI shows lifecycle and backup state and disables external disconnect. Online lifecycle changes use the authenticated helper. Offline recovery carries the existing record forward with the matching encrypted credential and helper journal.
+
+## Clean-host acceptance evidence
+
+The native bootstrap gate passed on a fresh Debian 13 AMD64 cloud image in
+QEMU with four vCPUs, 5 GiB RAM, and a 40 GiB disk. The lab verified the cloud
+image checksum and built the patched Linux AMD64 Full bundle from `dev` at
+`8377c8b`.
+
+The read-only installer check passed, the package started both DEPLj services,
+and first-run owner claim succeeded. The reviewed installer pinned k3s
+`v1.37.2+k3s1`. The gate verified the Ready node, workload scheduling,
+cluster DNS, data persistence across Pod replacement, resource metrics, and
+disposable namespace cleanup. The registered managed destination connected
+using its stored scoped credential.
+
+The restart gate verified that the owner session and stored Kubernetes
+credential survived restarting `deplj.service`. While `k3s.service` was
+stopped, DEPLj remained signed in and reported the cluster unreachable.
+Starting k3s reconnected the original managed destination.
+
+An earlier run on a two-vCPU emulated VM timed out during cold readiness
+with a separate build running at the same time. The clean rerun used the same
+patched bundle with four vCPUs and no concurrent build.
+
+### Cold recovery drill
+
+The lab wrote a marker into a workload's local-path PVC and used the native
+recovery command to export an age-encrypted cold backup. It verified the
+archive hash after transfer and removed the source VM disk. The replacement
+was a new Debian 13 AMD64 VM with a distinct machine identity and the
+original k3s node name and advertise IPv4 address.
+
+The replacement rejected a tampered archive and a wrong confirmation. A
+valid review left the host uninstalled. Confirming the archive restored the
+control plane and k3s. The original owner signed in, the same managed
+destination reconnected with its stored scoped credential, and DEPLj showed
+the backup record. A restarted deployment read the original marker from its
+restored PVC. Its SHA-256 matched the source marker
+`58202ad65801ee7dde1074e64510d83cdfc7c3dd29f1ac2af2ca2d7325d8f931`.
+
+[![Restored native k3s destination showing a connected healthy cluster and recorded backup](screenshots/full-managed-cluster.png)](screenshots/full-managed-cluster.png)
+
+### Native maintenance drill
+
+On a disposable Debian 13 AMD64 VM, the lab upgraded the registered native
+cluster from `v1.37.2+k3s1` to `v1.37.3+k3s1`, then rolled back using the
+same verified cold checkpoint. Both transitions preserved owner sign-in and
+the existing scoped managed connection. After rollback, a newly started Pod
+read the pre-upgrade PVC marker, and the retained volume directory still
+held the post-upgrade marker. Both reviews rejected incorrect confirmations.
+
+The emulated guest kernel panicked during the first workload restart after
+the upgrade. After reboot, the same upgraded cluster came back online and
+the workload verification and rollback completed.
+
+### Native credential rotation drill
+
+On a disposable Debian 13 AMD64 VM, the lab rotated the native credential
+twice. It stopped the helper while the first rotation was preparing and
+restarted both DEPLj services after switching the vault credential. The
+reviewed confirmation resumed both phases. Each previous token still had
+its granted namespace access before revocation, and Kubernetes rejected
+it afterward. The final credential reconnected through the stored
+kubeconfig and retained the namespace grant.
+
+### Native repair and uninstall drill
+
+On a disposable Debian 13 AMD64 VM, the lab damaged the k3s binary and
+configuration and removed its service unit. It interrupted repair after
+the first file replacement and resumed with the same confirmation. The
+original owner signed in, the stored managed connection worked, and a
+restarted Pod read its original local-path PVC marker.
+
+The lab took a fresh encrypted checkpoint and verified its SHA-256 off-host.
+Uninstall rejected the earlier checkpoint and an incorrect confirmation. An
+interruption after the first move resumed with the same review. The k3s
+service and original runtime paths were absent afterward. The retained
+SQLite datastore and PVC marker were present, and DEPLj returned with the
+original owner and external destination fixture available.
+
+### Native worker enrollment drill
+
+On separate Debian 13 AMD64 VMs, the enrollment CLI rejected an incorrect
+confirmation, retired an unused ticket, and installed the pinned
+`v1.37.2+k3s1` systemd agent. Server verification recorded the Ready worker's
+Node UID and revoked the ticket. After a systemd restart, the worker renewed
+its Kubernetes lease using its node credential. The cold-maintenance guard
+refused to run while enrollment was active.
+
+The emulated server panicked during guided bootstrap. After recovery,
+the enrollment drill used a disposable managed-cluster record for the
+running native server. A single fresh-host run from guided bootstrap
+through worker enrollment remains to be verified.
+
+### Native worker removal drill
+
+A two-node k3s lab blocked the reviewed eviction while a Pod disruption
+budget protected the workload. After the budget was removed, the workload
+rescheduled onto the remaining node. Removal refused the worker while it
+was still running. Once its agent stopped and its heartbeat was stale, the
+CLI deleted the reviewed Node and retired the enrollment record. The
+replacement workload remained running.
 
 ## Remaining acceptance
 
-The helper bootstrap and guided UI do not complete DEPLj Full. Credential rotation, upgrades, rollback, backup/restore, repair, uninstall, node enrollment, and fresh-host failure recovery remain open in `TODO.md`.
+The installer, guided bootstrap, service restart gate, offline recovery,
+native maintenance, credential rotation, repair, and uninstall have been
+verified on Debian 13 AMD64. Live autoscaling on native Full, worker-aware
+maintenance and recovery, and control-plane HA are tracked in [TODO.md](../TODO.md).

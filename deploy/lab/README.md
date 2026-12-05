@@ -125,6 +125,93 @@ python3 deploy/lab/verify_full_bootstrap.py --owner lab-owner --password-file /r
 
 The first run prints the current install plan. Review its actions and pass `--confirm-plan PLAN_ID` on a second run of the same command to execute it. The runner checks host preflight, verifies k3s scheduling, networking, storage, and metrics through the typed helper, and tests the encrypted credential after registration. An unsupported host exits before preparing or executing an install.
 
+### Full preview service restart gate
+
+After the native Full bootstrap has registered a healthy cluster on a
+disposable supported Linux host, record its cluster ID and run on that host:
+
+```sh
+sudo python3 deploy/lab/verify_full_bootstrap.py \
+  --owner acceptance-owner --password-file /path/to/private-password-file \
+  --check-restarts CLUSTER_ID
+```
+
+The check restarts DEPLj, verifies that the owner session and stored cluster
+credential survive, then stops k3s and checks that DEPLj remains available.
+It starts k3s again even if a check fails and verifies the existing managed
+registration reconnects. Record this result separately from fresh-host
+backup recovery and credential rotation.
+
+### Native backup recovery on a replacement host
+
+Use two disposable supported AMD64 VMs. On the source, complete the Full
+bootstrap, record the managed cluster ID, and write a marker to a
+`local-path` PVC. Follow the [native recovery guide](../full/README.md#native-backup-and-restore)
+to export an encrypted backup and retain the original bundle off-host.
+
+Shut down the source and restore on the other VM with the same advertise
+address. Record the replacement's distinct machine identity. Verify the
+original owner can sign in, the same managed cluster ID reconnects through
+**Test connection**, and a newly started Pod can read the original marker.
+Compare the marker SHA-256 on both hosts. Check that the restore review
+leaves services and configuration absent, and that corrupted archives and
+incorrect confirmations fail before installation starts.
+
+Run the archive-boundary tests with `python3 -B deploy/lab/test_full_recovery.py`.
+
+
+### Native k3s upgrade and rollback
+
+Use a disposable AMD64 Full host with a registered managed cluster. Write a
+marker to a `local-path` PVC, take the cold pre-upgrade backup, and follow the
+[reviewed native maintenance guide](../full/README.md#reviewed-native-k3s-upgrade-and-rollback).
+
+After upgrading, verify the original owner, managed cluster ID and scoped
+connection. Restart the workload and read the original marker. Write a
+second marker before cold rollback. Verify the previous k3s version and
+original marker after rollback, and check the retained directory for the
+post-upgrade marker.
+
+Run the plan and interruption tests with
+`python3 -B deploy/lab/test_full_maintenance.py`.
+
+
+### Native k3s credential rotation
+
+On a disposable native Full host, copy `verify_native_rotation.py` and
+`verify_full_bootstrap.py` into the same directory. Run it against the
+previously registered native cluster.
+
+```sh
+sudo python3 -B verify_native_rotation.py --owner acceptance-owner \
+  --password-file /path/to/private-password-file --cluster CLUSTER_UUID
+```
+
+The check grants a disposable namespace, interrupts rotation before
+preparation and after the vault switch, and verifies that the old token
+continues to work until revocation. It performs two rotations to cover
+the original token and a rotated token. Both prior tokens must eventually
+be rejected, and the final token must still have namespace access.
+
+
+### Native k3s repair and uninstall
+
+Use a disposable AMD64 Full host with a registered native cluster. Write a
+marker to a `local-path` PVC, create and verify a cold backup, then remove
+the native k3s unit and damage the binary and config. Follow the
+[reviewed repair guide](../full/README.md#repair-the-installed-k3s-pin).
+Interrupt the test after the first file repair and verify the same review
+resumes. Check the original owner, managed connection, and marker from a
+restarted Pod.
+
+Create a new cold backup and follow the
+[reviewed uninstall guide](../full/README.md#uninstall-native-k3s-and-retain-its-data).
+Verify the k3s unit and original paths are absent, the retained PVC still
+contains its marker, and DEPLj still serves the owner and external
+destination records. Run the filesystem tests with
+`python3 -B deploy/lab/test_full_lifecycle.py`.
+
+
 ## Remove
 
 ```powershell
@@ -132,3 +219,38 @@ The first run prints the current install plan. Review its actions and pass `--co
 ```
 
 The stop script targets only the `deplj-acceptance` Compose project and removes its control plane, nested daemon, registry, cluster, proxy, network, and named volumes. Generated `.lab.env` and kubeconfig artifacts remain local so you can audit or reuse them; delete those two ignored paths when you no longer need them.
+
+### Deployment approvals on disposable workloads
+
+Run against the image built from the revision you want to verify.
+
+```sh
+docker build --tag deplj:approval-acceptance .
+npm --prefix frontend ci
+npm --prefix frontend run test:acceptance:deployment-approvals
+```
+
+The runner creates a uniquely named Compose project with a loopback control
+plane, a dedicated Docker daemon, and a disposable single-node k3s cluster.
+It checks that a rejected Docker promotion stays held after a control-plane
+restart, then verifies a reachable workload after fresh approval. It also
+checks Kubernetes rejection and expiry while queued before applying a fresh
+approved plan and observing its ready replica. Fixture timestamps and job
+delays are written only to the disposable control-plane database.
+
+With the default receiver, the test verifies the two rejection alerts in
+delivery history. To require a successful HTTP acknowledgment too, set
+`DEPLJ_ACCEPTANCE_WEBHOOK_URL` to an HTTPS fixture receiver you control and
+that accepts the generic webhook payload. The test tears down its own stack
+and volumes. Set `DEPLJ_ACCEPTANCE_KEEP_FAILED=1` to preserve a failed stack
+for inspection. Set `DEPLJ_ACCEPTANCE_IMAGE` to test a different local image
+or a release image you have already pulled.
+
+### Live Kubernetes autoscaling
+
+Build the image as above, then run `npm --prefix frontend run test:acceptance:kubernetes-autoscaling`.
+The gate creates a separate k3s stack, deploys two independently autoscaled
+components, and drives CPU load in only one component. It waits for the
+configured scale-down stabilization window after removing the load. It then
+stops Metrics Server inside the disposable cluster, checks DEPLj's degraded
+capabilities, and restores Metrics Server.

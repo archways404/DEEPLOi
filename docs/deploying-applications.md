@@ -42,6 +42,20 @@ When a name appears in several scopes, DEPLj uses the environment value first, f
 
 In source **Settings → GitHub push webhook**, copy the payload URL and set a shared secret in DEPLj and GitHub. Configure GitHub to send push events as `application/json`. A matching Docker or Compose branch can queue a release when the environment uses the push trigger. For Kubernetes, a matching push prepares a review for the exact commit. You apply that review explicitly.
 
+Open **Recent push deliveries** under the webhook settings to see whether DEPLj queued a release, requested a Kubernetes review, skipped an existing release, or found no environment with a matching branch and push trigger. Use **Open release** to inspect a queued Docker or Compose release. **Refresh deliveries** reloads the newest 25 entries.
+
+If a push is missing, check **Settings → Webhooks → Recent Deliveries** in GitHub for the payload URL, HTTP response, and delivery ID. Confirm that GitHub sent a branch push and uses the same secret saved in DEPLj. The DEPLj list covers branch pushes processed after this feature was installed. GitHub retains the request and response for failed deliveries.
+
+### Preview a branch
+
+On a GitHub source with a **Dockerfile** or **Command** strategy, open **Environments → Branch previews → Configure previews**. Turn on automatic previews, choose an existing Docker environment for placement, readiness, and resource limits, and enter a prefix such as `preview/` and a lifetime of 1–168 hours. Configure the [GitHub push webhook](#connect-github-push-events) on that source before pushing.
+
+Push a branch such as `preview/new-layout`. DEPLj runs the exact commit in a separate environment and promotes it after the health check. Open **Branch previews** to find the running endpoint, release, and expiry time. It uses a direct port on the selected Docker destination. Reachability follows that destination’s bind address and firewall. Use an appropriate destination for disposable branch workloads and only enable previews for repositories whose branch authors you trust.
+
+Each preview starts with an empty variable set. Its project defaults, source defaults, branch overrides, and environment credentials stay out of the build and runtime. The repository credential still authenticates the Git checkout. Branches already assigned to a normal environment and the repository’s default branch keep their existing behavior.
+
+A newly queued revision renews the lifetime. Redelivery of an existing release keeps its expiry. DEPLj cleans up when the lifetime ends, after a signed GitHub branch deletion, or when you select **Expire preview**. It removes the preview’s labeled containers and their anonymous volumes, release images, workspaces, and port leases. If the destination is unavailable, the cleanup status stays visible for retry. The limit is five previews per source, including ones waiting for cleanup. Disabling creation leaves existing previews on their expiry schedule.
+
 ### Configure Docker readiness
 
 Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
@@ -68,6 +82,31 @@ DEPLj asks the cluster for a server-side dry run before applying with a dedicate
 
 The **Kubernetes** screen shows cluster health, namespace inventory, and rollout status. **Topology** follows relationships among Ingress, Services, workloads, pods, and storage. Open **Inspect logs** from replica placement for a pod’s bounded terminal stream. Workload health is available without Metrics Server. CPU and memory utilization and HPA targets depend on the metrics API.
 
+## Use CheckGate feature flags
+
+Configure a [CheckGate SDK](https://checkgate-sh.github.io/checkgate/sdks/nodejs)
+in your application. For example, read `CHECKGATE_URL` and `CHECKGATE_SDK_KEY`
+at runtime and pass them as the SDK's server URL and key.
+
+- **Docker / Compose** — save both variables on the deployment environment.
+  Keep the SDK key as a runtime value in DEPLj's encrypted variable storage.
+- **Kubernetes** — set `CHECKGATE_URL` as a plain component variable and map
+  `CHECKGATE_SDK_KEY` to an existing Secret in that environment's namespace.
+
+Use each environment's own key and a URL reachable from the workload.
+[DEPLj's CheckGate connection](integration-contracts.md#checkgate-feature-flags)
+uses its separately saved key to test flag availability. Your app evaluates
+flags through its SDK.
+
+## Compare a pending release
+
+In Docker approval or ready release details, open **Compare with active
+release** to inspect the revision and changes to saved variable bindings.
+The comparison lists variable names only. In Kubernetes approval cards,
+open **Compare with last healthy revision** to inspect changed components,
+including images, replicas, autoscaling bounds, and resource settings.
+A rendered manifest change can include settings outside the component diff.
+
 ## Routes and observability
 
 Managed routes use Nginx UI to point a host and path at a Docker-backed service. In **Routes → Add route**, choose a domain and TLS policy and select **Check route readiness** to see DNS addresses from the DEPLj host, Nginx UI connectivity, and active release status. Verify the issued certificate and HTTPS response after the route is applied. The integration needs a scoped service token and an allowed backend address. Route reconciliation waits for the managed ingress generation before switching traffic. VoidAuth-protected routes show **Blocked** and expose the guided manual steps in **Route details**. Kubernetes Service routing is configured separately from this promotion flow. See [integration contracts](integration-contracts.md).
@@ -81,3 +120,117 @@ Reviewed rollback supports stateless deployments with the same environment and r
 Open **Deployments → Logs** for an individual runtime, or **Observability** for request metadata, the combined runtime stream, and process, Docker, and SQLite metrics. Kubernetes pod logs are available directly from the assigned cluster and namespace. Use **Activity** for the audit trail and background jobs.
 
 In **Activity → Audit log**, use **Older** and **Newer** to browse the audit history. Search and outcome filters apply to the current page and stay selected as you move between pages.
+
+## Check the live endpoint after deployment
+
+As the installation owner, open the source's **Environments** tab and choose
+**Smoke check**. Set an HTTP or HTTPS URL reachable from DEPLj. Use the final
+URL because redirects are recorded as failures. A 2xx response passes, and a
+network failure, timeout, or other status is reported in the result. Leave the
+URL blank to disable future checks.
+
+DEPLj runs the check in the background after Docker promotion or rollback,
+or after Kubernetes reports the rollout ready. A failed check is visible in
+Docker release details or Kubernetes managed applications and leaves the
+completed deployment in place.
+
+## Give teammates access to a project
+
+Open **Projects → your project → Project access** as the installation owner.
+Enter a DEPLj username and choose the role for this project.
+
+| Role | Access |
+| --- | --- |
+| Viewer | See the assigned project, repositories and images, environments, and recent release status. |
+| Operator | Use Viewer access and promote a healthy ready release within the project. |
+
+For a new username, copy the one-time link and share it privately. It expires
+after 24 hours. The recipient chooses a password and then signs in with the
+invited username. Granting access to an existing teammate adds the project to
+their existing account. A teammate can hold a different role in each project.
+
+The installation owner manages pending invitations, role changes, and removal
+from the same panel. Changes take effect on the next request, including in an
+existing session. Work already queued continues. The owner manages variables,
+credentials, backups, runtime settings, and deployment configuration.
+
+### Project administrators
+
+The installation owner can assign the **Project admin** role. Project admins can
+invite, change, and remove Viewers and Operators in their own project. The
+installation owner manages administrator roles and administrator invitations.
+Project admins can also review Docker/Compose releases and Kubernetes plans and deploy them once the
+applicable rule is satisfied.
+
+### Require deployment approvals
+
+As the installation owner, go to **Projects → your project → Environments** and
+select **Approval rule** on an environment. Choose zero to three
+required reviewers. Zero keeps the existing environment promotion settings.
+With a rule enabled, a verified release waits for approval even when the
+environment would normally promote automatically.
+
+Project admins and the installation owner can approve a ready release under
+**Recent releases** on the project page. Each eligible reviewer counts once.
+A DEPLj user who created the release cannot count toward its approval rule.
+For webhook releases, the GitHub sender is kept as provenance and reviews are
+recorded using DEPLj accounts. After the threshold is met, an Operator, Project
+admin, or installation owner can promote the release.
+
+Changing the rule, moving the source to another project, or changing the Docker
+destination invalidates pending approvals. Removing or downgrading an admin
+removes their approvals from the project. The worker checks the rule again
+before beginning promotion. A promotion that has already started can finish.
+
+Branch previews still expire and deploy automatically. The installation owner
+can roll back to a previously active retained release as an emergency recovery
+action.
+
+For Kubernetes, open **Review deployment** from the environment, render the
+manifest or Git plan, then select **Request deployment approval**. The project
+page lists pending plans under **Kubernetes deployment approvals**. Reviewers
+see the cluster, namespace, commit, image references, scaling, and rendered
+plan fingerprint. Another eligible user must approve a plan submitted by the
+installation owner. Once the rule is met, an Operator, Project admin, or
+installation owner can choose **Apply approved plan**.
+
+A protected Kubernetes environment uses a dedicated namespace for deployments
+through DEPLj. A changed rendered plan, Git source, rule, or deployment target
+can require a new request. The worker rechecks approvals before contacting
+the cluster. If it blocks an apply, submit the current plan again. Reviewed
+Kubernetes rollback remains an owner recovery action for retained revisions.
+
+### Escalate or expire a review
+
+Under **Environments → Approval rule**, set **Escalate after (hours)** to
+send an overdue alert through the installation’s webhook while reviewers
+are still needed. Set **Expire after (hours)** to close the review window.
+Both settings default to zero, which disables that deadline. When both are
+enabled, escalation comes before expiry.
+
+The Docker/Compose window starts when the release is ready or when its rule
+last changed, whichever is later. The Kubernetes window starts when the
+review request is submitted. Expiry applies even when the approval count
+has been met but the deployment has yet to start. An already started apply
+or promotion can finish.
+
+The installation owner can choose **Request fresh approval** on an expired,
+ready Docker/Compose release, or open the Kubernetes planner to resubmit
+an expired plan. A fresh request starts a new window with zero approvals.
+
+### Reject a deployment and review decision history
+
+Project admins and the installation owner can choose **Reject release** or
+**Reject plan** and enter a reason. The person who submitted the deployment
+needs another reviewer to make that decision. Rejection closes the current
+review even if enough approvals were recorded or the deployment was already
+queued. Once deployment has started, its review is closed.
+
+For a rejected Docker/Compose release, the installation owner can choose
+**Request fresh approval** on the project page. For Kubernetes, open the
+planner and submit the plan again. The new review starts with zero approvals.
+
+Open **Approval history** on the project page to see who approved or rejected
+each request, when they acted, and their rejection reason. Project members can
+read the history, including decisions from earlier reviews. Use **Load older
+activity** to page back.

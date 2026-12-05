@@ -2,7 +2,33 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
-## Unreleased (2.0.0)
+## 3.0.0
+
+### Deployment governance
+
+- Added project-level viewer, operator, and admin roles, with configurable deployment approvals for Docker and Kubernetes.
+- Added approval history and reasons for rejection, plus notifications for pending and rejected deployments, reminders, expiry, and overdue escalation.
+- Deployment reviews now compare a pending release with the active revision. Linked CheckGate environments show verified feature flags in the review and record the observed flag state in approval history.
+- Added environment-level post-deploy HTTP smoke checks with results attached to the release.
+
+### Day-to-day operations
+
+- Added Docker branch preview environments with automatic expiry and cleanup.
+- Added HTTPS webhook notifications for deployment and backup events, plus a recent GitHub push-delivery history in source settings.
+- Verified Kubernetes approval recovery and horizontal scaling under load, including scale-down and recovery after Metrics Server returns.
+
+### Native DEPLj Full preview
+
+- Added encrypted cold backup and reviewed fresh-host restore for single-node native k3s with SQLite and default local-path volumes.
+- Added reviewed pinned k3s upgrades, rollback, scoped credential rotation, repair, and uninstall with local data retention.
+- Added reviewed worker enrollment and removal. Enrollment uses short-lived agent tickets. Removal respects Pod disruption budgets and blocks on local storage or a live worker heartbeat.
+
+### Upgrade notes
+
+- Back up the DEPLj database and keep the matching master key before upgrading.
+- Native cold recovery and maintenance cover single-node installations. Use the Full host runbook to retire enrolled workers before returning to that workflow.
+
+## 2.0.0 - 2026-12-04
 
 - Added a bundled Docker engine and single-node k3s clusters that can be provisioned, stopped, and deleted per project.
 - Added encrypted project cluster backups, scheduled S3-compatible uploads, retention, failure alerts, and isolated restore drills. A restored cluster can move to a new Docker subnet.

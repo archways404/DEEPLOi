@@ -273,7 +273,7 @@ pub(crate) fn render_k3s_config(input: &InstallPlanInput) -> String {
 pub(crate) fn render_k3s_service() -> String {
     // Keep the process controls aligned with the upstream k3s.service template while
     // intentionally omitting environment files and the install-script shell precheck.
-    "[Unit]\nDescription=DEPLj-managed k3s server\nDocumentation=https://docs.k3s.io\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=notify\nExecStartPre=-/sbin/modprobe br_netfilter\nExecStartPre=-/sbin/modprobe overlay\nExecStart=/usr/local/bin/k3s server --config /etc/rancher/k3s/config.yaml\nKillMode=process\nDelegate=yes\nLimitNOFILE=1048576\nLimitNPROC=infinity\nLimitCORE=infinity\nTasksMax=infinity\nTimeoutStartSec=0\nRestart=always\nRestartSec=5s\n\n[Install]\nWantedBy=multi-user.target\n".into()
+    include_str!("../../deploy/full/k3s.service").into()
 }
 
 fn content_hash(value: &str) -> String {

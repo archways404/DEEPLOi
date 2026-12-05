@@ -112,6 +112,10 @@ To use **Review update → Update DEPLj**, enable a stack webhook for the DEPLj 
 
 For a stack without a webhook, use the displayed image tag to redeploy through your existing Compose or Portainer workflow.
 
+## Notifications
+
+Configure an optional HTTPS receiver for deployment and scheduled off-host backup events. Open **Settings → Deployment and backup notifications** to send a test and check delivery history. [Notification setup and events](notifications.md)
+
 ## Backup, upgrade, and restore
 
 Keep a consistent SQLite backup, the matching master key, and the stack configuration. In **Settings → Readiness and recovery**, download a consistent SQLite snapshot. Store it as sensitive data and keep the key separately. You can also copy the complete data volume while DEPLj is stopped.

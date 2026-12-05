@@ -20,7 +20,7 @@
 - [Bundled Docker and k3s](docs/bundled-runtimes.md) covers dedicated project clusters, scheduled backups, restore drills, and reviewed upgrades and rollback.
 - [Recover a project on a new host](docs/off-host-recovery.md) takes a bundled installation from an S3 backup to a running workload. [2.0.0 release preparation](docs/v2-release.md) covers migration and candidate checks.
 - [Deploy an application](docs/deploying-applications.md) covers Git and image sources, environment configuration, promotions, and rollbacks.
-- [Connect Kubernetes](docs/kubernetes-connections.md) covers cluster access and namespace permissions. [DEPLj Full preview](docs/deplj-full.md) covers setting up a new Linux host with bundled k3s.
+- [Connect Kubernetes](docs/kubernetes-connections.md) covers cluster access and namespace permissions. [DEPLj Full preview](docs/deplj-full.md) covers native k3s setup, upgrades, credential rotation, and recovery on Linux.
 - [Architecture](docs/architecture.md) explains the control plane and release lifecycle. [Development](docs/development.md) covers local setup and testing.
 
 ## Quick start
@@ -78,6 +78,8 @@ Fill in `DEPLJ_MASTER_KEY` with the output of `openssl rand -base64 32` and `DEP
 Deploy the stack and route your HTTPS reverse proxy to the published host port, which defaults to `8080`. Set `DEPLJ_PUBLISH_PORT` to change it. Open your configured URL and enter the setup token to create the owner account.
 
 The image supports Linux AMD64 and ARM64. Use `:latest` for stable releases or `:dev` for development builds. Each build also has an exact tag, such as `:1.0.0` or `:1.0.0-dev.42`. To update a floating tag in Portainer, enable image re-pulling when redeploying. [Image tags and installation options](docs/self-hosting.md#choose-an-image).
+
+Once you can sign in, [deploy and verify your first app](docs/first-deployment.md) using a public container image.
 
 ## Screenshots
 
