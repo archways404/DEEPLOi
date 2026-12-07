@@ -9,6 +9,7 @@ DEPLj derives the operator-facing **Source → Validate → Build → Stage → 
 - Retrying promotion work retains its attempt count, maximum attempts, and next eligible lease time.
 - A failed promotion keeps the existing route unchanged. A failed pre-promotion stage requires a corrected immutable release.
 - Pausing a terminal freezes the displayed snapshot. Resuming shows the latest polled snapshot or opens a replacement event stream.
+- Deployment logs and Kubernetes pod logs open in the bottom terminal panel. Keep working in the page while logs stream, resize the panel with its handle or arrow keys, and collapse it with Escape when the panel has focus. Deployment log URLs can be shared and reopened.
 
 ## Acceptance matrix
 

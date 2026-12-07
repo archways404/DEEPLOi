@@ -2,7 +2,7 @@ import { GitHubAppDialog } from '../components/github-app-dialog';
 import { GitHubDeviceDialog } from '../components/github-device-dialog';
 import { OperationalNotifications } from '../components/operational-notifications';
 import { DepljUpdates } from '../components/deplj-updates';
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RoutePreflight } from '../components/route-preflight';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
@@ -42,7 +42,6 @@ import {
   Status,
 } from "../components/ui";
 import { formatTime, titleCase } from "../lib/utils";
-import { LiveTerminal } from "../components/live-terminal";
 
 export function DeploymentsPage({ embedded = false }) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -57,7 +56,6 @@ export function DeploymentsPage({ embedded = false }) {
     refetchInterval: 3000,
   });
   const inspected = searchParams.get("inspect");
-  const selected = inspected ? null : searchParams.get("focus");
   function selectDeployment(id, view = "focus") {
     const next = new URLSearchParams(searchParams);
     next.delete("focus");
@@ -65,12 +63,6 @@ export function DeploymentsPage({ embedded = false }) {
     if (id) next.set(view, id);
     setSearchParams(next, { replace: !id, preventScrollReset: true });
   }
-  const logs = useQuery({
-    queryKey: ["deployment-logs", selected],
-    queryFn: () => queries.deploymentLogs(selected, 500),
-    enabled: Boolean(selected),
-  });
-  const selectedDeployment = deployments.data?.items.find((item) => item.id === selected);
   const client = useQueryClient();
   const cancel = useMutation({
     mutationFn: (id) => api(`/jobs/${id}/cancel`, { method: "POST" }),
@@ -88,6 +80,9 @@ export function DeploymentsPage({ embedded = false }) {
         title={embedded ? "Build and deployment logs" : "Deployments"}
         description="Immutable candidates, service health, bounded container logs, and durable background work in one view."
       />
+      {inspected && <RuntimeInspection key={inspected} deploymentId={inspected}
+        projectId={deployments.data.items.find((item) => item.id === inspected)?.project_id}
+        onClose={() => selectDeployment(null)} onLogs={() => selectDeployment(inspected)} />}
       <section className="mt-6">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-muted">
@@ -196,30 +191,6 @@ export function DeploymentsPage({ embedded = false }) {
           )}
         </div>
       </section>
-      <Dialog
-        open={Boolean(selected)}
-        onClose={() => selectDeployment(null)}
-        title={selectedDeployment ? `${selectedDeployment.project_name} runtime` : "Deployment runtime"}
-        description="Live output from every service in this deployment. Pause, filter, follow, copy, or save without exposing stored secret values."
-        size="xl"
-      >
-        {logs.isLoading ? (
-          <LoadingState label="Reading container logs" />
-        ) : logs.error ? (
-          <ErrorState error={logs.error} />
-        ) : (
-          <LiveTerminal
-            key={selected}
-            onDock={() => selectDeployment(null)}
-            title={`${selectedDeployment?.project_name || 'deployment'}.${selectedDeployment?.environment_name || 'runtime'}`}
-            initialEntries={logs.data?.items || [{ source: selectedDeployment?.project_name || 'runtime', available: true, logs: logs.data?.logs || '' }]}
-            streamUrl={`/api/deployments/${encodeURIComponent(selected)}/logs/events?tail=500`}
-          />
-        )}
-      </Dialog>
-      {inspected && <RuntimeInspection key={inspected} deploymentId={inspected}
-        projectId={deployments.data.items.find((item) => item.id === inspected)?.project_id}
-        onClose={() => selectDeployment(null)} onLogs={() => selectDeployment(inspected)} />}
     </div>
   );
 }
@@ -231,9 +202,17 @@ function RuntimeInspection({ deploymentId, projectId, onClose, onLogs }) {
     refetchInterval: 10000,
   });
   const deployment = query.data?.deployment;
-  return <Dialog open onClose={onClose} title={deployment ? `${deployment.project_name} deployment` : "Inspect deployment"}
-    description="Recorded runtime placement, service ports, and readiness checks." size="lg"
-    actions={<><Button variant="secondary" onClick={onLogs}>Open logs</Button><Button onClick={onClose}>Done</Button></>}>
+  const title = deployment ? `${deployment.project_name} deployment` : "Inspect deployment";
+  const panel = useRef(null);
+  useEffect(() => { panel.current?.focus(); }, []);
+  return <Card className="mt-6 space-y-4" aria-label={title} tabIndex={-1} ref={panel}>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h2 className="text-lg font-semibold text-balance">{title}</h2>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" onClick={onLogs}>Open logs</Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>Close inspection</Button>
+      </div>
+    </header>
     {query.isLoading ? <LoadingState label="Reading deployment" /> : query.error ? <ErrorState error={query.error} retry={query.refetch} /> : <div className="space-y-5">
       <dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-sm sm:grid-cols-2">
         <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{deployment.docker_destination_name}</dd></div>
@@ -257,7 +236,7 @@ function RuntimeInspection({ deploymentId, projectId, onClose, onLogs }) {
         </li>)}</ul> : <p className="text-sm text-muted">No readiness checks recorded yet.</p>}
       </section>
     </div>}
-  </Dialog>;
+  </Card>;
 }
 
 const integrationTypes = [

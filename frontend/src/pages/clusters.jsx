@@ -1,6 +1,6 @@
 import { LocalK3sControls } from '../components/local-k3s-controls'
 import { SmokeCheckResult } from '../components/deployment-smoke-check'
-import { useCallback, useId, useState } from 'react'
+import { useCallback, useContext, useId, useState } from 'react'
 import { KubernetesReleaseHistory } from '../components/kubernetes-release-history'
 import { Link, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -8,7 +8,7 @@ import { AlertTriangle, Boxes, Check, CheckCircle2, ChevronDown, CloudCog, Copy,
 import { api, queries } from '../lib/api'
 import { useAuth } from '../app/providers'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status, Textarea } from '../components/ui'
-import { LiveTerminal } from '../components/live-terminal'
+import { TerminalPanelContext } from '../lib/terminal-panel'
 import { ApplicationPlanDialog } from './kubernetes-application-planner'
 import { scalingLabel } from '../lib/kubernetes-application'
 import { cn, formatTime, shortSha, titleCase } from '../lib/utils'
@@ -40,7 +40,7 @@ export function ClustersPage() {
   }, [requestedPlan, setSearchParams])
   const [metricsPlanOpen, setMetricsPlanOpen] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
-  const [selectedPod, setSelectedPod] = useState(null)
+  const openTerminal = useContext(TerminalPanelContext)
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'kubernetes', distribution: 'k3s', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
   const clusters = clustersQuery.data?.items || []
@@ -53,7 +53,6 @@ export function ClustersPage() {
   const selectedId = selectedClusterId || focusedEnvironment?.cluster_id || clusters[0]?.id
   const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
   const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
-  const podLogs = useQuery({ queryKey: ['cluster-pod-logs', selectedId, selectedPod?.namespace, selectedPod?.name], queryFn: () => queries.clusterPodLogs(selectedId, selectedPod.namespace, selectedPod.name, 500), enabled: Boolean(selectedId && selectedPod) })
   const metricsPlan = useQuery({ queryKey: ['metrics-server-plan', selectedId], queryFn: () => queries.metricsServerPlan(selectedId), enabled: Boolean(selectedId && metricsPlanOpen) })
   const applications = useQuery({ queryKey: ['cluster-applications', selectedId], queryFn: () => queries.clusterApplications(selectedId), enabled: Boolean(selectedId), refetchInterval: (query) => query.state.data?.items?.some((item) => ['queued', 'applying'].includes(item.status)) ? 2_000 : false })
   const save = useMutation({
@@ -62,7 +61,6 @@ export function ClustersPage() {
       await client.invalidateQueries({ queryKey: ['clusters'] })
       setSelectedClusterId(id)
       setNamespace('all')
-      setSelectedPod(null)
       setForm((current) => ({ ...current, kubeconfig: '' }))
       setConnectOpen(false)
     },
@@ -82,12 +80,12 @@ export function ClustersPage() {
     {localControls && <LocalK3sControls cluster={clusters.find((cluster) => isLocalCluster(cluster.id))} />}
 
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
-      <ClusterCommandBar publicDemo={publicDemo} localControls={localControls} clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all'); setSelectedPod(null) }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
+      <ClusterCommandBar publicDemo={publicDemo} localControls={localControls} clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all') }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
 
       {test.error && <ErrorState error={test.error} />}
       <ManagedApplicationsPanel query={applications} cluster={selectedCluster} overview={overview.error ? null : overview.data} onPlan={() => setPlannerRequested(true)} />
 
-      {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} onInspectPod={setSelectedPod} />}
+      {overview.isLoading ? <LoadingState label="Reading cluster resources" /> : overview.error ? <ErrorState error={overview.error} retry={overview.refetch} /> : <ClusterWorkspace data={overview.data} cluster={selectedCluster} onReviewMetrics={() => setMetricsPlanOpen(true)} onInspectPod={(pod) => openTerminal({ pod: { ...pod, clusterId: selectedId } })} />}
     </>}
 
     <ConnectClusterDialog open={!publicDemo && connectOpen} onClose={() => setConnectOpen(false)} method={method} setMethod={setMethod} form={form} setForm={setForm} save={save} />
@@ -95,9 +93,6 @@ export function ClustersPage() {
     <MetricsServerPlanDialog open={metricsPlanOpen} onClose={() => setMetricsPlanOpen(false)} query={metricsPlan} />
     <Dialog open={disconnectOpen} onClose={() => setDisconnectOpen(false)} title="Disconnect external cluster" description={`Remove ${selectedCluster?.name || 'this cluster'} from DEPLj without changing the Kubernetes control plane.`} destructive actions={<><Button variant="secondary" onClick={() => setDisconnectOpen(false)}>Keep connection</Button><Button variant="danger" loading={disconnect.isPending} onClick={() => disconnect.mutate(selectedId)}><Unplug className="size-4" aria-hidden="true" />Disconnect cluster</Button></>}>
       <div className="grid gap-4"><div className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><p className="text-sm font-semibold">Workloads remain running</p><p className="mt-2 text-xs leading-5 text-muted">DEPLj removes the encrypted kubeconfig and its local application inventory. It does not delete namespaces, workloads, services, volumes, nodes, or the cluster itself.</p></div>{disconnect.error && <ErrorState error={disconnect.error} />}</div>
-    </Dialog>
-    <Dialog open={Boolean(selectedPod)} onClose={() => setSelectedPod(null)} title="Inspect Kubernetes pod" description={selectedPod ? `${selectedPod.namespace}/${selectedPod.name} on ${selectedPod.node || 'an unassigned node'}` : 'Read bounded pod output.'} size="lg" actions={<Button variant="secondary" onClick={() => setSelectedPod(null)}>Close</Button>}>
-      {podLogs.isLoading ? <LoadingState label="Reading pod logs" /> : podLogs.error ? <ErrorState error={podLogs.error} retry={podLogs.refetch} /> : selectedPod && podLogs.data && <div className="grid gap-4"><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-3"><div><dt className="text-muted">Workload</dt><dd className="mt-1 font-mono font-semibold">{selectedPod.workload_kind} / {selectedPod.workload}</dd></div><div><dt className="text-muted">Node</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.node || selectedPod.node || 'Pending'}</dd></div><div><dt className="text-muted">Containers</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.containers?.join(', ') || 'Unavailable'}</dd></div></dl><LiveTerminal onDock={() => setSelectedPod(null)} title={`kubernetes.${selectedPod.namespace}.${selectedPod.name}`} initialEntries={podLogs.data.items || []} streamUrl={`/api/clusters/${encodeURIComponent(selectedId)}/pods/${encodeURIComponent(selectedPod.namespace)}/${encodeURIComponent(selectedPod.name)}/logs/events?tail=500`} redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" /></div>}
     </Dialog>
     {plannerOpen && previewId && previewEnvironment.isPending && <LoadingState label="Loading the pull request preview" />}
     {plannerOpen && previewId && previewEnvironment.error && <ErrorState error={previewEnvironment.error} />}
@@ -114,7 +109,6 @@ export function ClustersPage() {
       onQueued={(clusterId) => {
         setSelectedClusterId(clusterId)
         setNamespace('all')
-        setSelectedPod(null)
       }}
     />}
   </div>
