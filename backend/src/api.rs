@@ -3884,9 +3884,12 @@ async fn save_project_backup_schedule(
 ) -> ApiResult<StatusCode> {
     let user = require_auth(&headers, &state, true).await?;
     project_k3s_identity(&state, &id).await?;
-    if input.hour_utc > 23 || !(2..=30).contains(&input.retain) {
+    if input.hour_utc > 23
+        || !(2..=30).contains(&input.retain)
+        || input.drill_interval_days.is_some_and(|days| days > 90)
+    {
         return Err(ApiError::bad_request(
-            "Choose a UTC hour from 0 to 23 and retention from 2 to 30 backups",
+            "Choose a UTC hour from 0 to 23, retention from 2 to 30 backups, and a drill interval from 0 to 90 days",
         ));
     }
     if input.enabled
@@ -3897,8 +3900,12 @@ async fn save_project_backup_schedule(
             "Configure an age identity and off-host bucket first",
         ));
     }
-    let detail = json!({"enabled":input.enabled,"hour_utc":input.hour_utc,"retain":input.retain});
-    project_backup_scheduler::save_schedule(&state, &id, input).await?;
+    let detail = json!({"enabled":input.enabled,"hour_utc":input.hour_utc,"retain":input.retain,"drill_interval_days":input.drill_interval_days});
+    if !project_backup_scheduler::save_schedule(&state, &id, input).await? {
+        return Err(ApiError::conflict(
+            "Wait for the current restore drill to finish before disabling its schedule",
+        ));
+    }
     audit(
         &state.db,
         "user",
