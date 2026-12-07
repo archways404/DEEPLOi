@@ -3159,12 +3159,12 @@ async fn upsert_cluster(
             "Manage this dedicated cluster from its project page",
         ));
     }
-    store_cluster(&state, &user, input).await
+    store_cluster(&state, Some(&user), input).await
 }
 
 async fn store_cluster(
     state: &AppState,
-    user: &UserSession,
+    user: Option<&UserSession>,
     input: ClusterInput,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     if input.name.trim().is_empty() {
@@ -3259,8 +3259,8 @@ async fn store_cluster(
     transaction.commit().await?;
     audit(
         &state.db,
-        "user",
-        Some(&user.user_id),
+        if user.is_some() { "user" } else { "system" },
+        user.map(|session| session.user_id.as_str()),
         "cluster.configure",
         "cluster",
         Some(&id),
@@ -3269,6 +3269,35 @@ async fn store_cluster(
     )
     .await?;
     Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+pub(crate) async fn store_local_k3s(
+    state: &AppState,
+    id: &str,
+    kubeconfig: String,
+) -> ApiResult<()> {
+    let existing = sqlx::query_as::<_, (String, String)>(
+        "SELECT name,default_namespace FROM clusters WHERE id=?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let (name, namespace) = existing.unwrap_or_else(|| ("Local k3s".into(), "default".into()));
+    let _ = store_cluster(
+        state,
+        None,
+        ClusterInput {
+            id: Some(id.into()),
+            name,
+            provider: "k3s".into(),
+            distribution: None,
+            context_name: None,
+            default_namespace: Some(namespace),
+            kubeconfig: Some(kubeconfig),
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 async fn list_bundled_runtimes(
@@ -3446,7 +3475,7 @@ async fn connect_project_k3s(
         })?;
     let _ = store_cluster(
         &state,
-        &user,
+        Some(&user),
         ClusterInput {
             id: Some(cluster_id.clone()),
             name: format!("{name} k3s"),

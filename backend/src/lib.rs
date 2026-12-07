@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod kubernetes;
 pub mod kubernetes_source;
 mod kubernetes_variables;
+pub mod local_k3s;
 pub mod notifications;
 pub mod observability;
 mod project_backup_scheduler;
