@@ -35,6 +35,14 @@ export function DashboardPage() {
       </div>
     </Card>}
 
+    {publicDemo && <Card className="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h2 className="text-balance text-lg font-semibold">Review a pull request preview</h2>
+        <p className="mt-1 text-pretty text-sm text-muted">Follow a reviewed commit from an isolated namespace to an HTTPS link and cleanup.</p>
+      </div>
+      <Link to="/demo/preview" className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] border px-4 text-sm font-semibold hover:bg-surface-raised">Try the preview walkthrough <ArrowRight className="size-4" aria-hidden="true" /></Link>
+    </Card>}
+
     <section aria-label="Totals" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <Metric icon={FolderGit2} value={counts.projects} label="Projects" to="/projects" />
       <Metric icon={Boxes} value={counts.active_deployments} label="Active deployments" to="/deployments" />

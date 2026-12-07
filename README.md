@@ -13,16 +13,9 @@
   </p>
 </div>
 
-[![DEPLj overview showing deployment health, project groups, and recent releases](docs/screenshots/overview.png)](docs/screenshots/overview.png)
+[![DEPLj Kubernetes PR walkthrough with a pinned commit, Ready TLS certificate, and simulated HTTPS URL](docs/screenshots/kubernetes-preview-walkthrough.png)](https://deplj-demo.k14net.org/demo/preview)
 
-## Documentation
-
-- [Installation and operations](docs/self-hosting.md) covers Portainer, Docker Compose, registry access, backups, and upgrades.
-- [Bundled Docker and k3s](docs/bundled-runtimes.md) covers dedicated project clusters, scheduled backups, restore drills, and reviewed upgrades and rollback.
-- [Recover Local k3s off-host](docs/local-k3s-recovery.md) covers encrypted backup and recovery for the single-service Portainer stack. [Recover a dedicated project](docs/off-host-recovery.md) covers the bundled stack.
-- [Deploy an application](docs/deploying-applications.md) covers Git and image sources, environment configuration, promotions, and rollbacks.
-- [Connect Kubernetes](docs/kubernetes-connections.md) covers cluster access and namespace permissions. [DEPLj Full preview](docs/deplj-full.md) covers native k3s setup, upgrades, credential rotation, and recovery on Linux.
-- [Architecture](docs/architecture.md) explains the control plane and release lifecycle. [Development](docs/development.md) covers local setup and testing.
+The preview walkthrough shows the reviewed commit, isolated namespace, and HTTPS address. Close the simulated PR to see the route and certificate disappear.
 
 ## Quick start
 
@@ -82,7 +75,22 @@ The image supports Linux AMD64 and ARM64. Use `:latest` for stable releases or `
 
 Once you can sign in, choose **Overview → Try a sample app** to deploy a pinned Nginx image and open its welcome page. The [first deployment guide](docs/first-deployment.md) also covers using your own repository or image.
 
+## Documentation
+
+- [Installation and operations](docs/self-hosting.md) covers Portainer, Docker Compose, registry access, backups, and upgrades.
+- [Bundled Docker and k3s](docs/bundled-runtimes.md) covers dedicated project clusters, scheduled backups, restore drills, and reviewed upgrades and rollback.
+- [Recover Local k3s off-host](docs/local-k3s-recovery.md) covers encrypted backup and recovery for the single-service Portainer stack. [Recover a dedicated project](docs/off-host-recovery.md) covers the bundled stack.
+- [Deploy an application](docs/deploying-applications.md) covers Git and image sources, environment configuration, promotions, and rollbacks.
+- [Connect Kubernetes](docs/kubernetes-connections.md) covers cluster access and namespace permissions. [DEPLj Full preview](docs/deplj-full.md) covers native k3s setup, upgrades, credential rotation, and recovery on Linux.
+- [Architecture](docs/architecture.md) explains the control plane and release lifecycle. [Development](docs/development.md) covers local setup and testing.
+
 ## Screenshots
+
+### Overview
+
+See active deployments, project health, and recent releases.
+
+[![DEPLj overview showing deployment health, project groups, and recent releases](docs/screenshots/overview.png)](docs/screenshots/overview.png)
 
 ### Guided deployment
 
