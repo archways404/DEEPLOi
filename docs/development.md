@@ -85,3 +85,8 @@ On a direct push to `main`, this also skips the Docker image publication for tha
 ## Dependabot updates
 
 Scheduled version-update pull requests are paused for Cargo, npm, GitHub Actions, and Docker by setting `open-pull-requests-limit: 0` in the [Dependabot configuration](../.github/dependabot.yml). The setting takes effect on the default branch. To resume scheduled updates for an ecosystem, set its limit to a positive number. GitHub manages Dependabot security updates separately in the repository's Advanced Security settings. [Dependabot version update settings](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-version-updates)
+
+### Share a changelog entry
+
+Expand an entry in the console and use its **Permalink**. The link opens that
+release's notes directly after sign-in, even after it ages out of the recent list.
