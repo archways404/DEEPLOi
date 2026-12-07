@@ -35,12 +35,25 @@ same account to keep your source assignments.
 Both authorization flows request GitHub’s `repo` permission for private
 repositories. This permission includes write access even though DEPLj uses
 it to read repositories. For repository-specific read-only access, use a
-fine-grained token.
+GitHub App installation or a fine-grained token.
 
 For token-based setup, open **Integrations → Add GitHub account** (or **Add
 GitHub token** when OAuth or device sign-in is configured). Give the connection a name and a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with read-only **Contents** permission on the repositories you want to deploy. Repeat for other accounts or repository sets. Test each connection in **Integrations**.
 
 On a project page, choose **Add repository → Browse GitHub repositories**. Select a connection and repository. DEPLj fills the repository URL, visibility, and default branch. The selected credential stays with that source and is used to fetch code for Docker and Kubernetes workflows. You can rotate the token in **Integrations** and change the connection in source settings. To deploy when GitHub receives a push, configure the [push webhook](#connect-github-push-events) for that source.
+
+### Connect a repository-scoped GitHub App
+
+1. Register a GitHub App with **Contents: Read-only**, then install it on the account or organization that owns the source. Select only the repositories you intend to deploy.
+2. Open **Integrations → Connect GitHub App**. Enter the numeric App ID and installation ID, the repository owner and name, and a private key generated for that GitHub App.
+3. Choose that connection in **Browse GitHub repositories**. Each DEPLj connection is scoped to one repository from the installation. Add another connection to use another repository.
+
+DEPLj encrypts the private key in its vault and requests short-lived installation
+tokens restricted to read-only Contents on the selected repository. GitHub App
+credentials work for Docker checkout, branch-head lookup, and Kubernetes
+manifest review. To rotate the key, create a replacement connection, update the
+source assignment, and remove the old connection. Set up push webhooks separately.
+[GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
 
 ## Docker and Compose
 
