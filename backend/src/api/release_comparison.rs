@@ -68,6 +68,67 @@ fn docker_variables(raw: &str) -> Option<BTreeMap<String, (String, i64)>> {
     )
 }
 
+async fn docker_evidence(db: &sqlx::SqlitePool, id: Option<&str>) -> ApiResult<Value> {
+    let Some(id) = id else { return Ok(Value::Null) };
+    let images: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT service_name, COALESCE(platform_image_digest,image_digest) FROM release_images
+         WHERE release_id=? ORDER BY service_name",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    let checks: Vec<(String, String, Option<i64>)> = sqlx::query_as(
+        "SELECT h.target,h.status,h.status_code FROM health_checks h
+         JOIN deployments d ON d.id=h.deployment_id WHERE d.release_id=? AND h.check_type='readiness'
+           AND h.id=(SELECT MAX(latest.id) FROM health_checks latest
+                     WHERE latest.deployment_id=h.deployment_id AND latest.check_type=h.check_type AND latest.target=h.target)
+         ORDER BY h.id DESC LIMIT 20",
+    ).bind(id).fetch_all(db).await?;
+    Ok(json!({
+        "images":images.into_iter().map(|(service,digest)| json!({"service":service,"digest":digest})).collect::<Vec<_>>(),
+        "readiness":checks.into_iter().map(|(target,status,code)| {
+            let origin = url::Url::parse(&target).ok().filter(|url| matches!(url.scheme(), "http" | "https"))
+                .map(|url| url.origin().ascii_serialization());
+            json!({"target":origin,"status":status,"status_code":code})
+        }).collect::<Vec<_>>()
+    }))
+}
+
+async fn docker_route_changes(
+    db: &sqlx::SqlitePool,
+    environment: &str,
+    candidate: &str,
+) -> ApiResult<Vec<Value>> {
+    let rows = sqlx::query(
+        "WITH candidate_services AS (
+            SELECT s.* FROM deployment_services s JOIN deployments d ON d.id=s.deployment_id
+            WHERE d.id=(SELECT id FROM deployments WHERE release_id=? AND environment_id=?
+                        ORDER BY created_at DESC LIMIT 1)
+         )
+         SELECT r.domain,r.path,r.protection_mode,r.service_name,
+                running.host_address running_host,running.host_port running_port,
+                candidate.host_address candidate_host,candidate.host_port candidate_port
+         FROM routes r
+         LEFT JOIN deployment_services running ON running.id=r.deployment_service_id
+         LEFT JOIN candidate_services candidate ON candidate.name=COALESCE(
+             r.service_name, (SELECT CASE WHEN COUNT(*)=1 THEN MIN(name) END FROM candidate_services))
+         WHERE r.environment_id=? ORDER BY r.domain,r.path",
+    ).bind(candidate).bind(environment).bind(environment).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|row| {
+        let address = |host, port| -> Option<String> {
+            let host = row.get::<Option<String>,_>(host)?;
+            let port = row.get::<Option<i64>,_>(port)?;
+            (port > 0).then(|| format!("{host}:{port}"))
+        };
+        json!({
+            "domain":row.get::<&str,_>("domain"),"path":row.get::<&str,_>("path"),
+            "service":row.get::<Option<&str>,_>("service_name"),
+            "protected":row.get::<&str,_>("protection_mode")!="public",
+            "running":address("running_host","running_port"),"candidate":address("candidate_host","candidate_port"),
+        })
+    }).collect())
+}
+
 async fn docker(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -75,7 +136,7 @@ async fn docker(
 ) -> ApiResult<Json<Value>> {
     let user = require_auth_with_demo_policy(&headers, &state, false, false).await?;
     let row = sqlx::query(
-        "SELECT r.commit_sha, r.secret_names_json, r.config_snapshot_json,
+        "SELECT r.commit_sha, r.secret_names_json, r.config_snapshot_json, r.environment_id,
                 a.id baseline_id, a.commit_sha baseline_sha, a.secret_names_json baseline_vars,
                 a.config_snapshot_json baseline_config
          FROM releases r JOIN projects p ON p.id=r.project_id
@@ -106,6 +167,9 @@ async fn docker(
         "baseline_revision":row.get::<Option<&str>,_>("baseline_sha"),
         "source_changed":row.get::<Option<&str>,_>("baseline_config").map(|before| before != row.get::<&str,_>("config_snapshot_json")),
         "variable_changes":changes,
+        "running":docker_evidence(&state.db, baseline_id).await?,
+        "candidate":docker_evidence(&state.db, Some(&id)).await?,
+        "routes":docker_route_changes(&state.db, row.get("environment_id"), &id).await?,
     })))
 }
 
@@ -210,6 +274,44 @@ async fn kubernetes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn review_shows_current_and_candidate_routes_and_keeps_readiness_credentials_private() {
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO projects(id,name,slug,created_at,updated_at) VALUES ('p','Project','project','now','now');
+             INSERT INTO environments(id,project_id,name,slug,branch_pattern,created_at,updated_at)
+                 VALUES ('prod','p','Production','prod','main','now','now');
+             INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at)
+                 VALUES ('old','p','prod','old','main','owner','manual','active',1,'{}','now','now'),
+                        ('new','p','prod','new','main','owner','manual','ready',1,'{}','now','now');
+             INSERT INTO deployments(id,release_id,environment_id,engine,runtime_name,status,active,created_at,updated_at)
+                 VALUES ('running','old','prod','docker','running','active',1,'now','now'),
+                        ('candidate','new','prod','docker','candidate','ready',0,'now','now');
+             INSERT INTO deployment_services(id,deployment_id,name,internal_port,host_address,host_port)
+                 VALUES ('old-web','running','web',8080,'192.0.2.10',22000),('new-web','candidate','web',8080,'192.0.2.10',22001);
+             INSERT INTO routes(id,environment_id,deployment_service_id,domain,path,created_at,updated_at)
+                 VALUES ('r','prod','old-web','app.example.test','/','now','now');
+             INSERT INTO release_images(id,release_id,service_name,image_tag,image_digest,platform_image_digest,created_at)
+                 VALUES ('i','new','web','tag','index','platform','now');
+             INSERT INTO health_checks(deployment_id,check_type,target,status,status_code,checked_at)
+                 VALUES ('candidate','readiness','http://name:secret@192.0.2.10:22001/health?token=hidden','failed',503,'now'),
+                        ('candidate','readiness','http://name:secret@192.0.2.10:22001/health?token=hidden','passed',200,'now');",
+        ).execute(&db).await.unwrap();
+
+        let evidence = docker_evidence(&db, Some("new")).await.unwrap();
+        assert_eq!(evidence["images"][0]["digest"], "platform");
+        assert_eq!(
+            evidence["readiness"],
+            json!([{
+                "target":"http://192.0.2.10:22001","status":"passed","status_code":200,
+            }])
+        );
+        let routes = docker_route_changes(&db, "prod", "new").await.unwrap();
+        assert_eq!(routes[0]["running"], "192.0.2.10:22000");
+        assert_eq!(routes[0]["candidate"], "192.0.2.10:22001");
+    }
 
     #[test]
     fn compares_snapshot_bindings_without_exposing_values_or_secret_ids() {
