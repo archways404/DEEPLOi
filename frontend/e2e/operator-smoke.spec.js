@@ -1363,6 +1363,33 @@ test('VoidAuth routes stay visibly blocked and can be removed safely', async ({ 
   await expect(page.getByRole('heading', { name: 'No routes configured' })).toBeVisible()
 })
 
+test('settings shows automatic release checks and can redeploy only the configured demo', async ({ page }) => {
+  await mockDashboard(page)
+  const requests = []
+  await page.route('**/api/updates', (route) => route.fulfill({ json: {
+    enabled: true, current_version: '4.3.0', available: false, portainer_ready: true, demo_portainer_ready: true,
+    release: { version: '4.3.0', notes_url: 'https://github.com/archways404/DEPLj/releases/tag/v4.3.0', checked_at: '2026-12-07T10:00:00Z' },
+  } }))
+  await page.route('**/api/updates/check', (route) => {
+    requests.push('manual check')
+    return route.fulfill({ status: 500, json: {} })
+  })
+  await page.route('**/api/updates/apply', (route) => {
+    requests.push(route.request().postDataJSON())
+    return route.fulfill({ status: 202, body: '' })
+  })
+  await page.goto('/settings')
+  await expect(page.getByText('Installed version 4.3.0')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Check for updates' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Review update' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Update public demo' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Update the public demo?' })
+  await expect(dialog).toContainText('ghcr.io/archways404/deplj:4.3.0')
+  await dialog.getByRole('button', { name: 'Redeploy public demo' }).click()
+  await expect(page.getByText(/Portainer accepted the demo redeploy/)).toBeVisible()
+  expect(requests).toEqual([{ target: 'public_demo', version: '4.3.0', confirm: 'update:public-demo:4.3.0' }])
+})
+
 test('settings sends a test notification and shows deployment and backup delivery state', async ({ page }) => {
   await mockDashboard(page)
   let requested = false
