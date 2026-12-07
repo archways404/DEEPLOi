@@ -514,6 +514,28 @@ The target artifact is pinned in source:
 
 Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Use **DEPLj Connect** for Docker and external Kubernetes.
 
+## Review the recovery topology
+
+Run this from the Full bundle that matches the installed native server, while
+its Kubernetes API is healthy.
+
+```sh
+sudo python3 -B deploy/full/recovery-topology.py
+```
+
+The report matches live node identities and kubelet versions to enrollment
+records. It lists persistent volume claims, possible nodes for local storage,
+and volumes that need their own storage-provider recovery procedures. For
+ambiguous local volume placement, check the volume's affinity and identify
+the physical data before deciding which host to back up. The report can
+highlight missing, replaced, and untracked nodes, plus pending enrollments
+and removals.
+
+Keep a copy of the report with your recovery notes before an outage. It is
+an inventory of the current topology. The report does not verify backup
+archives or authorize a restore, and managed server-wide recovery and
+upgrades with enrolled workers remain outside the single-node workflow.
+
 ## Recover worker-local volumes
 
 Use this cold procedure to back up and restore default local-path storage on
