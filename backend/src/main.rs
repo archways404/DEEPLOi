@@ -29,6 +29,16 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [operation, database, key] = args.as_slice()
+        && operation == "verify-recovery"
+    {
+        return verify_recovery(database.as_ref(), key.as_ref()).await;
+    }
+    anyhow::ensure!(
+        args.is_empty(),
+        "Usage: deplj [verify-recovery DATABASE MASTER_KEY_FILE]"
+    );
     dotenvy::dotenv().ok();
     init_tracing();
     let mut config = Config::from_env()?;
@@ -108,6 +118,41 @@ async fn main() -> Result<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    Ok(())
+}
+
+async fn verify_recovery(database: &std::path::Path, key: &std::path::Path) -> Result<()> {
+    use sqlx::{Connection, Row, sqlite::SqliteConnectOptions};
+
+    let vault = SecretVault::from_key_file(key)?;
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(database)
+            .read_only(true)
+            .immutable(true),
+    )
+    .await?;
+    let integrity: String = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_one(&mut connection)
+        .await?;
+    anyhow::ensure!(integrity == "ok", "SQLite integrity check failed");
+    let owner: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE role='owner')")
+        .fetch_one(&mut connection)
+        .await?;
+    anyhow::ensure!(owner, "The snapshot has no installation owner");
+
+    let credential = sqlx::query("SELECT nonce, ciphertext FROM secrets ORDER BY id LIMIT 1")
+        .fetch_optional(&mut connection)
+        .await?;
+    if let Some(credential) = credential {
+        vault.decrypt(
+            credential.try_get("nonce")?,
+            credential.try_get("ciphertext")?,
+        )?;
+        println!("Database, owner, and stored credential verified.");
+    } else {
+        println!("Database and owner verified. The snapshot contains no stored credential.");
+    }
     Ok(())
 }
 

@@ -211,13 +211,13 @@ test('deployment terminal is keyboard operable and restores focus', async ({ pag
   await trigger.focus()
   await trigger.press('Enter')
 
-  const dialog = page.getByRole('dialog', { name: 'Launchpad runtime' })
-  await expect(dialog).toBeVisible()
-  await expect(page.getByRole('log')).toBeVisible()
-  await expect(dialog.getByRole('status')).toHaveText(/live|connecting|reconnecting/i)
+  const panel = page.getByRole('region', { name: 'Terminal panel' })
+  await expect(panel).toBeFocused()
+  await expect(panel.getByRole('log')).toBeVisible()
+  await expect(panel.getByRole('status')).toHaveText(/live|connecting|reconnecting/i)
 
   await page.keyboard.press('Escape')
-  await expect(dialog).toBeHidden()
+  await expect(panel).toBeHidden()
   await expect(trigger).toBeFocused()
 })
 

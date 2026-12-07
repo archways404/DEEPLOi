@@ -89,6 +89,19 @@ Open **Recent push deliveries** under the webhook settings to see whether DEPLj 
 
 If a push is missing, check **Settings → Webhooks → Recent Deliveries** in GitHub for the payload URL, HTTP response, and delivery ID. Confirm that GitHub sent a branch push and uses the same secret saved in DEPLj. The DEPLj list covers branch pushes processed after this feature was installed. GitHub retains the request and response for failed deliveries.
 
+### Review a Portainer stack
+
+Open **Applications → Review Portainer stack** as the installation owner and
+paste the stack's Compose YAML. Remove literal credentials first. You can list
+the variable names already available on the target. DEPLj lists declared ports,
+host bind mounts, named volumes, and variable references to check. The resulting
+checklist helps you plan data migration, replace host-level settings, and route
+services before deploying from a reviewed repository.
+
+The review reads the supplied document. Portainer and running workloads stay
+untouched. Review included files, host-dependent interpolation, and external
+storage arrangements on the source host before moving traffic. See the [Portainer migration walkthrough](portainer-migration.md) for a parallel deployment, data cutover, and rollback.
+
 ### Preview a branch
 
 On a GitHub source with a **Dockerfile** or **Command** strategy, open **Environments → Branch previews → Configure previews**. Turn on automatic previews, choose an existing Docker environment for placement, readiness, and resource limits, and enter a prefix such as `preview/` and a lifetime of 1–168 hours. Configure the [GitHub push webhook](#connect-github-push-events) on that source before pushing.
@@ -102,6 +115,20 @@ A newly queued revision renews the lifetime. Redelivery of an existing release k
 ### Configure Docker readiness
 
 Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
+
+### Promote a tested OCI image to another environment
+
+Open an active OCI image release and choose **Promote to environment**. Pick a
+Docker environment for the same source. Review the image digest, source smoke
+check, target runtime, variables, and routes, then queue a candidate. If the
+source recorded a smoke check, it must have passed.
+
+DEPLj pulls the recorded digest and checks the target container’s resolved
+platform image before starting it. Both environments must resolve the same
+platform image, even when the registry digest lists multiple architectures.
+The target uses its own variables and readiness checks. Once ready, follow the target's approval rules
+and promote manually. Repository builds and Compose releases continue to use
+their own release flow.
 
 ### Preview a Kubernetes pull request
 
@@ -138,10 +165,39 @@ continues to request a separate read-only token.
 
 For each tracked preview commit, **DEPLj Kubernetes preview** reports review
 preparation, approval or deployment wait, rollout, and the final result.
-Check details link to DEPLj. Kubernetes preview services are internal, so the
-check does not publish an application URL. Retries update the same check.
+Check details link to DEPLj. Kubernetes preview services are internal by default. When an HTTPS preview is configured and ready, the check includes its URL. Retries update the same check.
 Delivery is retried separately from the preview job. Review delivery errors in
 the DEPLj worker logs. [GitHub Checks API](https://docs.github.com/en/rest/checks/runs)
+
+### Share HTTPS preview links
+
+For trusted same-repository preview authors, an installation owner can opt
+selected sources into public HTTPS previews. The Local k3s cluster needs a
+reachable Kubernetes ingress controller, a configured IngressClass, and
+cert-manager with a working ClusterIssuer. Configure wildcard DNS for the chosen
+preview subdomain to point to the ingress controller. Use a controller whose
+pods run in a dedicated namespace and are subject to the cluster network policy.
+
+Pass these settings to the DEPLj service in Compose or Portainer.
+
+```dotenv
+DEPLJ_PREVIEW_HTTPS_PROJECTS=<source-id-from-its-DEPLj-URL>
+DEPLJ_PREVIEW_HTTPS_DOMAIN=preview.example.com
+DEPLJ_PREVIEW_HTTPS_CLASS=traefik
+DEPLJ_PREVIEW_HTTPS_CONTROLLER_NAMESPACE=ingress
+DEPLJ_PREVIEW_HTTPS_ISSUER=preview-issuer
+DEPLJ_PREVIEW_HTTPS_ENDPOINT=web:http
+```
+
+The project list accepts comma-separated source IDs and defaults to empty. The
+endpoint selects a stateless component and its named internal HTTP port from
+the source manifest. The generated plan shows the Ingress and policy allowing
+that port from the controller namespace. The hostname uses the unique preview
+namespace under the configured domain. DEPLj publishes the link in the source
+and the GitHub check after the rollout and certificate are ready. Namespace
+cleanup removes the route and certificate when the preview expires or closes.
+Expire existing previews before changing HTTPS settings for that source.
+See the [cert-manager ingress setup](https://cert-manager.io/docs/usage/ingress/).
 
 ## Kubernetes
 

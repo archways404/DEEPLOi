@@ -27,6 +27,12 @@ export function WorkspaceTerminal({ open, onClose, source }) {
 
   return <section id={terminalPanelId} hidden={!open} aria-label="Terminal panel" tabIndex={-1}
     className="min-w-0 shrink-0 border-t bg-surface pb-[env(safe-area-inset-bottom)] focus-visible:outline-offset-[-2px]"
+    onKeyDown={(event) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        onClose()
+      }
+    }}
     style={{ height: currentHeight + 'dvh' }}>
     {open && <div className="flex h-full min-h-0 flex-col">
       <div role="separator" aria-label="Resize terminal panel" aria-orientation="horizontal"
@@ -78,11 +84,46 @@ export function WorkspaceTerminal({ open, onClose, source }) {
             : runtime.error ? <ErrorState error={runtime.error} retry={runtime.refetch} />
               : <LiveTerminal key="all-runtimes" title="deplj.all-runtimes" initialEntries={runtime.data.items}
                 streamUrl="/api/console/events?tail=500" docked />
-        ) : source.releaseOutput ? <DockedRelease key={source.title} source={source} />
+          ) : source.deploymentId ? <DeploymentOutput key={source.deploymentId} id={source.deploymentId} />
+            : source.pod ? <PodOutput key={JSON.stringify([source.pod.clusterId, source.pod.namespace, source.pod.name])} pod={source.pod} />
+            : source.releaseOutput ? <DockedRelease key={source.title} source={source} />
           : <LiveTerminal key={source.streamUrl} {...source} docked />}
       </div>
     </div>}
   </section>
+}
+
+function DeploymentOutput({ id }) {
+  const deployments = useQuery({ queryKey: ['deployments'], queryFn: queries.deployments })
+  const logs = useQuery({ queryKey: ['deployment-logs', id], queryFn: () => queries.deploymentLogs(id, 500) })
+  const deployment = deployments.data?.items.find((item) => item.id === id)
+  if (logs.isPending) return <LoadingState label="Reading container logs" />
+  if (logs.error) return <ErrorState error={logs.error} retry={logs.refetch} />
+  return <LiveTerminal title={`${deployment?.project_name || 'deployment'}.${deployment?.environment_name || 'runtime'}`}
+    initialEntries={logs.data?.items || [{ source: deployment?.project_name || 'runtime', available: true, logs: logs.data?.logs || '' }]}
+    streamUrl={`/api/deployments/${encodeURIComponent(id)}/logs/events?tail=500`} docked />
+}
+
+function PodOutput({ pod }) {
+  const { clusterId, namespace, name } = pod
+  const logs = useQuery({
+    queryKey: ['cluster-pod-logs', clusterId, namespace, name],
+    queryFn: () => queries.clusterPodLogs(clusterId, namespace, name, 500),
+  })
+  if (logs.isPending) return <LoadingState label="Reading pod logs" />
+  if (logs.error) return <ErrorState error={logs.error} retry={logs.refetch} />
+  return <div className="flex h-full min-w-0 flex-col">
+    <dl className="flex shrink-0 flex-wrap gap-x-4 gap-y-1 px-3 py-2 text-xs wrap-anywhere">
+      <div><dt className="inline text-muted">Workload </dt><dd className="inline font-mono">{pod.workload_kind} / {pod.workload}</dd></div>
+      <div><dt className="inline text-muted">Node </dt><dd className="inline font-mono">{logs.data.node || pod.node || 'Pending'}</dd></div>
+      <div><dt className="inline text-muted">Containers </dt><dd className="inline font-mono">{logs.data.containers?.join(', ') || 'Unavailable'}</dd></div>
+    </dl>
+    <div className="min-h-0 flex-1">
+      <LiveTerminal title={`kubernetes.${namespace}.${name}`} initialEntries={logs.data.items || []}
+        streamUrl={`/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs/events?tail=500`}
+        redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" docked />
+    </div>
+  </div>
 }
 
 function DockedRelease({ source }) {

@@ -78,7 +78,7 @@ try {
   console.log('checking runtime recovery')
   const runtimeHref = await openIssue('Runtime', 'Launchpad/web is unhealthy')
   assert.equal(runtimeHref, '/deployments?focus=demo-deployment-failed')
-  await page.getByRole('dialog', { name: 'Launchpad runtime' }).waitFor()
+  await page.getByRole('region', { name: 'Terminal panel' }).getByRole('log').waitFor()
   await page.getByText('demo-web-failed').waitFor()
 
   console.log('checking route recovery')

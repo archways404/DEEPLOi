@@ -6,6 +6,7 @@ import { queries } from '../lib/api'
 import { useAuth } from '../app/providers'
 import { buildApplicationInventory, filterApplications, summarizeApplications } from '../lib/applications-model'
 import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, SelectField, Status } from '../components/ui'
+import { ComposeStackReview } from '../components/compose-stack-review'
 import { cn, formatTime, titleCase } from '../lib/utils'
 
 const runtimeOptions = [
@@ -15,12 +16,14 @@ const runtimeOptions = [
 ]
 
 export function ApplicationsPage() {
-  const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
+  const { bootstrap, user } = useAuth()
+  const publicDemo = Boolean(bootstrap?.public_demo)
   const [searchParams, setSearchParams] = useSearchParams()
   const search = searchParams.get('q') || ''
   const requestedRuntime = searchParams.get('runtime')
   const runtime = runtimeOptions.some(({ value }) => value === requestedRuntime) ? requestedRuntime : 'all'
   const selectedId = searchParams.get('application')
+  const [reviewStack, setReviewStack] = useState(false)
   const [deployRequested, setDeployRequested] = useState(false)
   const deployOpen = !publicDemo && (deployRequested || searchParams.get('deploy') === 'true')
   function updateView(key, value, { replace = false } = {}) {
@@ -83,7 +86,7 @@ export function ApplicationsPage() {
   return <div className="space-y-7 signal-in">
     <header className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end">
       <h1 className="text-4xl font-semibold tracking-tight">Applications</h1>
-      <div className="flex flex-wrap gap-2"><Link to="/projects" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><GitBranch className="size-4" aria-hidden="true" />Projects</Link>{publicDemo ? <Link to="/dashboard" className="inline-flex min-h-[var(--control-md)] items-center rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Open release simulator</Link> : <Button onClick={() => setDeployRequested(true)}><Plus className="size-4" aria-hidden="true" />Deploy application</Button>}</div>
+      <div className="flex flex-wrap gap-2"><Link to="/projects" className="inline-flex min-h-[var(--control-md)] items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-surface-raised px-4 text-sm font-semibold hover:bg-surface-muted"><GitBranch className="size-4" aria-hidden="true" />Projects</Link>{!publicDemo && user?.role === 'owner' && <Button variant="secondary" onClick={() => setReviewStack(true)}>Review Portainer stack</Button>}{publicDemo ? <Link to="/dashboard" className="inline-flex min-h-[var(--control-md)] items-center rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Open release simulator</Link> : <Button onClick={() => setDeployRequested(true)}><Plus className="size-4" aria-hidden="true" />Deploy application</Button>}</div>
     </header>
 
     {unavailableInventories > 0 && <div className="flex items-start gap-3 rounded-[var(--radius-md)] border border-warning/40 bg-warning-soft p-4 text-warning" role="status"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><div><p className="text-sm font-semibold">Some Kubernetes inventory is temporarily unavailable</p><p className="mt-1 text-xs leading-5">{unavailableInventories} connected cluster{unavailableInventories === 1 ? '' : 's'} could not be observed. Docker applications and available clusters remain usable.</p></div><Link to="/clusters" className="ml-auto shrink-0 text-xs font-semibold underline-offset-4 hover:underline">Review clusters</Link></div>}
@@ -124,6 +127,7 @@ export function ApplicationsPage() {
       </Card>
     </section>
 
+    {reviewStack && <ComposeStackReview onClose={() => setReviewStack(false)} />}
     <DeployApplicationDialog open={deployOpen} onClose={closeDeploy} />
   </div>
 }

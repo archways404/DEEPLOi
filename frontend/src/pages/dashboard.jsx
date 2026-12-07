@@ -24,12 +24,15 @@ export function DashboardPage() {
       {!demoMode && <Link to="/projects?create=true" className="inline-flex min-h-10 items-center rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Create project</Link>}
     </header>
 
-    {!demoMode && user?.role === 'owner' && counts.active_deployments === 0 && <Card className="flex flex-wrap items-center justify-between gap-4">
+    {(publicDemo || (!demoMode && user?.role === 'owner' && counts.active_deployments === 0)) && <Card className="flex flex-wrap items-center justify-between gap-4">
       <div>
         <h2 className="text-lg font-semibold">Deploy your first app</h2>
-        <p className="mt-1 text-sm text-muted">Choose a repository or image, configure your runtime, and follow the deployment to its first readiness check.</p>
+        <p className="mt-1 text-sm text-muted">{publicDemo ? "Walk through a simulated Docker deployment." : "Start with a sample Docker app or connect your own source."}</p>
       </div>
-      <Link to="/projects/import?guide=true" className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Start deployment <ArrowRight className="size-4" aria-hidden="true" /></Link>
+      <div className="flex flex-wrap gap-2">
+        <Link to="/sample-deployment" className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Try a sample app <ArrowRight className="size-4" aria-hidden="true" /></Link>
+        {!publicDemo && <Link to="/projects/import?guide=true" className="inline-flex min-h-10 items-center rounded-[var(--radius-sm)] border px-4 text-sm font-semibold hover:bg-surface-raised">Start deployment</Link>}
+      </div>
     </Card>}
 
     <section aria-label="Totals" className="grid grid-cols-2 gap-3 xl:grid-cols-4">

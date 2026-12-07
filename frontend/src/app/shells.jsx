@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { createPath, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPath, matchPath, NavLink, Navigate, Outlet, useLocation, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, AlertTriangle, Blocks, Boxes, Bug, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, TerminalSquare, X } from 'lucide-react'
 import { useAuth } from './providers'
@@ -105,12 +105,24 @@ function OwnerLayout() {
   const mainContent = useRef(null)
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [terminalSource, setTerminalSource] = useState(null)
+  const terminalTrigger = useRef(null)
   const menuButton = useRef(null)
   const closeMenuButton = useRef(null)
   const [commandOpen, setCommandOpen] = useState(false)
   const [theme, setTheme] = useState(() => localStorage.getItem('deplj-theme') || 'dark')
   const auth = useAuth()
   const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const deploymentId = (matchPath('/deployments', location.pathname) || matchPath('/projects/:projectId/logs', location.pathname))
+    && !searchParams.get('inspect') ? searchParams.get('focus') : null
+  const deploymentOutput = useMemo(() => deploymentId ? { deploymentId } : null, [deploymentId])
+  const showTerminal = terminalOpen || Boolean(deploymentOutput)
+  useEffect(() => {
+    if (!deploymentId) return
+    const active = document.activeElement
+    terminalTrigger.current = mainContent.current?.contains(active) ? active : null
+    document.getElementById(terminalPanelId)?.focus({ preventScroll: true })
+  }, [deploymentId])
   const queryClient = useQueryClient()
   const demo = Boolean(auth.bootstrap?.demo_mode)
   const publicDemo = Boolean(auth.bootstrap?.public_demo)
@@ -164,14 +176,28 @@ function OwnerLayout() {
     }
   }, [open, closeNavigation])
   const openTerminal = useCallback((source) => {
+    terminalTrigger.current = document.activeElement
     setTerminalSource(source)
     setTerminalOpen(true)
     requestAnimationFrame(() => document.getElementById(terminalPanelId)?.focus({ preventScroll: true }))
   }, [])
   function closeTerminal() {
     setTerminalOpen(false)
-    const toggles = document.querySelectorAll('[aria-controls="' + terminalPanelId + '"]')
-    Array.from(toggles).find((button) => button.getClientRects().length)?.focus()
+    if (deploymentId) {
+      setTerminalSource(deploymentOutput)
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current)
+        next.delete('focus')
+        return next
+      }, { replace: true, preventScrollReset: true })
+    }
+    const trigger = terminalTrigger.current
+    if (trigger?.isConnected && trigger.getClientRects().length) {
+      trigger.focus({ preventScroll: true })
+    } else {
+      const toggles = document.querySelectorAll('[aria-controls="' + terminalPanelId + '"]')
+      Array.from(toggles).find((button) => button.getClientRects().length)?.focus()
+    }
   }
 
   function toggleTheme() {
@@ -182,9 +208,12 @@ function OwnerLayout() {
   const themeLabel = `Use ${theme === 'dark' ? 'light' : 'dark'} theme`
   const ThemeIcon = theme === 'dark' ? Sun : Moon
   const terminalToggle = <Button type="button" variant="ghost" size="sm"
-    className={cn('size-9 shrink-0 p-0', terminalOpen && 'bg-surface-muted text-foreground')}
+    className={cn('size-9 shrink-0 p-0', showTerminal && 'bg-surface-muted text-foreground')}
     aria-label="Toggle terminal panel" title="Toggle terminal panel" aria-controls={terminalPanelId}
-    aria-expanded={terminalOpen} onClick={() => setTerminalOpen((value) => !value)}>
+    aria-expanded={showTerminal} onClick={() => {
+      if (showTerminal) closeTerminal()
+      else { terminalTrigger.current = document.activeElement; setTerminalOpen(true) }
+    }}>
     <TerminalSquare className="size-4" aria-hidden="true" />
   </Button>
   return <TerminalPanelContext.Provider value={openTerminal}>
@@ -217,7 +246,7 @@ function OwnerLayout() {
       <div className="relative z-20 hidden h-16 shrink-0 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}<ChangelogButton iconOnly />{terminalToggle}</div></div>
       {demo && <div className="shrink-0 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</div>}
       <main ref={mainContent} id="main-content" tabIndex={-1} className="app-grid min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"><div className="mx-auto min-w-0 max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
-      <WorkspaceTerminal open={terminalOpen} onClose={closeTerminal} source={terminalSource} />
+      <WorkspaceTerminal open={showTerminal} onClose={closeTerminal} source={deploymentOutput || terminalSource} />
     </div>
     <CommandPalette publicDemo={publicDemo} open={commandOpen} onClose={() => setCommandOpen(false)} />
   </div>

@@ -20,6 +20,18 @@ cluster credential, and default local-path data forward together. Restore is
 run directly from the trusted bundle by the system administrator while the
 control plane and k3s are offline.
 
+For storage loss on an existing enrolled worker, use the [worker-local recovery
+guide](../deploy/full/README.md#recover-worker-local-volumes). It preserves the
+worker’s default local-path volume data and checks the original enrollment and
+k3s pin before restoring.
+
+### Plan recovery across hosts
+
+The [recovery topology report](../deploy/full/README.md#review-the-recovery-topology)
+matches live nodes to enrollment records and lists where local volume data may
+reside. Run it before scheduling maintenance or off-host copies. The native
+server and worker recovery procedures continue to have separate prerequisites.
+
 ### Native k3s maintenance
 
 The [native maintenance guide](../deploy/full/README.md#reviewed-native-k3s-upgrade-and-rollback)

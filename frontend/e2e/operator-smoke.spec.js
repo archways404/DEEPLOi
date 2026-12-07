@@ -20,6 +20,42 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
 }
 
+async function expectDialogToFit(dialog) {
+  const body = dialog.locator(':scope > .scroll-cue')
+  await expect(body).toBeVisible()
+  expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+}
+
+test('Portainer stack review shows a read-only migration checklist', async ({ page }) => {
+  await mockDashboard(page)
+  for (const resource of ['projects', 'deployments', 'routes', 'clusters']) {
+    await page.route(`**/api/${resource}`, (route) => route.fulfill({ json: { items: [] } }))
+  }
+  await page.route('**/api/traffic', (route) => route.fulfill({ json: { routes: [] } }))
+  const compose = 'services:\n  app:\n    image: example/app:latest'
+  await page.route('**/api/compose/review', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ compose, supplied_variables: ['APP_PORT'] })
+    await route.fulfill({ json: {
+      services: [{ name: 'app', ports: ['8088:8080'], bind_mounts: ['/srv/app:/data'],
+        named_volumes: [], notes: ['Plan a data copy.'] }],
+      variables_to_check: ['APP_SECRET'],
+      stack_notes: [],
+    } })
+  })
+  await page.goto('/applications')
+  await page.getByRole('button', { name: 'Review Portainer stack' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Review a Portainer stack' })
+  await dialog.getByLabel('Compose YAML').fill(compose)
+  await dialog.getByLabel('Variables already available').fill('APP_PORT')
+  await dialog.getByRole('button', { name: 'Review stack' }).click()
+  const checklist = dialog.getByRole('region', { name: 'Stack migration checklist' })
+  await expect(checklist).toContainText('8088:8080')
+  await expect(checklist).toContainText('/srv/app:/data')
+  await expect(checklist).toContainText('APP_SECRET')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
   await mockDashboard(page)
   await page.goto('/dashboard')
@@ -119,11 +155,14 @@ test('Changelog keeps individual read state and badges newly published entries',
 test('a changelog permalink loads an entry outside the recent feed', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/changelog/older', (route) => route.fulfill({
-    json: { title: 'DEPLj v1.0.0', content: 'The first release.' },
+    json: { title: 'DEPLj v1.0.0', content: ['The first release.', '', '```sh', 'example/'.repeat(40), '```'].join('\n') },
   }))
+  await page.setViewportSize({ width: 320, height: 480 })
   await page.goto('/dashboard?keep=1&changelog=older')
   const dialog = page.getByRole('dialog', { name: 'DEPLj v1.0.0' })
   await expect(dialog.getByText('The first release.')).toBeVisible()
+  await expect(dialog.locator('pre')).toBeVisible()
+  await expectDialogToFit(dialog)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page).toHaveURL(/dashboard\?keep=1$/)
@@ -153,6 +192,82 @@ test('a fresh workspace offers guided deployment', async ({ page }) => {
   await page.goto('/dashboard')
   await page.getByRole('link', { name: 'Start deployment' }).click()
   await expect(page.getByRole('heading', { name: 'Deploy your first app' })).toBeVisible()
+})
+
+test('a fresh workspace deploys the reviewed sample and shows only its active endpoint', async ({ page }) => {
+  await mockDashboard(page)
+  const digest = 'b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e'
+  const image = `docker.io/nginxinc/nginx-unprivileged@sha256:${digest}`
+  const strategy = { kind: 'image', image, runtime_port: 8080 }
+  const project = { id: 'sample', name: 'Nginx sample', slug: 'nginx-sample', repository: { provider: 'oci' }, source_strategy: strategy }
+  let status = 'ready'
+  await page.route('**/api/dashboard', (route) => route.fulfill({ json: {
+    counts: { projects: 0, active_deployments: 0, failed_jobs: 0, connected_clusters: 0 },
+    recent_releases: [],
+  } }))
+  await page.route('**/api/projects', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toMatchObject({
+      name: 'Nginx sample',
+      source_strategy: strategy,
+      initial_environment: { slug: 'sample', branch_pattern: 'image', trigger_mode: 'manual', auto_deploy: false, health_path: '/' },
+    })
+    return route.fulfill({ status: 201, json: { ...project, initial_environment_id: 'sample-env' } })
+  })
+  await page.route('**/api/projects/sample', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/projects/sample/environments', (route) => route.fulfill({
+    json: { items: [{ id: 'sample-env', name: 'Sample', runtime_engine: 'docker' }] },
+  }))
+  await page.route('**/api/projects/sample/releases', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: [] } })
+    expect(route.request().postDataJSON()).toMatchObject({ environment_id: 'sample-env', commit_sha: digest })
+    return route.fulfill({ status: 202, json: { id: 'release-sample' } })
+  })
+  await page.route('**/api/releases/release-sample', (route) => route.fulfill({ json: {
+    release: { id: 'release-sample', commit_sha: digest, status, image_source: true, environment_name: 'Sample' },
+    events: [], jobs: [], job_events: [],
+  } }))
+  await page.route('**/api/releases/release-sample/comparison', (route) => route.fulfill({ json: {} }))
+  await page.route('**/api/releases/release-sample/promote', (route) => {
+    expect(route.request().method()).toBe('POST')
+    status = 'active'
+    return route.fulfill({ status: 202, json: { job_id: 'promotion' } })
+  })
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [
+    { id: 'unrelated', release_id: 'other', active: true },
+    { id: 'sample-live', release_id: 'release-sample', active: true },
+  ] } }))
+  await page.route('**/api/deployments/sample-live', (route) => route.fulfill({ json: {
+    services: [{ name: 'app', host_address: '192.0.2.10', host_port: 22001 }],
+  } }))
+
+  await page.goto('/dashboard')
+  await page.getByRole('link', { name: 'Try a sample app' }).click()
+  await expect(page.getByRole('heading', { name: 'Review import' })).toBeVisible()
+  await expect(page.getByText('Readiness path')).toBeVisible()
+  await page.getByRole('button', { name: 'Import sample app' }).click()
+  await page.getByRole('button', { name: 'Queue sample deployment' }).click()
+  await expect(page.getByRole('link', { name: 'Open sample app' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Promote', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Open sample app' })).toHaveAttribute('href', 'http://192.0.2.10:22001/')
+})
+
+test('the public sample walkthrough simulates readiness and promotion without an API write', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, public_demo: true, demo_mode: true } }))
+  await page.goto('/dashboard')
+  const writes = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/api/') && path !== '/api/demo/session' && request.method() !== 'GET') writes.push(path)
+  })
+  await page.getByRole('link', { name: 'Try a sample app' }).click()
+  await expect(page.getByRole('heading', { name: 'Review import' })).toBeVisible()
+  await page.getByRole('button', { name: 'Simulate readiness check' }).click()
+  await expect(page.getByText('Simulated readiness check passed.')).toBeVisible()
+  await page.getByRole('button', { name: 'Simulate promotion' }).click()
+  await expect(page.getByText('Simulated deployment is active.')).toBeVisible()
+  expect(writes).toEqual([])
 })
 
 test('the deployment guide pins the branch of the chosen environment', async ({ page }) => {
@@ -200,6 +315,7 @@ test('the create-project dialog closes from the backdrop and returns focus', asy
   await create.click()
   const dialog = page.getByRole('dialog', { name: 'Create project' })
   await expect(dialog.getByRole('textbox', { name: 'Project name' })).toBeVisible()
+  await expectDialogToFit(dialog)
   await expect(dialog.getByRole('button', { name: 'Close dialog' })).toHaveCount(0)
   await dialog.getByRole('heading', { name: 'Create project' }).click()
   await expect(dialog).toBeVisible()
@@ -703,11 +819,13 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
   await expect(page.getByText('edge-2', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('Worker is below target')).toBeVisible()
   await page.getByRole('button', { name: 'Inspect logs' }).first().click()
-  const podDialog = page.getByRole('dialog', { name: 'Inspect project pod' })
-  await expect(podDialog).toContainText('Deployment / studio-worker')
-  await expect(podDialog.getByRole('log')).toContainText('project pod ready')
-  await expect(podDialog).toContainText('external values may still appear')
-  await podDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const podPanel = page.getByRole('region', { name: 'Terminal panel' })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(podPanel).toContainText('Deployment / studio-worker')
+  await expect(podPanel.getByRole('log')).toContainText('project pod ready')
+  await expect(podPanel).toContainText('external values may still appear')
+  await podPanel.getByRole('button', { name: 'Collapse terminal panel' }).click()
+  await expect(page.getByRole('button', { name: 'Inspect logs' }).first()).toBeFocused()
   await page.setViewportSize({ width: 320, height: 800 })
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Project Kubernetes' })).toBeVisible()
@@ -842,6 +960,33 @@ test('a source configures signed branch previews and requests cleanup', async ({
   await confirm.getByRole('button', { name: 'Schedule cleanup' }).click()
   await expect(previews.getByText('Expiring')).toBeVisible()
   await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveCount(0)
+})
+
+test('a ready HTTPS preview shares its link until expiry', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+    id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+  } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  const sha = 'a'.repeat(40)
+  const url = 'https://deplj-pr-test.preview.example.test'
+  let expiring = false
+  await page.route('**/api/projects/project-1/branch-previews', (route) => route.fulfill({ json: {
+    items: [{ id: 'preview-id', branch: 'preview/card', pull_request_number: 14, expiring,
+      expires_at: 1893456000, preview_sha: sha, application_sha: sha, application_status: 'ready',
+      preview_url: url }],
+  } }))
+  await page.goto('/projects/project-1/environments')
+  await page.getByText('Branch previews', { exact: true }).click()
+  const link = page.getByRole('link', { name: 'Open HTTPS preview' })
+  await expect(link).toHaveAttribute('href', url)
+  expiring = true
+  await page.reload()
+  const details = page.locator('details').filter({ has: page.getByText('Branch previews', { exact: true }) })
+  if ((await details.getAttribute('open')) === null) await page.getByText('Branch previews', { exact: true }).click()
+  await expect(page.getByText('Expiring', { exact: true })).toBeVisible()
+  await expect(link).toHaveCount(0)
 })
 
 test('a running Kubernetes preview can retry its latest failed commit review', async ({ page }) => {
@@ -987,6 +1132,44 @@ test('a Docker release reviews the selected environment before queueing', async 
   expect(queued).toMatchObject({ environment_id: 'prod-env', commit_sha: commit })
 })
 
+test('an active OCI release can be reviewed and staged in another environment', async ({ page }) => {
+  await mockDashboard(page)
+  const sha = 'a'.repeat(64)
+  const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', repository: { provider: 'registry', owner: 'example', name: 'app' }, source_strategy: { kind: 'image' } }
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [
+    { id: 'stage', name: 'Staging', runtime_engine: 'docker' },
+    { id: 'prod', name: 'Production', runtime_engine: 'docker' },
+  ] } }))
+  for (const id of ['source-release', 'target-release']) {
+    await page.route(`**/api/releases/${id}`, (route) => route.fulfill({ json: {
+      release: { id, commit_sha: sha, status: id === 'source-release' ? 'active' : 'queued',
+        actor: 'owner', trigger_kind: 'manual', image_source: true, environment_id: 'stage', environment_name: 'Staging' },
+      events: [], jobs: [], job_events: [],
+    } }))
+  }
+  await page.route('**/api/releases/source-release/environment-promotion**', async (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ environment_id: 'prod', confirmation: 'reviewed' })
+      return route.fulfill({ status: 202, json: { id: 'target-release' } })
+    }
+    return route.fulfill({ json: { confirmation: 'reviewed', review: {
+      source_environment: 'Staging', target_environment: 'Production', target_destination: 'Edge Docker',
+      runtime_port: 8080, image: `example/app@sha256:${sha}`, source_smoke_check: { status: 'passed', http_status: 200 },
+      variables: { PRODUCTION_TOKEN: { change: 'added', origin: 'environment' } }, routes: [['prod.example.test', '/', 'existing']],
+    } } })
+  })
+  await page.goto('/projects/project-1/releases/source-release')
+  await page.getByRole('button', { name: 'Promote to environment' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Promote image to another environment' })
+  await dialog.getByRole('button', { name: /Target environment/ }).click()
+  await dialog.getByRole('option', { name: 'Production' }).getByRole('button').click()
+  await expect(dialog.getByText('PRODUCTION_TOKEN')).toBeVisible()
+  await expect(dialog.getByText('Source smoke check: passed (HTTP 200)')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Queue target candidate' }).click()
+  await expect(page).toHaveURL(/\/releases\/target-release$/)
+})
+
 test('a failed release exposes its stage, diagnosis, and syntax-aware build log', async ({ page }) => {
   await mockDashboard(page)
   const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', source_strategy_version: 1, repository: { provider: 'github', owner: 'northstar', name: 'studio', default_branch: 'main', private: true }, source_strategy: { kind: 'dockerfile' } }
@@ -1074,7 +1257,16 @@ test('a Docker context can be connected as a standalone server destination', asy
   await page.getByRole('button', { name: 'Connect server' }).first().click()
   const dialog = page.getByRole('dialog', { name: 'Connect a Docker server' })
   await expect(dialog).toContainText('docker context create')
-  await dialog.getByRole('button', { name: 'Save and test' }).click()
+  const save = dialog.getByRole('button', { name: 'Save and test' })
+  const bindAddress = dialog.getByRole('textbox', { name: 'Container bind address' })
+  for (const viewport of [{ width: 1000, height: 850 }, { width: 320, height: 480 }]) {
+    await page.setViewportSize(viewport)
+    await expect(save).toBeInViewport({ ratio: 1 })
+    await bindAddress.scrollIntoViewIfNeeded()
+    await expect(bindAddress).toBeInViewport({ ratio: 1 })
+    await expectDialogToFit(dialog)
+  }
+  await save.click()
   await expect(page.getByText('Edge server', { exact: true })).toBeVisible()
   await expect(page.getByText('29.8.0', { exact: true })).toBeVisible()
 })
@@ -1579,20 +1771,20 @@ test('deployment inspection shows placement, ports, and readiness history', asyn
 
   await page.goto('/deployments')
   await page.getByRole('button', { name: 'Inspect' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Studio deployment' })
-  await expect(dialog.getByText('Edge Docker')).toBeVisible()
-  await expect(dialog.getByText('192.0.2.10:22001 → 8080')).toBeVisible()
-  await expect(dialog.getByText('No published port')).toBeVisible()
-  await expect(dialog.getByText(/HTTP 200 \/ 0 ms/)).toBeVisible()
-  await expect(dialog.getByRole('link', { name: 'Open release' })).toHaveAttribute('href', '/projects/project-1/releases/release-1')
+  const inspection = page.getByRole('region', { name: 'Studio deployment' })
+  await expect(inspection.getByText('Edge Docker')).toBeVisible()
+  await expect(inspection.getByText('192.0.2.10:22001 → 8080')).toBeVisible()
+  await expect(inspection.getByText('No published port')).toBeVisible()
+  await expect(inspection.getByText(/HTTP 200 \/ 0 ms/)).toBeVisible()
+  await expect(inspection.getByRole('link', { name: 'Open release' })).toHaveAttribute('href', '/projects/project-1/releases/release-1')
   await page.reload()
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: 'Open logs' }).click()
+  await expect(inspection).toBeVisible()
+  await inspection.getByRole('button', { name: 'Open logs' }).click()
   await expect(page).toHaveURL(/\/deployments\?focus=deployment-1$/)
-  await expect(page.getByRole('dialog', { name: 'Studio runtime' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Terminal panel' })).toBeVisible()
 })
 
-test('deployment log dialogs follow shareable URLs and browser navigation', async ({ page }) => {
+test('deployment logs in the terminal panel follow shareable URLs and browser navigation', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{
     id: 'deployment-1', project_name: 'Studio', environment_name: 'Production', status: 'active',
@@ -1606,15 +1798,16 @@ test('deployment log dialogs follow shareable URLs and browser navigation', asyn
 
   await page.goto('/deployments?from=issues')
   await page.getByRole('button', { name: 'Logs', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Studio runtime' })
+  const panel = page.getByRole('region', { name: 'Terminal panel' })
   await expect(page).toHaveURL(/from=issues&focus=deployment-1$/)
-  await expect(dialog.getByText('Runtime ready')).toBeVisible()
+  await expect(panel.getByText('Runtime ready')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.goBack()
-  await expect(dialog).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
   await page.goForward()
-  await expect(dialog).toBeVisible()
+  await expect(panel).toBeVisible()
   await page.reload()
-  await expect(dialog.getByText('Runtime ready')).toBeVisible()
+  await expect(panel.getByText('Runtime ready')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page).toHaveURL(/\/deployments\?from=issues$/)
 })
@@ -1784,10 +1977,11 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(page.getByText('studio-worker-a1')).toBeVisible()
   await expect(page.getByText('edge-2', { exact: true }).first()).toBeVisible()
   await page.getByRole('button', { name: 'Inspect logs' }).first().click()
-  const podDialog = page.getByRole('dialog', { name: 'Inspect Kubernetes pod' })
-  await expect(podDialog).toContainText('Deployment / studio-worker')
-  await expect(podDialog).toContainText('worker')
-  const podTerminal = podDialog.getByRole('region', { name: 'kubernetes.studio-prod.studio-worker-a1 live terminal' })
+  const podPanel = page.getByRole('region', { name: 'Terminal panel' })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(podPanel).toContainText('Deployment / studio-worker')
+  await expect(podPanel).toContainText('worker')
+  const podTerminal = podPanel.getByRole('region', { name: 'kubernetes.studio-prod.studio-worker-a1 live terminal' })
   await expect(podTerminal.getByRole('log')).toContainText('worker started')
   await expect(podTerminal).toContainText('Known DEPLj secrets redacted')
   await expect(page.getByText('What these words mean')).toBeVisible()
@@ -1813,7 +2007,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(page.getByText('4 desired resources')).toBeVisible()
   await expect(page.getByText('Ownership conflict', { exact: true })).toBeVisible()
   await expect(page.getByText('Apply blocked without force takeover')).toBeVisible()
-  await podDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await podPanel.getByRole('button', { name: 'Collapse terminal panel' }).click()
   liveWorkerReplicas = 5
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(app2Worker).toContainText('Live 5/6 ready')
@@ -1874,9 +2068,13 @@ test('cluster connection validates embedded credentials and records external own
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 0, ready: 0 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0 }, capacity: { metrics_available: false, detail: 'Not tested' }, namespaces: [], workloads: [], issues: [] } }))
 
+  await page.setViewportSize({ width: 320, height: 480 })
   await page.goto('/clusters?connect=true')
   const dialog = page.getByRole('dialog', { name: 'Connect a Kubernetes control plane' })
   await expect(dialog).toContainText('Exec plugins')
+  await dialog.getByText('Need to install k3s first?').click()
+  await expect(dialog.getByRole('button', { name: 'Copy Read the kubeconfig' })).toBeVisible()
+  await expectDialogToFit(dialog)
   await dialog.getByLabel('Cluster name').fill('Lab cluster')
   await dialog.getByRole('textbox', { name: /^Kubeconfig Embedded token/ }).fill('apiVersion: v1\nkind: Config\ncurrent-context: lab\nclusters:\n- name: lab\n  cluster:\n    server: https://192.0.2.10:6443\n    certificate-authority-data: Y2E=\ncontexts:\n- name: lab\n  context:\n    cluster: lab\n    user: operator\nusers:\n- name: operator\n  user:\n    token: test-token')
   await dialog.getByRole('button', { name: 'Validate and connect' }).click()
@@ -2035,7 +2233,7 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 3, ready: 3 }, pods: { total: 8, ready: 8, warning: 0 }, deployments: { total: 2, ready: 2 }, statefulsets: 1, daemonsets: 1, services: 3, jobs: 1 }, capacity: { metrics_available: false, detail: 'Metrics Server not installed' }, namespaces: [], workloads: [], issues: [] } }))
   await page.route('**/api/clusters/cluster-1/metrics-server/plan', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', provider: 'k3s', ownership: 'external', kubernetes_version: 'v1.32.3+k3s1', compatible: true, requires_explicit_action: true, release: { version: 'v0.8.1', manifest_url: 'https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml', sha256: '4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1', file: 'metrics-server-v0.8.1-components.yaml' }, detail: 'Review the upstream manifest and kubectl diff before explicitly applying it. DEPLj will not run these commands on an external cluster.', steps: ['curl -fL manifest -o metrics.yaml', 'sha256sum -c metrics.yaml', 'kubectl diff -f metrics.yaml', 'kubectl apply -f metrics.yaml'] } }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
-  await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-prod', production_ready: false, components: [{ name: 'web', role: 'stateless', workload: 'Deployment', replicas: 2, scaling: { mode: 'automatic', desired_replicas: 2, min_replicas: 2, max_replicas: 8, cpu_utilization: null, memory_utilization: 75 }, resources: { requests: { memory: '256Mi' }, limits: { cpu: '1', memory: '512Mi' } }, update_behavior: 'rolling update' }], migrations: [], warnings: ['web uses a mutable image reference'], manifest_yaml: 'apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler' } }))
+  await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-prod', production_ready: false, components: [{ name: 'web', role: 'stateless', workload: 'Deployment', replicas: 2, scaling: { mode: 'automatic', desired_replicas: 2, min_replicas: 2, max_replicas: 8, cpu_utilization: null, memory_utilization: 75 }, resources: { requests: { memory: '256Mi' }, limits: { cpu: '1', memory: '512Mi' } }, update_behavior: 'rolling update' }], migrations: [], warnings: ['web uses a mutable image reference'], manifest_yaml: 'apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\n# ' + 'long-registry-path/'.repeat(20) } }))
   await page.route('**/api/applications/scaling', async (route) => {
     const body = route.request().postDataJSON()
     expect(body.service).toBe('web')
@@ -2047,11 +2245,13 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
     await route.fulfill({ status: 202, json: { id: 'application-1', job_id: 'job-apply-1', status: 'queued' } })
   })
 
+  await page.setViewportSize({ width: 320, height: 480 })
   await page.goto('/clusters')
   await page.getByRole('button', { name: 'Review Metrics Server plan' }).click()
   await expect(page.getByText('v0.8.1 selected for v1.32.3+k3s1')).toBeVisible()
   await expect(page.getByText('4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1')).toBeVisible()
   await expect(page.getByText('External clusters are never changed silently.')).toBeVisible()
+  await expectDialogToFit(page.getByRole('dialog', { name: 'Review Metrics Server setup' }))
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await page.goto('/clusters?plan=true')
   await page.getByRole('button', { name: 'Validate and render' }).click()
@@ -2063,6 +2263,8 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await expect(page.getByRole('heading', { name: 'Component scaling' })).toBeVisible()
   await page.getByText('Generated Kubernetes YAML').click()
   await expect(page.getByText('HorizontalPodAutoscaler')).toBeVisible()
+  await expectDialogToFit(page.getByRole('dialog', { name: 'Plan and apply an application' }))
+  await page.setViewportSize({ width: 1280, height: 720 })
   await page.getByRole('button', { name: /web scaling mode Automatic scaling/ }).click()
   await page.getByRole('option', { name: /Fixed replicas/ }).getByRole('button').click()
   await page.getByRole('spinbutton', { name: 'Replicas', exact: true }).fill('4')
@@ -2087,7 +2289,7 @@ test('deployment output opens as a live terminal instead of a text block', async
 
   await page.goto('/deployments')
   await page.getByRole('button', { name: 'Logs' }).click()
-  await expect(page.getByRole('dialog', { name: 'Studio runtime' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible()
   const follow = page.getByRole('button', { name: 'Follow' })
   const output = page.getByRole('log', { name: 'Log output' })
@@ -2103,8 +2305,6 @@ test('deployment output opens as a live terminal instead of a text block', async
   await expect(follow).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(() => output.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2)
 
-  await page.getByRole('button', { name: 'Dock terminal' }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
   const panel = page.getByRole('region', { name: 'Terminal panel' })
   const toggle = page.getByRole('button', { name: 'Toggle terminal panel' })
   const main = page.getByRole('main')
@@ -2123,7 +2323,7 @@ test('deployment output opens as a live terminal instead of a text block', async
   expect(Number(await separator.getAttribute('aria-valuenow'))).toBeLessThan(47)
   await panel.getByRole('button', { name: 'Collapse terminal panel' }).click()
   await expect(panel).toBeHidden()
-  await expect(toggle).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Logs', exact: true })).toBeFocused()
   await toggle.click()
   await page.getByRole('link', { name: 'Overview', exact: true }).click()
   await expect(panel.getByRole('log')).toContainText('status=200')

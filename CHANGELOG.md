@@ -4,6 +4,24 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 
 ## Unreleased
 
+## 4.2.0
+
+### First deployment and migration
+
+- Try a preconfigured Nginx app from Overview. Review the pinned image and readiness settings, promote it after the check passes, and open the running endpoint from the release. The public demo offers the same review with simulated results.
+- Review an existing Portainer stack for ports, storage, and variables before adapting it for DEPLj.
+
+### Deployments and previews
+
+- Opt selected, trusted Kubernetes PR sources into HTTPS previews. The preview link appears after the rollout and certificate are ready, and cleanup removes the ingress and certificate.
+- Promote a tested OCI image into another Docker environment with its own variables and review rules. DEPLj rejects stale reviews and a target that resolves a different platform image before starting the candidate.
+- Open Docker and Kubernetes runtime logs in the terminal panel. Dialogs fit narrow screens and long content more reliably.
+
+### Recovery
+
+- Back up and verify the Compose or Portainer control plane off-host, including an online SQLite snapshot, the matching master key, and stack configuration.
+- Back up and restore default local-path volumes on an existing enrolled native k3s worker. This workflow retains the original enrollment and matching k3s pin.
+
 ## 4.1.0
 
 ### Deployment operations

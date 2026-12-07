@@ -1,9 +1,10 @@
-"""Review and interrupted-rollback checks for native Full maintenance."""
+"""Review and interrupted-upgrade recovery checks for native Full maintenance."""
 
 from contextlib import closing
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -136,6 +137,51 @@ class MaintenanceTests(unittest.TestCase):
             self.assertTrue(journal["paths"]["storage"]["complete"])
             self.assertEqual((destination / "marker").read_text(), "checkpoint")
             self.assertEqual((saved / "marker").read_text(), "after upgrade")
+
+    def test_interrupted_upgrade_rolls_back_using_the_persisted_checkpoint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            journal_path = root / "transition.json"
+            data = root / "archive"
+            storage = root / "storage"
+            storage.mkdir()
+            (storage / "marker").write_text("interrupted state")
+            (data / "storage").mkdir(parents=True)
+            (data / "storage" / "marker").write_text("checkpoint state")
+            checkpoint, upgrade = self.plan("upgrade")
+
+            def local_command(command, *args):
+                if command == "cp":
+                    shutil.copytree(args[-2], args[-1])
+
+            with (
+                patch.object(maintain, "JOURNAL", journal_path),
+                patch.object(maintain, "RESTORE_PATHS", {"storage": storage}),
+                patch.object(maintain, "command", local_command),
+                patch.object(maintain, "record_cluster") as record_cluster,
+                patch.object(maintain, "install_pin") as install_pin,
+                patch.object(maintain, "verify_k3s",
+                             side_effect=[subprocess.TimeoutExpired("k3s readiness", 1), None]),
+                patch.object(maintain, "start_full_services") as start_services,
+            ):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    maintain.apply_transition(upgrade, checkpoint, UPGRADE, root / "new-k3s", data, None)
+                journal = maintain.load_journal()
+                self.assertEqual(journal["phase"], "upgrading")
+                self.assertEqual(journal["checkpoint"], checkpoint)
+                start_services.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "exact checkpoint"):
+                    self.plan("rollback", archive="d" * 64, current=UPGRADE, journal=journal)
+
+                _, rollback = self.plan("rollback", current=UPGRADE, journal=journal)
+                maintain.apply_transition(rollback, checkpoint, PREVIOUS, root / "old-k3s", data, journal)
+                self.assertEqual(maintain.load_journal()["phase"], "rolled_back")
+                self.assertEqual((storage / "marker").read_text(), "checkpoint state")
+                [preserved] = root.glob("storage.before-deplj-rollback-*")
+                self.assertEqual((preserved / "marker").read_text(), "interrupted state")
+                self.assertEqual(install_pin.call_args.args, (root / "old-k3s", PREVIOUS))
+                self.assertEqual(record_cluster.call_args.args, (rollback, PREVIOUS, "healthy"))
+                start_services.assert_called_once_with(maintain.UNITS)
 
 
 if __name__ == "__main__":

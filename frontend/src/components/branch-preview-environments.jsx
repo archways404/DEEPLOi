@@ -95,6 +95,8 @@ export function BranchPreviewEnvironments({ project, environments }) {
                     <p className="text-xs tabular-nums text-muted">Expires {formatTime(item.expires_at * 1000)}</p>
                     <div className="flex flex-wrap items-center gap-3">
                       {!expiring && item.host_address && item.host_port && <a className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" href={`http://${item.host_address}:${item.host_port}`} target="_blank" rel="noopener noreferrer">Open preview</a>}
+                      {!expiring && item.preview_url && <a className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline"
+                        href={item.preview_url} target="_blank" rel="noopener noreferrer">Open HTTPS preview</a>}
                       {!expiring && item.pull_request_number && <Link className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline"
                         to={`/clusters?plan=true&preview=${encodeURIComponent(item.id)}`}>Review Kubernetes preview</Link>}
                       {!expiring && item.pull_request_number && item.review_status === 'failed' && item.review_job_id &&

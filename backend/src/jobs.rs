@@ -606,13 +606,50 @@ async fn apply_cluster_application(
         }
     }
 
+    let preview_https = namespace.starts_with("deplj-pr-")
+        && desired_state["resources"]
+            .as_array()
+            .is_some_and(|resources| {
+                resources.iter().any(|resource| {
+                    resource["kind"] == "Ingress"
+                        && resource["name"] == crate::kubernetes_preview_https::INGRESS
+                })
+            });
+    if preview_https {
+        let certificate = kubernetes::run_kubectl(
+            state,
+            &cluster_id,
+            &[
+                "wait".into(),
+                "--for=create".into(),
+                "--for=condition=Ready".into(),
+                "--timeout=120s".into(),
+                format!(
+                    "certificate.cert-manager.io/{}",
+                    crate::kubernetes_preview_https::INGRESS
+                ),
+                "--namespace".into(),
+                namespace.clone(),
+            ],
+            Duration::from_secs(130),
+        )
+        .await?;
+        anyhow::ensure!(
+            certificate.success,
+            "The preview certificate did not become ready: {}",
+            certificate.stderr.trim()
+        );
+    }
+    let mut resource_types = "deployments,statefulsets,services,jobs,horizontalpodautoscalers.autoscaling,serviceaccounts,roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io,resourcequotas,limitranges,networkpolicies.networking.k8s.io".to_owned();
+    if preview_https {
+        resource_types.push_str(",ingresses.networking.k8s.io");
+    }
     let observed = kubernetes::run_kubectl(
         state,
         &cluster_id,
         &[
             "get".to_owned(),
-            "deployments,statefulsets,services,jobs,horizontalpodautoscalers.autoscaling,serviceaccounts,roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io,resourcequotas,limitranges,networkpolicies.networking.k8s.io"
-                .to_owned(),
+            resource_types,
             "--namespace".to_owned(),
             namespace.clone(),
             "--selector".to_owned(),
@@ -676,12 +713,25 @@ async fn apply_cluster_application(
         })
         .cloned()
         .collect::<Vec<_>>();
+    let preview_url = if preview_https {
+        let expected = crate::kubernetes_preview_https::reviewed_url(workload_yaml, &namespace)?
+            .context("The reviewed manifest does not specify the preview HTTPS host")?;
+        anyhow::ensure!(
+            crate::kubernetes_preview_https::observed_url(&document, &namespace).as_deref()
+                == Some(expected.as_str()),
+            "The live preview ingress differs from the reviewed HTTPS host"
+        );
+        Some(expected)
+    } else {
+        None
+    };
     let observed_state = json!({
         "ready":true,
         "resource_count":document.get("items").and_then(Value::as_array).map_or(0, Vec::len),
         "workloads":workloads,
         "autoscalers":autoscalers,
-        "manifest_hash":manifest_hash
+        "manifest_hash":manifest_hash,
+        "preview_url":preview_url
     });
     let finished = Utc::now().to_rfc3339();
     sqlx::query("UPDATE kubernetes_applications SET status='ready',observed_state_json=?,drift_state_json=?,last_error=NULL,applied_at=?,updated_at=? WHERE id=?")
@@ -947,9 +997,10 @@ async fn run_release_pipeline(state: &AppState, job_id: &str, payload: &Value) -
                 .await?;
             }
             ReleaseStatus::Ready => {
-                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required,e.required_reviewers FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
+                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required,e.required_reviewers,r.trigger_kind FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
                     .bind(release_id).fetch_one(&state.db).await?;
-                if policy.get::<i64, _>("auto_deploy") != 0
+                if policy.get::<&str, _>("trigger_kind") != "environment_promotion"
+                    && policy.get::<i64, _>("auto_deploy") != 0
                     && policy.get::<i64, _>("approval_required") == 0
                     && policy.get::<i64, _>("required_reviewers") == 0
                 {
