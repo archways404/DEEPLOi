@@ -31,6 +31,9 @@ test('the owner can require approvals and a project admin can review before prom
     } })
     if (path === '/releases/ready/comparison') {
       return route.fulfill({ json: { baseline_revision: 'old-revision', candidate_revision: 'abc1234',
+        running: { images: [{ service: 'app', digest: 'sha256:running' }], readiness: [] },
+        candidate: { images: [{ service: 'app', digest: 'sha256:candidate' }], readiness: [{ target: 'http://192.0.2.10:22001', status: 'passed', status_code: 200 }] },
+        routes: [{ domain: 'alpha.example.test', path: '/', running: '192.0.2.10:22000', candidate: '192.0.2.10:22001' }],
         variable_changes: [{ name: 'API_TOKEN', kind: 'changed' }] } })
     }
     if (path === '/environments/prod/checkgate/flags') {
@@ -97,6 +100,9 @@ test('the owner can require approvals and a project admin can review before prom
   const review = page.getByRole('dialog', { name: 'Approve deployment?' })
   await review.getByText('Compare with active release', { exact: true }).click()
   await expect(review.getByText('old-revision')).toBeVisible()
+  await expect(review.getByRole('region', { name: 'Running' })).toContainText('sha256:running')
+  await expect(review.getByRole('region', { name: 'Candidate' })).toContainText('HTTP 200')
+  await expect(review.getByText('alpha.example.test/')).toBeVisible()
   await expect(review.getByText('API_TOKEN', { exact: true })).toBeVisible()
   expect(flagReads).toBe(0)
   await review.getByText('CheckGate flag status', { exact: true }).press('Enter')

@@ -7,6 +7,7 @@ const pages = {
   auth: () => import('../pages/auth'),
   clusters: () => import('../pages/clusters'),
   dashboard: () => import('../pages/dashboard'),
+  demoPreview: () => import('../pages/demo-preview'),
   destinations: () => import('../pages/destinations'),
   issues: () => import('../pages/issues'),
   observability: () => import('../pages/observability'),
@@ -37,6 +38,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="/dashboard" replace /> },
           { path: '/dashboard', lazy: page(pages.dashboard, 'DashboardPage') },
+          { path: '/demo/preview', lazy: page(pages.demoPreview, 'DemoPreviewPage') },
           { path: '/applications', lazy: page(pages.applications, 'ApplicationsPage') },
           { path: '/projects', lazy: page(pages.projects, 'ProjectsPage') },
           { path: '/projects/groups/:groupId', lazy: page(pages.projectGroups, 'ProjectGroupPage') },

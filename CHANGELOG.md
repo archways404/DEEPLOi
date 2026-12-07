@@ -4,6 +4,13 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 
 ## Unreleased
 
+## 4.3.0
+
+- Walk through a Kubernetes PR preview in the public demo. Review the pinned commit, simulate HTTPS readiness, and close the PR to see its resources disappear.
+- Trace a Kubernetes ingress through Services and workloads to its pods, then open the relevant logs in the terminal panel. The demo includes a failing route to investigate.
+- Compare running and candidate Docker releases side by side, including image digests, readiness results, route targets, approval status, and changed variable names.
+- Check for stable updates automatically. Owners can redeploy a separate public demo stack to the current stable release from the private console with a dedicated Portainer Business Edition webhook.
+
 ## 4.2.0
 
 ### First deployment and migration

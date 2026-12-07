@@ -1667,7 +1667,8 @@ async fn deplj_update_payload(state: &AppState) -> ApiResult<axum::Json<Value>> 
         .is_some_and(|release| crate::deplj_updates::is_newer(crate::VERSION, &release.version));
     Ok(axum::Json(json!({
         "enabled":enabled,"current_version":crate::VERSION,"release":release,"available":available,
-        "portainer_ready":enabled && crate::deplj_updates::configured_webhook().is_some()
+        "portainer_ready":enabled && crate::deplj_updates::UpdateTarget::Installation.webhook().is_some(),
+        "demo_portainer_ready":enabled && crate::deplj_updates::UpdateTarget::PublicDemo.webhook().is_some()
     })))
 }
 
@@ -1689,6 +1690,8 @@ async fn check_deplj_update(
 struct ApplyDepljUpdate {
     version: String,
     confirm: String,
+    #[serde(default)]
+    target: crate::deplj_updates::UpdateTarget,
 }
 
 async fn apply_deplj_update(
@@ -1696,28 +1699,32 @@ async fn apply_deplj_update(
     State(state): State<AppState>,
     axum::Json(input): axum::Json<ApplyDepljUpdate>,
 ) -> ApiResult<StatusCode> {
+    use crate::deplj_updates::UpdateTarget;
+
     let user = require_auth(&headers, &state, true).await?;
     if !crate::deplj_updates::enabled(&state)
-        || input.confirm != format!("update:{}", input.version)
+        || input.confirm != input.target.confirmation(&input.version)
     {
         return Err(ApiError::bad_request(
             "Confirm the reviewed update before applying",
         ));
     }
-    let webhook = crate::deplj_updates::configured_webhook()
-        .ok_or_else(|| ApiError::conflict("Configure the Portainer stack webhook first"))?;
+    let webhook = input.target.webhook().ok_or_else(|| {
+        ApiError::conflict("Configure a separate Portainer webhook for this stack")
+    })?;
     let release = crate::deplj_updates::check(&state)
         .await
         .map_err(|_| ApiError::conflict("The latest release could not be verified"))?
         .ok_or_else(|| ApiError::conflict("There is no stable release available"))?;
     if release.version != input.version
-        || !crate::deplj_updates::is_newer(crate::VERSION, &release.version)
+        || (input.target == UpdateTarget::Installation
+            && !crate::deplj_updates::is_newer(crate::VERSION, &release.version))
     {
         return Err(ApiError::conflict(
             "Refresh and review the current stable release",
         ));
     }
-    if !crate::deplj_updates::reserve_request(&state, &release.version).await? {
+    if !crate::deplj_updates::reserve_request(&state, &release.version, input.target).await? {
         return Err(ApiError::conflict(
             "Wait for active jobs, backup operations, or a previous update request to finish",
         ));
@@ -1726,14 +1733,14 @@ async fn apply_deplj_update(
         &state.db,
         "user",
         Some(&user.user_id),
-        "installation.update.request",
+        input.target.audit_action(),
         "installation",
         None,
         "success",
         json!({"version":release.version,"provider":"portainer"}),
     )
     .await?;
-    crate::deplj_updates::request_portainer(webhook, &release.version)
+    crate::deplj_updates::request_portainer(webhook, &release.version, input.target)
         .await
         .map_err(|error| ApiError::conflict(error.to_string()))?;
     Ok(StatusCode::ACCEPTED)
@@ -5735,16 +5742,18 @@ fn demo_cluster_overview(namespace: &str) -> Value {
         json!({"kind":"Deployment","name":"studio-api","namespace":"studio-prod","ready":4,"desired":4,"status":"healthy"}),
         json!({"kind":"StatefulSet","name":"studio-postgres","namespace":"studio-prod","ready":1,"desired":1,"status":"healthy"}),
         json!({"kind":"Deployment","name":"studio-worker","namespace":"studio-prod","ready":1,"desired":2,"status":"warning"}),
-        json!({"kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","ready":3,"desired":3,"status":"healthy"}),
+        json!({"kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","ready":0,"desired":1,"status":"warning"}),
         json!({"kind":"StatefulSet","name":"orbit-redis","namespace":"orbit-prod","ready":1,"desired":1,"status":"healthy"}),
     ];
     let pod_placements = [
+        json!({"name":"studio-api-68bc-1","namespace":"studio-prod","node":"edge-1","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-api"}),
+        json!({"name":"studio-postgres-0","namespace":"studio-prod","node":"edge-2","phase":"Running","ready":true,"status":"healthy","workload_kind":"StatefulSet","workload":"studio-postgres"}),
         json!({"name":"studio-web-74d9-1","namespace":"studio-prod","node":"edge-1","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-web"}),
         json!({"name":"studio-web-74d9-2","namespace":"studio-prod","node":"edge-2","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-web"}),
         json!({"name":"studio-web-74d9-3","namespace":"studio-prod","node":"edge-3","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-web"}),
         json!({"name":"studio-worker-5cc8-1","namespace":"studio-prod","node":"edge-2","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"studio-worker"}),
         json!({"name":"studio-worker-5cc8-2","namespace":"studio-prod","node":"edge-3","phase":"Running","ready":false,"status":"warning","workload_kind":"Deployment","workload":"studio-worker"}),
-        json!({"name":"orbit-api-779b-1","namespace":"orbit-prod","node":"edge-1","phase":"Running","ready":true,"status":"healthy","workload_kind":"Deployment","workload":"orbit-api"}),
+        json!({"name":"orbit-api-779b-1","namespace":"orbit-prod","node":"edge-1","phase":"Running","ready":false,"status":"warning","workload_kind":"Deployment","workload":"orbit-api"}),
     ];
     let filter_namespace = |value: &&Value| {
         namespace == "all"
@@ -5789,16 +5798,16 @@ fn demo_cluster_topology(namespace: &str) -> Value {
         json!({"id":"studio-prod/Deployment/studio-api","kind":"Deployment","name":"studio-api","namespace":"studio-prod","status":"healthy","detail":"4/4 ready","lane":"workload"}),
         json!({"id":"studio-prod/Deployment/studio-worker","kind":"Deployment","name":"studio-worker","namespace":"studio-prod","status":"warning","detail":"1/2 ready","lane":"workload"}),
         json!({"id":"studio-prod/StatefulSet/studio-postgres","kind":"StatefulSet","name":"studio-postgres","namespace":"studio-prod","status":"healthy","detail":"1/1 ready","lane":"workload"}),
-        json!({"id":"studio-prod/Pod/studio-web-74d9","kind":"Pod","name":"studio-web-74d9","namespace":"studio-prod","status":"healthy","detail":"Running · 2m","lane":"runtime"}),
-        json!({"id":"studio-prod/Pod/studio-api-68bc","kind":"Pod","name":"studio-api-68bc","namespace":"studio-prod","status":"healthy","detail":"Running · 18m","lane":"runtime"}),
-        json!({"id":"studio-prod/Pod/studio-worker-5cc8","kind":"Pod","name":"studio-worker-5cc8","namespace":"studio-prod","status":"warning","detail":"CrashLoopBackOff","lane":"runtime"}),
+        json!({"id":"studio-prod/Pod/studio-web-74d9-1","kind":"Pod","name":"studio-web-74d9-1","namespace":"studio-prod","status":"healthy","detail":"Running · 2m","lane":"runtime"}),
+        json!({"id":"studio-prod/Pod/studio-api-68bc-1","kind":"Pod","name":"studio-api-68bc-1","namespace":"studio-prod","status":"healthy","detail":"Running · 18m","lane":"runtime"}),
+        json!({"id":"studio-prod/Pod/studio-worker-5cc8-2","kind":"Pod","name":"studio-worker-5cc8-2","namespace":"studio-prod","status":"warning","detail":"CrashLoopBackOff","lane":"runtime"}),
         json!({"id":"studio-prod/Pod/studio-postgres-0","kind":"Pod","name":"studio-postgres-0","namespace":"studio-prod","status":"healthy","detail":"Running · 3d","lane":"runtime"}),
         json!({"id":"studio-prod/ConfigMap/studio-runtime","kind":"ConfigMap","name":"studio-runtime","namespace":"studio-prod","status":"healthy","detail":"8 keys","lane":"data"}),
         json!({"id":"studio-prod/PersistentVolumeClaim/studio-postgres","kind":"PersistentVolumeClaim","name":"studio-postgres","namespace":"studio-prod","status":"healthy","detail":"20Gi · Bound","lane":"data"}),
-        json!({"id":"orbit-prod/Ingress/orbit","kind":"Ingress","name":"orbit.example.test","namespace":"orbit-prod","status":"healthy","detail":"TLS · 1 path","lane":"entry"}),
+        json!({"id":"orbit-prod/Ingress/orbit","kind":"Ingress","name":"orbit.example.test","namespace":"orbit-prod","status":"warning","detail":"HTTP 503 · no ready backend","lane":"entry"}),
         json!({"id":"orbit-prod/Service/orbit-api","kind":"Service","name":"orbit-api","namespace":"orbit-prod","status":"healthy","detail":"ClusterIP :8080","lane":"network"}),
-        json!({"id":"orbit-prod/Deployment/orbit-api","kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","status":"healthy","detail":"3/3 ready","lane":"workload"}),
-        json!({"id":"orbit-prod/Pod/orbit-api-779b","kind":"Pod","name":"orbit-api-779b","namespace":"orbit-prod","status":"healthy","detail":"Running · 5h","lane":"runtime"}),
+        json!({"id":"orbit-prod/Deployment/orbit-api","kind":"Deployment","name":"orbit-api","namespace":"orbit-prod","status":"warning","detail":"0/1 ready","lane":"workload"}),
+        json!({"id":"orbit-prod/Pod/orbit-api-779b-1","kind":"Pod","name":"orbit-api-779b-1","namespace":"orbit-prod","status":"critical","detail":"CrashLoopBackOff","lane":"runtime"}),
         json!({"id":"orbit-prod/StatefulSet/orbit-redis","kind":"StatefulSet","name":"orbit-redis","namespace":"orbit-prod","status":"healthy","detail":"1/1 ready","lane":"workload"}),
         json!({"id":"orbit-prod/PersistentVolumeClaim/orbit-redis","kind":"PersistentVolumeClaim","name":"orbit-redis","namespace":"orbit-prod","status":"healthy","detail":"5Gi · Bound","lane":"data"}),
     ];
@@ -5807,15 +5816,15 @@ fn demo_cluster_topology(namespace: &str) -> Value {
         json!({"id":"s2","source":"studio-prod/Ingress/studio","target":"studio-prod/Service/studio-api","relationship":"routes"}),
         json!({"id":"s3","source":"studio-prod/Service/studio-web","target":"studio-prod/Deployment/studio-web","relationship":"routes"}),
         json!({"id":"s4","source":"studio-prod/Service/studio-api","target":"studio-prod/Deployment/studio-api","relationship":"routes"}),
-        json!({"id":"s5","source":"studio-prod/Deployment/studio-web","target":"studio-prod/Pod/studio-web-74d9","relationship":"owns"}),
-        json!({"id":"s6","source":"studio-prod/Deployment/studio-api","target":"studio-prod/Pod/studio-api-68bc","relationship":"owns"}),
-        json!({"id":"s7","source":"studio-prod/Deployment/studio-worker","target":"studio-prod/Pod/studio-worker-5cc8","relationship":"owns"}),
+        json!({"id":"s5","source":"studio-prod/Deployment/studio-web","target":"studio-prod/Pod/studio-web-74d9-1","relationship":"owns"}),
+        json!({"id":"s6","source":"studio-prod/Deployment/studio-api","target":"studio-prod/Pod/studio-api-68bc-1","relationship":"owns"}),
+        json!({"id":"s7","source":"studio-prod/Deployment/studio-worker","target":"studio-prod/Pod/studio-worker-5cc8-2","relationship":"owns"}),
         json!({"id":"s8","source":"studio-prod/StatefulSet/studio-postgres","target":"studio-prod/Pod/studio-postgres-0","relationship":"owns"}),
-        json!({"id":"s9","source":"studio-prod/ConfigMap/studio-runtime","target":"studio-prod/Pod/studio-api-68bc","relationship":"configures"}),
+        json!({"id":"s9","source":"studio-prod/ConfigMap/studio-runtime","target":"studio-prod/Pod/studio-api-68bc-1","relationship":"configures"}),
         json!({"id":"s10","source":"studio-prod/PersistentVolumeClaim/studio-postgres","target":"studio-prod/Pod/studio-postgres-0","relationship":"mounts"}),
         json!({"id":"o1","source":"orbit-prod/Ingress/orbit","target":"orbit-prod/Service/orbit-api","relationship":"routes"}),
         json!({"id":"o2","source":"orbit-prod/Service/orbit-api","target":"orbit-prod/Deployment/orbit-api","relationship":"routes"}),
-        json!({"id":"o3","source":"orbit-prod/Deployment/orbit-api","target":"orbit-prod/Pod/orbit-api-779b","relationship":"owns"}),
+        json!({"id":"o3","source":"orbit-prod/Deployment/orbit-api","target":"orbit-prod/Pod/orbit-api-779b-1","relationship":"owns"}),
         json!({"id":"o4","source":"orbit-prod/PersistentVolumeClaim/orbit-redis","target":"orbit-prod/StatefulSet/orbit-redis","relationship":"mounts"}),
     ];
     if namespace != "all" {
@@ -10486,9 +10495,16 @@ async fn collect_cluster_pod_logs(
         } else {
             "INFO"
         };
-        let logs = format!(
-            "2026-11-24T18:40:00.000Z {level} pod={pod} container=app startup complete\n2026-11-24T18:40:02.000Z INFO GET /health/ready status=200 duration_ms=3\n2026-11-24T18:40:04.000Z INFO request completed status=200"
-        );
+        let logs = if pod == "orbit-api-779b-1" && namespace == "orbit-prod" {
+            "2026-11-24T18:40:00.000Z INFO starting orbit-api
+2026-11-24T18:40:02.000Z ERROR required variable DATABASE_URL is missing
+2026-11-24T18:40:03.000Z WARN readiness probe failed: connection refused"
+                .to_owned()
+        } else {
+            format!(
+                "2026-11-24T18:40:00.000Z {level} pod={pod} container=app startup complete\n2026-11-24T18:40:02.000Z INFO GET /health/ready status=200 duration_ms=3\n2026-11-24T18:40:04.000Z INFO request completed status=200"
+            )
+        };
         return Ok(json!({
             "cluster_id":cluster_id,
             "cluster_name":cluster.get::<String,_>("name"),

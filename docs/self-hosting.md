@@ -139,7 +139,7 @@ Open **Kubernetes → Connect cluster** and supply an HTTPS kubeconfig with an e
 
 To use **Review update → Update DEPLj**, enable a stack webhook for the DEPLj stack in Portainer Business Edition. Set `DEPLJ_PORTAINER_UPDATE_WEBHOOK` to its HTTPS URL and keep it private. The stack must use the `DEPLJ_IMAGE` variable shown in the supplied Compose files. The button requests a redeploy with the reviewed version’s exact image tag. Save your control-plane backup and master key before requesting the update, then confirm the installed version when the console comes back.
 
-For a stack without a webhook, use the displayed image tag to redeploy through your existing Compose or Portainer workflow.
+For a stack without a webhook, use the displayed image tag to redeploy through your existing Compose or Portainer workflow. A separate webhook can [update the public demo from the private console](public-demo.md#redeploy-from-the-private-deplj-console).
 
 ## Notifications
 

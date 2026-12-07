@@ -49,6 +49,7 @@ check_blocked() {
 check_blocked POST /setup
 check_blocked POST /auth/login
 check_blocked POST /demo/action
+check_blocked POST /updates/apply
 check_blocked POST /projects/demo-project-web/releases
 check_blocked POST /releases/demo-release-candidate/promote
 check_blocked POST /clusters

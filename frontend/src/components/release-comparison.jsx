@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import { ErrorState } from './ui'
+import { ErrorState, Status } from './ui'
 import { titleCase } from '../lib/utils'
 
-export function ReleaseComparison({ id, kubernetes = false }) {
-  const [open, setOpen] = useState(false)
+export function ReleaseComparison({ id, kubernetes = false, expanded = false, approval }) {
+  const [open, setOpen] = useState(expanded)
   const kind = kubernetes ? 'kubernetes-deployment-requests' : 'releases'
   const comparison = useQuery({
     enabled: open,
@@ -15,7 +15,7 @@ export function ReleaseComparison({ id, kubernetes = false }) {
     retry: false,
   })
   const data = comparison.data
-  return <details className="min-w-0 rounded-[var(--radius-sm)] border bg-surface-inset text-sm"
+  return <details open={open} className="min-w-0 rounded-[var(--radius-sm)] border bg-surface-inset text-sm"
     onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary className="min-h-10 cursor-pointer px-3 py-2.5 font-semibold">
       {kubernetes ? 'Compare with last healthy revision' : 'Compare with active release'}
@@ -24,14 +24,51 @@ export function ReleaseComparison({ id, kubernetes = false }) {
       {comparison.isPending && <p role="status" className="text-muted">Loading comparison…</p>}
       {comparison.error && <ErrorState error={comparison.error} retry={comparison.refetch} />}
       {data && !comparison.error && <>
-        <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
-          <div className="min-w-0"><dt className="text-xs text-muted">Baseline</dt><dd className="mt-1 break-all font-mono text-xs">{data.baseline_revision || 'No previous deployment'}</dd></div>
-          <div className="min-w-0"><dt className="text-xs text-muted">Candidate</dt><dd className="mt-1 break-all font-mono text-xs">{data.candidate_revision}</dd></div>
-        </dl>
-        {kubernetes ? <ComponentChanges data={data} /> : <VariableChanges data={data} />}
+        {approval && <p className="text-sm font-medium">{approval}</p>}
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <ReleaseSide title="Running" record={data.running} revision={data.baseline_revision} />
+          <ReleaseSide title="Candidate" record={data.candidate} revision={data.candidate_revision} />
+        </div>
+        {kubernetes ? <ComponentChanges data={data} /> : <>
+          <VariableChanges data={data} />
+          <RouteChanges routes={data.routes || []} />
+        </>}
       </>}
     </div>}
   </details>
+}
+
+function ReleaseSide({ title, record, revision }) {
+  return <section aria-label={title} className="min-w-0 space-y-3 rounded-md border bg-surface p-3">
+    <h3 className="text-balance font-semibold">{title}</h3>
+    {revision ? <dl className="space-y-2 text-xs">
+      <div><dt className="text-muted">Revision</dt><dd className="break-all font-mono">{revision}</dd></div>
+      {record?.images.length > 0 && <div><dt className="text-muted">Image digest</dt><dd><ul className="space-y-1">
+        {record.images.map(({ service, digest }) => <li key={service} className="min-w-0">
+          <span className="mr-2">{service}</span><code className="break-all">{digest || 'Unavailable'}</code>
+        </li>)}
+      </ul></dd></div>}
+      {record && <div><dt className="text-muted">Readiness</dt><dd>
+        {record.readiness.length ? <ul className="space-y-1">{record.readiness.map(({ target, status, status_code }, index) => <li key={index} className="flex flex-wrap items-center gap-2">
+          <Status value={status} /><span className="min-w-0 break-all font-mono">{target || 'Readiness check'}{status_code == null ? '' : ` (HTTP ${status_code})`}</span>
+        </li>)}</ul> : <span className="text-muted">No recorded check</span>}
+      </dd></div>}
+    </dl> : <p className="text-xs text-muted">No previous deployment</p>}
+  </section>
+}
+
+function RouteChanges({ routes }) {
+  return <section className="space-y-2">
+    <h3 className="text-balance font-semibold">Route targets</h3>
+    {routes.length ? <ul className="divide-y rounded border">{routes.map((route) => <li key={JSON.stringify([route.domain, route.path])} className="space-y-1 p-3">
+      <p className="break-all font-mono text-xs">{route.domain}{route.path}</p>
+      <dl className="grid gap-1 text-xs sm:grid-cols-2">
+        <div><dt className="text-muted">Running</dt><dd className="break-all font-mono">{route.running || 'No assigned target'}</dd></div>
+        <div><dt className="text-muted">Candidate</dt><dd className="break-all font-mono">{route.candidate || 'No matching target'}</dd></div>
+      </dl>
+      {route.protected && <p className="text-xs text-warning">Protected route requires a verified access workflow.</p>}
+    </li>)}</ul> : <p className="text-muted">No managed routes in this environment.</p>}
+  </section>
 }
 
 function VariableChanges({ data }) {

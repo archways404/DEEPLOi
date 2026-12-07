@@ -44,8 +44,61 @@ pub(crate) fn enabled(state: &AppState) -> bool {
             .is_ok_and(|value| matches!(value.as_str(), "0" | "false"))
 }
 
-pub(crate) fn configured_webhook() -> Option<Url> {
-    parse_webhook(&std::env::var("DEPLJ_PORTAINER_UPDATE_WEBHOOK").ok()?)
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UpdateTarget {
+    #[default]
+    Installation,
+    PublicDemo,
+}
+
+impl UpdateTarget {
+    pub(crate) fn webhook(self) -> Option<Url> {
+        let installation = std::env::var("DEPLJ_PORTAINER_UPDATE_WEBHOOK").ok();
+        match self {
+            Self::Installation => installation.as_deref().and_then(parse_webhook),
+            Self::PublicDemo => {
+                let demo =
+                    parse_webhook(&std::env::var("DEPLJ_PORTAINER_DEMO_UPDATE_WEBHOOK").ok()?)?;
+                separate_demo_webhook(installation.as_deref(), demo)
+            }
+        }
+    }
+
+    pub(crate) fn confirmation(self, version: &str) -> String {
+        match self {
+            Self::Installation => format!("update:{version}"),
+            Self::PublicDemo => format!("update:public-demo:{version}"),
+        }
+    }
+
+    pub(crate) fn audit_action(self) -> &'static str {
+        match self {
+            Self::Installation => "installation.update.request",
+            Self::PublicDemo => "public_demo.update.request",
+        }
+    }
+
+    fn request_key(self) -> &'static str {
+        match self {
+            Self::Installation => "deplj_update_requested",
+            Self::PublicDemo => "deplj_demo_update_requested",
+        }
+    }
+
+    fn image_variable(self) -> &'static str {
+        match self {
+            Self::Installation => "DEPLJ_IMAGE",
+            Self::PublicDemo => "DEPLJ_DEMO_IMAGE",
+        }
+    }
+}
+
+fn separate_demo_webhook(installation: Option<&str>, demo: Url) -> Option<Url> {
+    let same_stack = installation
+        .and_then(parse_webhook)
+        .is_some_and(|url| url.path().rsplit('/').next() == demo.path().rsplit('/').next());
+    (!same_stack).then_some(demo)
 }
 
 fn parse_webhook(value: &str) -> Option<Url> {
@@ -131,22 +184,29 @@ pub(crate) fn spawn(state: AppState) {
                     chrono::DateTime::parse_from_rfc3339(&release.checked_at)
                         .is_ok_and(|checked| Utc::now().timestamp() - checked.timestamp() < 21_600)
                 });
-            if !recent && check(&state).await.is_err() {
+            let delay = if recent || matches!(check(&state).await, Ok(Some(_))) {
+                Duration::from_secs(21_600)
+            } else {
                 tracing::debug!("stable DEPLj release check could not complete");
-            }
-            tokio::time::sleep(Duration::from_secs(21_600)).await;
+                Duration::from_secs(300)
+            };
+            tokio::time::sleep(delay).await;
         }
     });
 }
 
-fn portainer_request_url(mut url: Url, version: &str) -> Url {
+fn portainer_request_url(mut url: Url, version: &str, target: UpdateTarget) -> Url {
     url.query_pairs_mut()
-        .append_pair("DEPLJ_IMAGE", &image_for(version));
+        .append_pair(target.image_variable(), &image_for(version));
     url
 }
 
-pub(crate) async fn request_portainer(webhook: Url, version: &str) -> Result<()> {
-    let url = portainer_request_url(webhook, version);
+pub(crate) async fn request_portainer(
+    webhook: Url,
+    version: &str,
+    target: UpdateTarget,
+) -> Result<()> {
+    let url = portainer_request_url(webhook, version, target);
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -165,19 +225,26 @@ pub(crate) async fn request_portainer(webhook: Url, version: &str) -> Result<()>
     Ok(())
 }
 
-pub(crate) async fn reserve_request(state: &AppState, version: &str) -> Result<bool> {
+pub(crate) async fn reserve_request(
+    state: &AppState,
+    version: &str,
+    target: UpdateTarget,
+) -> Result<bool> {
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM jobs WHERE status IN ('queued','running','retrying'))",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    if active || crate::project_k3s_backups::any_pending()? {
-        return Ok(false);
+    if target == UpdateTarget::Installation {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE status IN ('queued','running','retrying'))",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if active || crate::project_k3s_backups::any_pending()? {
+            return Ok(false);
+        }
     }
     let now = Utc::now();
     let previous: Option<String> =
-        sqlx::query_scalar("SELECT updated_at FROM settings WHERE key='deplj_update_requested'")
+        sqlx::query_scalar("SELECT updated_at FROM settings WHERE key=?")
+            .bind(target.request_key())
             .fetch_optional(&mut *tx)
             .await?;
     if previous
@@ -187,9 +254,9 @@ pub(crate) async fn reserve_request(state: &AppState, version: &str) -> Result<b
     {
         return Ok(false);
     }
-    sqlx::query("INSERT INTO settings(key,value_json,updated_at) VALUES('deplj_update_requested',?,?)
+    sqlx::query("INSERT INTO settings(key,value_json,updated_at) VALUES(?,?,?)
         ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at")
-        .bind(serde_json::json!({"version":version}).to_string()).bind(now.to_rfc3339())
+        .bind(target.request_key()).bind(serde_json::json!({"version":version}).to_string()).bind(now.to_rfc3339())
         .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(true)
@@ -197,7 +264,10 @@ pub(crate) async fn reserve_request(state: &AppState, version: &str) -> Result<b
 
 #[cfg(test)]
 mod tests {
-    use super::{image_for, is_newer, parse_webhook, portainer_request_url, stable_tag};
+    use super::{
+        UpdateTarget, image_for, is_newer, parse_webhook, portainer_request_url,
+        separate_demo_webhook, stable_tag,
+    };
 
     #[test]
     fn only_a_newer_stable_release_can_be_selected() {
@@ -213,7 +283,7 @@ mod tests {
     fn webhook_must_be_https_and_point_to_a_specific_portainer_stack() {
         let path = "/api/stacks/webhooks/00000000-0000-0000-0000-000000000001";
         let url = parse_webhook(&format!("https://portainer.local{path}")).unwrap();
-        let request = portainer_request_url(url, "1.2.3");
+        let request = portainer_request_url(url.clone(), "1.2.3", UpdateTarget::Installation);
         assert_eq!(
             request.query_pairs().collect::<Vec<_>>(),
             vec![(
@@ -221,6 +291,20 @@ mod tests {
                 "ghcr.io/archways404/deplj:1.2.3".into()
             )]
         );
+        assert_eq!(
+            portainer_request_url(url.clone(), "1.2.3", UpdateTarget::PublicDemo)
+                .query_pairs()
+                .collect::<Vec<_>>(),
+            vec![(
+                "DEPLJ_DEMO_IMAGE".into(),
+                "ghcr.io/archways404/deplj:1.2.3".into()
+            )],
+        );
+        assert!(
+            separate_demo_webhook(Some(&format!("https://other.example{path}")), url.clone())
+                .is_none()
+        );
+        assert_eq!(separate_demo_webhook(None, url.clone()), Some(url));
         assert!(parse_webhook(&format!("http://portainer.local{path}")).is_none());
         assert!(parse_webhook(&format!("https://user:pass@portainer.local{path}")).is_none());
         assert!(parse_webhook(&format!("https://portainer.local{path}?tag=dev")).is_none());
