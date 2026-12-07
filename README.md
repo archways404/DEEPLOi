@@ -101,3 +101,9 @@ Group repositories and container images in a project and track releases across e
 Inspect workload readiness, scaling, and node placement on a connected cluster.
 
 [![Kubernetes cluster view showing namespace selection, workload readiness, and scaling](docs/screenshots/kubernetes.png)](docs/screenshots/kubernetes.png)
+
+## Contributing
+
+Report bugs from the console or use the [GitHub issue forms](https://github.com/archways404/DEPLj/issues/new/choose).
+For local setup, tests, and PRs, see the [contributor guide](CONTRIBUTING.md).
+Report suspected vulnerabilities privately through the [security policy](SECURITY.md).

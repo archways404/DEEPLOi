@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPath, NavLink, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, AlertTriangle, Blocks, Boxes, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, TerminalSquare, X } from 'lucide-react'
+import { Activity, AlertTriangle, Blocks, Boxes, Bug, ChevronRight, CircleGauge, CloudCog, FlaskConical, FolderGit2, GitFork, Layers3, LogOut, Menu, Moon, Radar, Route, Search, Server, Settings, Sun, TerminalSquare, X } from 'lucide-react'
 import { useAuth } from './providers'
 import { queries } from '../lib/api'
 import { Button, ErrorState, LoadingState, Status } from '../components/ui'
@@ -57,6 +57,19 @@ export function AppLayout() {
   </ChangelogProvider>
 }
 
+function BugReportLink({ className }) {
+  const version = useAuth().bootstrap?.version
+  const url = new URL('https://github.com/archways404/DEPLj/issues/new')
+  url.searchParams.set('template', 'bug-report.yml')
+  if (version) url.searchParams.set('version', version)
+
+  return <a href={url.href} target="_blank" rel="noopener noreferrer"
+    className={cn('inline-flex min-h-9 items-center gap-2 rounded-[var(--radius-sm)] px-3 text-sm font-medium', className)}>
+    <Bug className="size-4 shrink-0" aria-hidden="true" />
+    Report a bug
+  </a>
+}
+
 function ProjectMemberLayout() {
   const auth = useAuth()
   const [theme, setTheme] = useState(() => localStorage.getItem('deplj-theme') || 'dark')
@@ -71,6 +84,7 @@ function ProjectMemberLayout() {
         <Brand home="/projects" />
         <div className="flex flex-wrap items-center gap-2">
           <ChangelogButton />
+          <BugReportLink className="text-muted hover:bg-surface-raised hover:text-foreground" />
           <span className="break-all px-2 text-sm text-muted">{auth.user.username}</span>
           <Button size="sm" variant="ghost" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? 'Light theme' : 'Dark theme'}
@@ -190,6 +204,7 @@ function OwnerLayout() {
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-border px-5"><Brand inverse /><Button ref={closeMenuButton} variant="ghost" size="sm" className="text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground lg:hidden" aria-label="Close navigation" onClick={closeNavigation}><X className="size-5" aria-hidden="true" /></Button></div>
       <nav className="scroll-cue flex-1 overflow-y-auto px-3 py-5">
         {navigationGroups.map((group) => <div key={group.label} className="mb-6"><p className="mb-2 px-3 font-mono text-[0.625rem] font-semibold uppercase tracking-[0.16em] text-sidebar-muted">{group.label}</p><div className="grid gap-1">{group.items.filter(([to]) => !publicDemo || !['/integrations', '/settings'].includes(to)).map(([to, label, Icon]) => <NavLink key={to} to={to} onClick={() => setOpen(false)} className={({ isActive }) => cn('group flex min-h-10 items-center gap-3 rounded-[var(--radius-sm)] px-3 text-sm font-medium text-sidebar-muted transition-colors duration-[var(--duration-fast)] hover:bg-sidebar-raised hover:text-sidebar-foreground', isActive && 'bg-sidebar-raised text-sidebar-foreground')}><Icon className="size-4.5" aria-hidden="true" /><span className="flex-1">{label}</span><span className="size-1.5 rounded-full bg-accent opacity-0 transition-opacity group-aria-[current=page]:opacity-100" /></NavLink>)}</div></div>)}
+        <BugReportLink className="min-h-10 w-full text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" />
       </nav>
       <div className="shrink-0 border-t border-border p-4">
         {demo && <div className="mb-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-sidebar-raised px-3 py-2 text-xs font-medium text-sidebar-foreground"><FlaskConical className="size-4 text-accent" aria-hidden="true" />Simulated workspace</div>}

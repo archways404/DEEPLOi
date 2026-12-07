@@ -129,6 +129,21 @@ test('a changelog permalink loads an entry outside the recent feed', async ({ pa
   await expect(page).toHaveURL(/dashboard\?keep=1$/)
 })
 
+test('Report a bug opens the public GitHub form with only the DEPLj version prefilled', async ({ page }) => {
+  await mockDashboard(page)
+  await page.goto('/dashboard?private=example')
+  const report = page.getByRole('link', { name: 'Report a bug' })
+  await expect(report).toBeVisible()
+  await expect(report).toHaveAttribute('target', '_blank')
+  const url = new URL(await report.getAttribute('href'))
+  expect(url.origin + url.pathname).toBe('https://github.com/archways404/DEPLj/issues/new')
+  expect(Object.fromEntries(url.searchParams)).toEqual({ template: 'bug-report.yml', version: '1.0.0' })
+
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.getByRole('button', { name: 'Open navigation' }).click()
+  await expect(report).toBeVisible()
+})
+
 test('a fresh workspace offers guided deployment', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/dashboard', (route) => route.fulfill({ json: {
