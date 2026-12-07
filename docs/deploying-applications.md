@@ -230,6 +230,16 @@ installation owner manages administrator roles and administrator invitations.
 Project admins can also review Docker/Compose releases and Kubernetes plans and deploy them once the
 applicable rule is satisfied.
 
+### Freeze an environment
+
+In **Environments**, select **Deployment freeze**, enter a reason, and optionally
+set a duration of 1–720 hours. Leave the duration empty to require the
+installation owner to lift the freeze. Queued Docker and Compose promotions,
+rollbacks, and Kubernetes applies wait until the freeze ends. Builds, Docker
+candidate readiness, Kubernetes review preparation, and review votes can
+continue. Work already running keeps its lease. The worker rechecks deployment
+approvals when it claims released work, so an expired approval still needs review.
+
 ### Require deployment approvals
 
 As the installation owner, go to **Projects → your project → Environments** and
