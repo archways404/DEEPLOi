@@ -103,11 +103,16 @@ runtime stack have their own setup flows.
 
 Keep the Portainer stack name and its DEPLj data volume name when
 redeploying. They identify the local cluster's Docker network and data
-volumes. Removing the stack leaves the managed k3s container and data
-volumes in Docker. To retire it, disable the setting or remove the stack,
-then stop the matching `deplj-k3s-…` container in Portainer. Keep its volumes
-if you intend to use the cluster again. Back up the k3s volumes separately
-from the DEPLj database.
+volumes. Open **Kubernetes → Local k3s** for readiness and the last observed
+version. Use **Retry startup** after fixing a Docker or image problem. **Stop**
+takes the cluster and its workloads offline. **Remove container** also removes
+the sibling container and keeps the datastore and node identity volumes.
+Both actions require a typed confirmation and persist across DEPLj restarts.
+**Start local k3s** resumes or recreates the cluster using the retained volumes.
+
+If you plan to remove the Portainer stack, stop or remove the container from
+DEPLj first. Removing the stack by itself leaves the sibling container and
+volumes in Docker. Back up the k3s volumes separately from the DEPLj database.
 
 ## Connect a remote Docker engine
 

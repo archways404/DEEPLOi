@@ -1,36 +1,176 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, Notify};
 use zeroize::Zeroizing;
 
 use crate::{AppState, adapters, api, kubernetes};
 
 const INTERVAL: Duration = Duration::from_secs(30);
 
+static RECONCILE: Mutex<()> = Mutex::const_new(());
+static OBSERVED: Mutex<Observed> = Mutex::const_new(Observed::Pending);
+static WAKE: Notify = Notify::const_new();
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Desired {
+    Running,
+    Stopped,
+    Removed,
+}
+
+impl Desired {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Running => "start",
+            Self::Stopped => "stop",
+            Self::Removed => "remove",
+        }
+    }
+
+    pub(crate) fn confirmation(self) -> Option<&'static str> {
+        match self {
+            Self::Running => None,
+            Self::Stopped => Some("stop local k3s"),
+            Self::Removed => Some("remove local k3s"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Observed {
+    Pending,
+    Starting,
+    Ready,
+    Stopped,
+    Removed,
+    Error,
+}
+
+impl Observed {
+    fn state(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Starting => "starting",
+            Self::Ready => "ready",
+            Self::Stopped => "stopped",
+            Self::Removed => "removed",
+            Self::Error => "error",
+        }
+    }
+}
+
+async fn desired(state: &AppState) -> Result<Desired> {
+    let value = sqlx::query_scalar::<_, String>(
+        "SELECT value_json FROM settings WHERE key='local_k3s_desired_state'",
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(value
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or(Desired::Running))
+}
+
+pub(crate) async fn status(state: &AppState) -> Result<serde_json::Value> {
+    let requested = desired(state).await?;
+    let observed = *OBSERVED.lock().await;
+    Ok(serde_json::json!({"desired": requested, "status": observed.state()}))
+}
+
+pub(crate) async fn request(state: &AppState, requested: Desired) -> Result<bool> {
+    let Ok(_lock) = RECONCILE.try_lock() else {
+        return Ok(false);
+    };
+    sqlx::query("INSERT INTO settings (key,value_json,updated_at) VALUES ('local_k3s_desired_state',?,?)
+        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at")
+        .bind(serde_json::to_string(&requested)?)
+        .bind(chrono::Utc::now().to_rfc3339()).execute(&state.db).await?;
+    *OBSERVED.lock().await = Observed::Pending;
+    WAKE.notify_one();
+    Ok(true)
+}
+
+pub(crate) fn is_local_id(id: &str) -> bool {
+    id.strip_prefix("deplj-k3s-")
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
 pub fn spawn(state: AppState) {
-    if !state.config.local_k3s {
+    if !state.config.local_k3s || state.config.demo_mode {
         return;
     }
     tokio::spawn(async move {
-        let mut previously_ready = false;
         loop {
-            match reconcile(&state).await {
-                Ok(true) if !previously_ready => {
-                    tracing::info!("Local k3s is connected");
-                    previously_ready = true;
-                }
-                Ok(true) => {}
-                Ok(false) => previously_ready = false,
-                Err(error) => {
-                    // Child output can include a kubeconfig. Log only the fixed stage names.
-                    tracing::warn!(stage = %error, "Local k3s reconciliation will retry");
-                    previously_ready = false;
-                }
+            {
+                let _lock = RECONCILE.lock().await;
+                let observation = match reconcile_desired(&state).await {
+                    Ok(observation) => observation,
+                    Err(error) => {
+                        tracing::warn!(stage = %error, "Local k3s reconciliation will retry");
+                        Observed::Error
+                    }
+                };
+                *OBSERVED.lock().await = observation;
             }
-            tokio::time::sleep(INTERVAL).await;
+            tokio::select! {
+                () = tokio::time::sleep(INTERVAL) => {}
+                () = WAKE.notified() => {}
+            }
         }
     });
+}
+
+async fn reconcile_desired(state: &AppState) -> Result<Observed> {
+    let desired = desired(state).await.context("read local k3s settings")?;
+    let output = local_command(state, desired).await?;
+    let stdout = Zeroizing::new(output.stdout);
+    if matches!(desired, Desired::Running) {
+        return reconcile_connection(state, &stdout).await;
+    }
+    let id = stdout.trim();
+    ensure!(is_local_id(id), "invalid local cluster identity");
+    let (observed, message) = match desired {
+        Desired::Stopped => (Observed::Stopped, "Local k3s is stopped."),
+        Desired::Removed => (
+            Observed::Removed,
+            "Local k3s container was removed. Its data was retained.",
+        ),
+        Desired::Running => unreachable!(),
+    };
+    sqlx::query(
+        "UPDATE clusters SET status='error',node_count=0,last_error=?,last_checked_at=? WHERE id=?",
+    )
+    .bind(message)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .context("record local k3s availability")?;
+    Ok(observed)
+}
+
+async fn local_command(state: &AppState, desired: Desired) -> Result<adapters::CommandOutput> {
+    let output = adapters::run_safe(
+        "/bin/sh",
+        &[
+            "/opt/deplj/bin/local-k3s.sh".into(),
+            desired.command().into(),
+        ],
+        &state.config.data_dir,
+        &BTreeMap::new(),
+        Duration::from_secs(180),
+    )
+    .await
+    .context("Docker operation")?;
+    ensure!(
+        output.success,
+        "Docker operation or waiting for the k3s kubeconfig"
+    );
+    Ok(output)
 }
 
 #[derive(Deserialize)]
@@ -63,27 +203,9 @@ struct NodeInfo {
     kubelet_version: String,
 }
 
-async fn reconcile(state: &AppState) -> Result<bool> {
-    let output = adapters::run_safe(
-        "/bin/sh",
-        &["/opt/deplj/bin/local-k3s.sh".into()],
-        &state.config.data_dir,
-        &BTreeMap::new(),
-        Duration::from_secs(180),
-    )
-    .await
-    .context("Docker provisioning")?;
-    ensure!(
-        output.success,
-        "Docker provisioning or waiting for the k3s kubeconfig"
-    );
-    let stdout = Zeroizing::new(output.stdout);
+async fn reconcile_connection(state: &AppState, stdout: &str) -> Result<Observed> {
     let (id, credentials) = stdout.split_once('\n').context("k3s bootstrap response")?;
-    let suffix = id.strip_prefix("deplj-k3s-").unwrap_or_default();
-    ensure!(
-        suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit()),
-        "invalid local cluster identity"
-    );
+    ensure!(is_local_id(id), "invalid local cluster identity");
     let profile = kubernetes::validate_kubeconfig(credentials.as_bytes(), None)
         .context("k3s kubeconfig validation")?;
     ensure!(
@@ -137,7 +259,7 @@ async fn reconcile(state: &AppState) -> Result<bool> {
     let Some(version) = ready else {
         sqlx::query("UPDATE clusters SET status='error',last_checked_at=?,last_error='Local k3s is not Ready.' WHERE id=?")
             .bind(&now).bind(id).execute(&state.db).await.context("record local k3s readiness")?;
-        return Ok(false);
+        return Ok(Observed::Starting);
     };
     let unchanged = match existing {
         Some((_, Some(nonce), Some(ciphertext))) => {
@@ -157,5 +279,5 @@ async fn reconcile(state: &AppState) -> Result<bool> {
     }
     sqlx::query("UPDATE clusters SET status='connected',kubernetes_version=?,node_count=1,last_checked_at=?,last_error=NULL WHERE id=?")
         .bind(version).bind(now).bind(id).execute(&state.db).await.context("record local k3s connection")?;
-    Ok(true)
+    Ok(Observed::Ready)
 }

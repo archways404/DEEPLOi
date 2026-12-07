@@ -16,6 +16,27 @@ network="$name-network"
 owner="io.deplj.local-k3s=$identity"
 template='{{index .Labels "io.deplj.local-k3s"}}'
 
+# Stop and remove only this installation's container. Its data and node
+# identity volumes are retained, so Start can bring back the same cluster.
+case "${1:-start}" in
+  stop|remove)
+    existing=$(docker_local ps -a --filter "name=^/$name$" --format '{{.Names}}')
+    if [ "$existing" = "$name" ]; then
+      test "$(docker_local container inspect --format '{{index .Config.Labels "io.deplj.local-k3s"}}' "$name")" = "$identity"
+      if [ "$(docker_local container inspect --format '{{.State.Running}}' "$name")" = true ]; then
+        docker_local stop "$name" >/dev/null
+      fi
+      if [ "$1" = remove ]; then
+        docker_local container rm "$name" >/dev/null
+      fi
+    fi
+    printf '%s\n' "$name"
+    exit 0
+    ;;
+  start) ;;
+  *) exit 2 ;;
+esac
+
 # Fail closed on collisions. These resources intentionally outlive a Compose redeploy.
 if ! docker_local network inspect "$network" >/dev/null 2>&1; then
   docker_local network create --label "$owner" "$network" >/dev/null
