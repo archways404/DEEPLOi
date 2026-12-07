@@ -281,3 +281,17 @@ components, and drives CPU load in only one component. It waits for the
 configured scale-down stabilization window after removing the load. It then
 stops Metrics Server inside the disposable cluster, checks DEPLj's degraded
 capabilities, and restores Metrics Server.
+
+### Native Full autoscaling
+
+Run this gate as root on a disposable native Full Linux host with a registered
+managed cluster. It creates a unique namespace, drives CPU load on a single
+workload, temporarily scales Metrics Server to zero, restores the configured
+replica count and deletes the test namespace. Keep the owner password in a
+private file on the lab host.
+
+```sh
+python3 deploy/lab/verify_full_autoscaling.py --confirm-disposable \
+  --owner acceptance-owner --password-file /root/deplj-acceptance-password \
+  --cluster-id <managed-cluster-id>
+```

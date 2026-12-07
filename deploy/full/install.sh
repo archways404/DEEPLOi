@@ -101,6 +101,7 @@ install -d -o root -g deplj -m 0700 /var/lib/deplj-host/artifacts
 # Preserve the packaged frontend tree while keeping every directory traversable by the service user.
 cp -R -- "$bundle/frontend/dist/." /opt/deplj/frontend/dist/
 chmod -R a+rX /opt/deplj/frontend/dist
+install -m 0755 "$bundle/deploy/full/pin-k3s-metrics-server.sh" /opt/deplj/bin/
 install -m 0755 "$bundle/bin/kubectl" /opt/deplj/bin/kubectl
 install -m 0600 "${artifacts[0]}" /var/lib/deplj-host/artifacts/
 

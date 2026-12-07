@@ -254,6 +254,36 @@ async fn wait_for_pod(name: &str) -> Result<()> {
 
 #[cfg(unix)]
 async fn wait_for_metrics() -> Result<()> {
+    let deployment = run_kubectl(
+        &[
+            "-n",
+            "kube-system",
+            "rollout",
+            "status",
+            "deployment/metrics-server",
+            "--timeout=180s",
+        ],
+        None,
+        195,
+    )
+    .await;
+    deployment.context("the bundled Metrics Server did not become ready")?;
+    let image = run_kubectl(
+        &[
+            "-n",
+            "kube-system",
+            "get",
+            "deployment",
+            "metrics-server",
+            "-o",
+            "jsonpath={.spec.template.spec.containers[?(@.name==\"metrics-server\")].image}",
+        ],
+        None,
+        15,
+    )
+    .await?;
+    anyhow::ensure!(image == b"docker.io/rancher/mirrored-metrics-server:v0.9.0@sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0",
+        "Metrics Server is not running the reviewed image digest");
     let node_path = "/apis/metrics.k8s.io/v1beta1/nodes";
     let pod_path = format!(
         "/apis/metrics.k8s.io/v1beta1/namespaces/{ACCEPTANCE_NAMESPACE}/pods/deplj-acceptance-reader"
