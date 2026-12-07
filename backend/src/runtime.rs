@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use regex::Regex;
@@ -116,7 +116,8 @@ pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) 
         .await?;
         return Ok(());
     }
-    let (env, redactions) = git_auth_for_integration(state, ctx.integration_id.as_deref()).await?;
+    let (env, redactions) =
+        git_auth_for_integration(state, ctx.integration_id.as_deref(), &ctx.clone_url).await?;
     if ctx.source_dir.join(".git").exists() {
         run_checked(
             state,
@@ -184,10 +185,19 @@ pub async fn fetch_source(state: &AppState, job_id: &str, ctx: &ReleaseContext) 
 pub(crate) async fn git_auth_for_integration(
     state: &AppState,
     integration_id: Option<&str>,
+    clone_url: &str,
 ) -> Result<(BTreeMap<String, String>, Vec<String>)> {
-    if let Some(integration_id) = integration_id
-        && let Some(token) = crate::api::github_oauth::access_token(state, integration_id).await?
-    {
+    let Some(integration_id) = integration_id else {
+        return Ok((BTreeMap::new(), Vec::new()));
+    };
+    if let Some(app) = crate::api::github_app::load(state, integration_id).await? {
+        ensure!(
+            app.matches_clone_url(clone_url),
+            "GitHub App is scoped to a different repository"
+        );
+        return Ok(github_git_auth(app.token(state).await?.as_str()));
+    }
+    if let Some(token) = crate::api::github_oauth::access_token(state, integration_id).await? {
         return Ok(github_git_auth(
             std::str::from_utf8(&token).context("GitHub credential is not UTF-8")?,
         ));

@@ -51,6 +51,7 @@ mod approval_flags;
 mod checkgate;
 mod deployment_approvals;
 mod deployment_smoke;
+pub(crate) mod github_app;
 pub(crate) mod github_oauth;
 pub(crate) mod kubernetes_approvals;
 mod project_access;
@@ -301,6 +302,7 @@ pub fn router(state: AppState) -> Router {
             "/integrations",
             get(list_integrations).post(upsert_integration),
         )
+        .route("/integrations/github/app", post(github_app::connect))
         .route(
             "/integrations/github/oauth/start",
             post(github_oauth::start),
@@ -7143,6 +7145,7 @@ async fn create_project(
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
     validate_project_input(&input)?;
+    validate_github_app_source(&state, &input).await?;
     let project_id = Uuid::now_v7().to_string();
     let repo_id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
@@ -7183,6 +7186,18 @@ async fn create_project(
         StatusCode::CREATED,
         axum::Json(json!({"id":project_id,"initial_environment_id":initial_environment_id})),
     ))
+}
+
+async fn validate_github_app_source(state: &AppState, input: &ProjectInput) -> ApiResult<()> {
+    if let Some(id) = input.repository.integration_id.as_deref()
+        && let Some(connection) = github_app::load(state, id).await?
+        && !connection.matches_clone_url(input.repository.clone_url.trim())
+    {
+        return Err(ApiError::bad_request(
+            "Select the repository assigned to this GitHub App connection",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_project_input(input: &ProjectInput) -> ApiResult<()> {
@@ -7252,6 +7267,7 @@ async fn update_project(
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
     validate_project_input(&input)?;
+    validate_github_app_source(&state, &input).await?;
     let current =
         sqlx::query("SELECT repository_id,source_strategy_version,source_strategy_json FROM projects WHERE id=?")
             .bind(&id)
@@ -7720,7 +7736,7 @@ async fn resolve_docker_branch_head(
         )
     };
     let (mut env, _redactions) =
-        crate::runtime::git_auth_for_integration(&state, integration.as_deref())
+        crate::runtime::git_auth_for_integration(&state, integration.as_deref(), &clone_url)
             .await
             .map_err(|_| lookup_error())?;
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
@@ -9270,7 +9286,8 @@ async fn list_integrations(
     require_auth(&headers, &state, false).await?;
     let rows = sqlx::query(
         "SELECT i.id,i.kind,i.name,i.base_url,i.config_json,i.status,i.last_checked_at,
-                i.last_error,i.created_at,i.updated_at,i.github_oauth_user_id,i.checkgate_environment_id,c.detail AS checkgate_snapshot
+                i.last_error,i.created_at,i.updated_at,i.github_oauth_user_id,i.checkgate_environment_id,c.detail AS checkgate_snapshot,
+                EXISTS(SELECT 1 FROM integration_secrets k WHERE k.integration_id=i.id AND k.purpose='github_app_private_key') github_app
          FROM integrations i
          LEFT JOIN integration_capabilities c ON c.integration_id=i.id
             AND c.capability='flags:snapshot:read' AND i.kind='checkgate' AND i.status='connected'
@@ -9288,6 +9305,7 @@ async fn list_integrations(
                 "name": r.get::<String,_>("name"),
                 "base_url": r.get::<Option<String>,_>("base_url"),
                 "github_oauth": r.get::<Option<i64>,_>("github_oauth_user_id").is_some(),
+                "github_app": r.get::<bool,_>("github_app"),
                 "config": serde_json::from_str::<Value>(&config).unwrap_or(json!({})),
                 "status": r.get::<String,_>("status"),
                 "last_checked_at": r.get::<Option<String>,_>("last_checked_at"),
@@ -9331,6 +9349,11 @@ async fn upsert_integration(
         return Err(ApiError::conflict(
             "Reconnect this account through GitHub OAuth.",
         ));
+    }
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM integration_secrets WHERE integration_id=? AND purpose='github_app_private_key')",
+    ).bind(&id).fetch_one(&mut *tx).await? {
+        return Err(ApiError::conflict("Create a new GitHub App connection to replace this installation."));
     }
     let existing = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT kind,base_url FROM integrations WHERE id=?",
@@ -9525,6 +9548,21 @@ async fn list_github_repositories(
     if page == 0 {
         return Err(ApiError::bad_request("Repository page must be positive"));
     }
+    if let Some(app) = github_app::load(&state, &id).await? {
+        let items = if page == 1 {
+            vec![
+                app.repository(&state)
+                    .await
+                    .map_err(|_| github_app::unavailable())?,
+            ]
+        } else {
+            Vec::new()
+        };
+        return Ok((
+            [(header::CACHE_CONTROL, "no-store")],
+            axum::Json(json!({"items":items,"has_next":false})),
+        ));
+    }
     let Some(token) = github_oauth::access_token(&state, &id).await.map_err(|_| {
         ApiError::conflict("GitHub authorization is unavailable. Reconnect the account.")
     })?
@@ -9610,26 +9648,49 @@ async fn test_integration(
     let checked_revision: String = r.get("updated_at");
     let nonce: Option<Vec<u8>> = r.get("nonce");
     let ciphertext: Option<Vec<u8>> = r.get("ciphertext");
-    let credential = if kind == "github" {
-        github_oauth::access_token(&state, &id).await.map_err(|_| {
-            ApiError::conflict("GitHub authorization is unavailable. Reconnect the account.")
-        })?
+    let app = if kind == "github" {
+        github_app::load(&state, &id).await?
     } else {
-        match (nonce, ciphertext) {
-            (Some(nonce), Some(ciphertext)) => Some(state.vault.decrypt(&nonce, &ciphertext)?),
-            _ => None,
-        }
+        None
     };
-    let credential = credential
-        .as_deref()
-        .and_then(|key| std::str::from_utf8(key).ok());
-    let mut probe = adapters::probe_http_integration(
-        &state.http,
-        &kind,
-        base.as_deref().unwrap_or(""),
-        credential,
-    )
-    .await;
+    let mut probe = if let Some(app) = app {
+        let reachable = app.repository(&state).await.is_ok();
+        adapters::CapabilityProbe {
+            reachable,
+            capabilities: if reachable {
+                vec!["repository:contents:read".into()]
+            } else {
+                Vec::new()
+            },
+            detail: if reachable {
+                "GitHub App repository verified".into()
+            } else {
+                "Check the installation, selected repository, and Contents permission.".into()
+            },
+            checkgate_environment_id: None,
+        }
+    } else {
+        let credential = if kind == "github" {
+            github_oauth::access_token(&state, &id).await.map_err(|_| {
+                ApiError::conflict("GitHub authorization is unavailable. Reconnect the account.")
+            })?
+        } else {
+            match (nonce, ciphertext) {
+                (Some(nonce), Some(ciphertext)) => Some(state.vault.decrypt(&nonce, &ciphertext)?),
+                _ => None,
+            }
+        };
+        let credential = credential
+            .as_deref()
+            .and_then(|key| std::str::from_utf8(key).ok());
+        adapters::probe_http_integration(
+            &state.http,
+            &kind,
+            base.as_deref().unwrap_or(""),
+            credential,
+        )
+        .await
+    };
     if kind == "checkgate"
         && probe.reachable
         && let Some(pinned) = r.get::<Option<String>, _>("checkgate_environment_id")

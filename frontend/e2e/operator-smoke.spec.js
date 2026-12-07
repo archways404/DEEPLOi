@@ -1964,3 +1964,36 @@ test('local k3s removal requires a reviewed confirmation', async ({ page }) => {
   await confirm.click()
   await expect(page.getByRole('button', { name: 'Start local k3s' })).toBeVisible()
 })
+
+test('a GitHub App connection submits a named repository and shows its scope', async ({ page }) => {
+  await mockDashboard(page)
+  let connected = false
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: {
+    github_device_enabled: true,
+    items: connected ? [{
+      id: 'github-app', kind: 'github', name: 'Studio', status: 'connected', github_app: true,
+      config: { github_app: { owner: 'northstar', repository: 'studio' } },
+    }] : [],
+  } }))
+  await page.route('**/api/integrations/github/app', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      name: 'Studio', app_id: 123, installation_id: 456, owner: 'northstar',
+      repository: 'studio', private_key: 'test-only-key',
+    })
+    connected = true
+    return route.fulfill({ status: 201, json: { id: 'github-app' } })
+  })
+  await page.goto('/integrations')
+  await page.getByRole('button', { name: 'Connect GitHub App' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Connect a GitHub App' })
+  await expect(dialog.getByRole('button', { name: 'Connect installation' })).toBeDisabled()
+  await dialog.getByLabel('Connection name').fill('Studio')
+  await dialog.getByLabel('GitHub App ID').fill('123')
+  await dialog.getByLabel('Installation ID').fill('456')
+  await dialog.getByLabel('Repository owner').fill('northstar')
+  await dialog.getByLabel('Repository name').fill('studio')
+  await dialog.getByLabel('App private key').fill('test-only-key')
+  await dialog.getByRole('button', { name: 'Connect installation' }).click()
+  await expect(page.getByText('northstar/studio')).toBeVisible()
+  await expect(page.getByText('test-only-key')).toHaveCount(0)
+})

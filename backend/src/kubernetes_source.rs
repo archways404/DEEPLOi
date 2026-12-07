@@ -109,8 +109,12 @@ pub(crate) async fn prepare(state: &AppState, job_id: &str, payload: &Value) -> 
     };
     let source = BranchSource::from_row(&row)?;
     let requested_sha = row.get::<Option<String>, _>("requested_sha");
-    let (mut environment, _redactions) =
-        runtime::git_auth_for_integration(state, source.integration_id.as_deref()).await?;
+    let (mut environment, _redactions) = runtime::git_auth_for_integration(
+        state,
+        source.integration_id.as_deref(),
+        &source.clone_url,
+    )
+    .await?;
     environment.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
     let workspace = tempfile::tempdir_in(&state.config.data_dir)?;
     let (sha, manifest) = read_manifest(

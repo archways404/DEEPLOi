@@ -605,9 +605,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ids, vec![id.clone()]);
-        let (env, redactions) = crate::runtime::git_auth_for_integration(&state, Some(&id))
-            .await
-            .unwrap();
+        let (env, redactions) = crate::runtime::git_auth_for_integration(
+            &state,
+            Some(&id),
+            "https://github.com/example/repo.git",
+        )
+        .await
+        .unwrap();
         assert!(!env.is_empty() && redactions.iter().any(|value| value == "fixture-second"));
         assert!(redactions.iter().all(|value| value != "fixture-first"));
     }
