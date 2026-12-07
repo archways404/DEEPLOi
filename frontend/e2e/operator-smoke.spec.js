@@ -20,6 +20,12 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
 }
 
+async function expectDialogToFit(dialog) {
+  const body = dialog.locator(':scope > .scroll-cue')
+  await expect(body).toBeVisible()
+  expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+}
+
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
   await mockDashboard(page)
   await page.goto('/dashboard')
@@ -119,11 +125,14 @@ test('Changelog keeps individual read state and badges newly published entries',
 test('a changelog permalink loads an entry outside the recent feed', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/changelog/older', (route) => route.fulfill({
-    json: { title: 'DEPLj v1.0.0', content: 'The first release.' },
+    json: { title: 'DEPLj v1.0.0', content: ['The first release.', '', '```sh', 'example/'.repeat(40), '```'].join('\n') },
   }))
+  await page.setViewportSize({ width: 320, height: 480 })
   await page.goto('/dashboard?keep=1&changelog=older')
   const dialog = page.getByRole('dialog', { name: 'DEPLj v1.0.0' })
   await expect(dialog.getByText('The first release.')).toBeVisible()
+  await expect(dialog.locator('pre')).toBeVisible()
+  await expectDialogToFit(dialog)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page).toHaveURL(/dashboard\?keep=1$/)
@@ -200,6 +209,7 @@ test('the create-project dialog closes from the backdrop and returns focus', asy
   await create.click()
   const dialog = page.getByRole('dialog', { name: 'Create project' })
   await expect(dialog.getByRole('textbox', { name: 'Project name' })).toBeVisible()
+  await expectDialogToFit(dialog)
   await expect(dialog.getByRole('button', { name: 'Close dialog' })).toHaveCount(0)
   await dialog.getByRole('heading', { name: 'Create project' }).click()
   await expect(dialog).toBeVisible()
@@ -1076,13 +1086,12 @@ test('a Docker context can be connected as a standalone server destination', asy
   await expect(dialog).toContainText('docker context create')
   const save = dialog.getByRole('button', { name: 'Save and test' })
   const bindAddress = dialog.getByRole('textbox', { name: 'Container bind address' })
-  const body = dialog.locator('.scroll-cue')
   for (const viewport of [{ width: 1000, height: 850 }, { width: 320, height: 480 }]) {
     await page.setViewportSize(viewport)
     await expect(save).toBeInViewport({ ratio: 1 })
     await bindAddress.scrollIntoViewIfNeeded()
     await expect(bindAddress).toBeInViewport({ ratio: 1 })
-    expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+    await expectDialogToFit(dialog)
   }
   await save.click()
   await expect(page.getByText('Edge server', { exact: true })).toBeVisible()
@@ -1884,9 +1893,13 @@ test('cluster connection validates embedded credentials and records external own
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 0, ready: 0 }, pods: { total: 0, ready: 0, warning: 0 }, deployments: { total: 0, ready: 0 }, statefulsets: 0, daemonsets: 0, services: 0, jobs: 0 }, capacity: { metrics_available: false, detail: 'Not tested' }, namespaces: [], workloads: [], issues: [] } }))
 
+  await page.setViewportSize({ width: 320, height: 480 })
   await page.goto('/clusters?connect=true')
   const dialog = page.getByRole('dialog', { name: 'Connect a Kubernetes control plane' })
   await expect(dialog).toContainText('Exec plugins')
+  await dialog.getByText('Need to install k3s first?').click()
+  await expect(dialog.getByRole('button', { name: 'Copy Read the kubeconfig' })).toBeVisible()
+  await expectDialogToFit(dialog)
   await dialog.getByLabel('Cluster name').fill('Lab cluster')
   await dialog.getByRole('textbox', { name: /^Kubeconfig Embedded token/ }).fill('apiVersion: v1\nkind: Config\ncurrent-context: lab\nclusters:\n- name: lab\n  cluster:\n    server: https://192.0.2.10:6443\n    certificate-authority-data: Y2E=\ncontexts:\n- name: lab\n  context:\n    cluster: lab\n    user: operator\nusers:\n- name: operator\n  user:\n    token: test-token')
   await dialog.getByRole('button', { name: 'Validate and connect' }).click()
@@ -2045,7 +2058,7 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 3, ready: 3 }, pods: { total: 8, ready: 8, warning: 0 }, deployments: { total: 2, ready: 2 }, statefulsets: 1, daemonsets: 1, services: 3, jobs: 1 }, capacity: { metrics_available: false, detail: 'Metrics Server not installed' }, namespaces: [], workloads: [], issues: [] } }))
   await page.route('**/api/clusters/cluster-1/metrics-server/plan', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', provider: 'k3s', ownership: 'external', kubernetes_version: 'v1.32.3+k3s1', compatible: true, requires_explicit_action: true, release: { version: 'v0.8.1', manifest_url: 'https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml', sha256: '4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1', file: 'metrics-server-v0.8.1-components.yaml' }, detail: 'Review the upstream manifest and kubectl diff before explicitly applying it. DEPLj will not run these commands on an external cluster.', steps: ['curl -fL manifest -o metrics.yaml', 'sha256sum -c metrics.yaml', 'kubectl diff -f metrics.yaml', 'kubectl apply -f metrics.yaml'] } }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
-  await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-prod', production_ready: false, components: [{ name: 'web', role: 'stateless', workload: 'Deployment', replicas: 2, scaling: { mode: 'automatic', desired_replicas: 2, min_replicas: 2, max_replicas: 8, cpu_utilization: null, memory_utilization: 75 }, resources: { requests: { memory: '256Mi' }, limits: { cpu: '1', memory: '512Mi' } }, update_behavior: 'rolling update' }], migrations: [], warnings: ['web uses a mutable image reference'], manifest_yaml: 'apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler' } }))
+  await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-prod', production_ready: false, components: [{ name: 'web', role: 'stateless', workload: 'Deployment', replicas: 2, scaling: { mode: 'automatic', desired_replicas: 2, min_replicas: 2, max_replicas: 8, cpu_utilization: null, memory_utilization: 75 }, resources: { requests: { memory: '256Mi' }, limits: { cpu: '1', memory: '512Mi' } }, update_behavior: 'rolling update' }], migrations: [], warnings: ['web uses a mutable image reference'], manifest_yaml: 'apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\n# ' + 'long-registry-path/'.repeat(20) } }))
   await page.route('**/api/applications/scaling', async (route) => {
     const body = route.request().postDataJSON()
     expect(body.service).toBe('web')
@@ -2057,11 +2070,13 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
     await route.fulfill({ status: 202, json: { id: 'application-1', job_id: 'job-apply-1', status: 'queued' } })
   })
 
+  await page.setViewportSize({ width: 320, height: 480 })
   await page.goto('/clusters')
   await page.getByRole('button', { name: 'Review Metrics Server plan' }).click()
   await expect(page.getByText('v0.8.1 selected for v1.32.3+k3s1')).toBeVisible()
   await expect(page.getByText('4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1')).toBeVisible()
   await expect(page.getByText('External clusters are never changed silently.')).toBeVisible()
+  await expectDialogToFit(page.getByRole('dialog', { name: 'Review Metrics Server setup' }))
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await page.goto('/clusters?plan=true')
   await page.getByRole('button', { name: 'Validate and render' }).click()
@@ -2073,6 +2088,8 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await expect(page.getByRole('heading', { name: 'Component scaling' })).toBeVisible()
   await page.getByText('Generated Kubernetes YAML').click()
   await expect(page.getByText('HorizontalPodAutoscaler')).toBeVisible()
+  await expectDialogToFit(page.getByRole('dialog', { name: 'Plan and apply an application' }))
+  await page.setViewportSize({ width: 1280, height: 720 })
   await page.getByRole('button', { name: /web scaling mode Automatic scaling/ }).click()
   await page.getByRole('option', { name: /Fixed replicas/ }).getByRole('button').click()
   await page.getByRole('spinbutton', { name: 'Replicas', exact: true }).fill('4')

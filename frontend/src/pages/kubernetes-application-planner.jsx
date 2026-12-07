@@ -118,7 +118,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
       <Button loading={apply.isPending} disabled={!canApply} onClick={() => apply.mutate({ id: target.id, document })}>{publicDemo ? 'Simulate rollout' : requiresApprovals ? 'Request deployment approval' : 'Apply to cluster'}</Button>
     </>}
   >
-    <div className="grid gap-5">
+    <div className="grid grid-cols-1 gap-5">
       {environment ? <div className="grid gap-3 rounded-[var(--radius-md)] border bg-info-soft p-4 text-info sm:grid-cols-3">
         <div><p className="text-xs">Project / environment</p><p className="mt-1 text-sm font-semibold">{environment.project_name} / {environment.name}</p></div>
         <div><p className="text-xs">Assigned cluster</p><p className="mt-1 text-sm font-semibold">{environment.cluster_name}</p></div>
@@ -257,7 +257,7 @@ function imageManifest({ name, namespace, image, port }) {
 
 function PlanResult({ plan }) {
   const isolation = plan.isolation
-  return <div className="grid gap-4">
+  return <div className="grid grid-cols-1 gap-4">
     <div className="rounded-[var(--radius-md)] border bg-success-soft p-4 text-sm text-success"><div className="flex items-center gap-2 font-semibold"><Check className="size-4" aria-hidden="true" />Valid application plan</div><p className="mt-2 text-xs">{plan.components.length} workloads, {plan.migrations.length} migration jobs, namespace {plan.namespace}</p></div>
     <div className="grid gap-2">{plan.components.map((component) => <div key={component.name} className="grid gap-3 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div><div className="flex flex-wrap items-center gap-2"><p className="font-mono text-xs font-semibold">{component.name}</p><span className="rounded-full bg-surface-raised px-2 py-1 text-[0.625rem] font-semibold text-muted">{scalingLabel(component)}</span></div><p className="mt-1 text-[0.6875rem] text-muted">{component.update_behavior}</p>{component.scaling?.mode === 'automatic' && <p className="mt-2 flex flex-wrap items-center gap-2 text-[0.6875rem] text-info"><Gauge className="size-3.5" aria-hidden="true" />{metricLabel(component.scaling)}<span className="text-muted">Metrics Server required</span></p>}</div><span className="font-mono text-[0.6875rem] text-muted">{component.workload} · {component.scaling?.mode === 'automatic' ? `${component.scaling.min_replicas} to ${component.scaling.max_replicas}` : component.replicas}</span></div>)}</div>
     {plan.components.some((component) => component.scheduling) && <div className="rounded-[var(--radius-md)] border bg-info-soft p-4 text-xs text-info"><p className="font-semibold">Replica scheduling</p><ul className="mt-2 grid gap-1.5">{plan.components.map((component) => <li key={component.name}><span className="font-mono font-semibold">{component.name}</span> · {component.scheduling}</li>)}</ul></div>}
