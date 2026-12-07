@@ -103,6 +103,26 @@ A newly queued revision renews the lifetime. Redelivery of an existing release k
 
 Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
 
+### Preview a Kubernetes pull request
+
+On a GitHub source with a Kubernetes environment assigned to **Local k3s**,
+open **Branch previews → Configure previews**. Choose that environment as the
+placement template and set a branch prefix and lifetime. Add **Pull requests**
+to the events delivered to the source's [signed GitHub webhook](#connect-github-push-events).
+
+- Opening, reopening, or updating a matching same-repository PR queues a review
+  of the exact head commit's root `deplj.yaml`. Forks and drafts are excluded.
+- Choose **Review Kubernetes preview** and **Review commit**, then apply the
+  rendered plan. DEPLj creates a disposable namespace after review. Preview
+  manifests must pin their images and use internal ports and local-path
+  storage. Project, source, and branch variables are excluded from previews.
+- Closing the PR, converting it to draft, or reaching the lifetime starts
+  cleanup. Cleanup deletes the preview namespace and its local storage. You
+  can also choose **Expire preview** or **Retry cleanup** from the source.
+
+Use a separate Local k3s installation for previews when PR authors are
+outside the group you trust to run workloads on that host.
+
 ## Kubernetes
 
 Connect an existing cluster in **Kubernetes** or open the local k3s preview from the connection flow. The [self-hosting guide](self-hosting.md#connect-kubernetes) describes the kubeconfig requirements. Choose a dedicated non-system namespace for each environment.

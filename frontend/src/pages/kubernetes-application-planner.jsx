@@ -217,7 +217,7 @@ function BranchReviews({ environment, selected, disabled, onReview }) {
         <h3 id="kubernetes-branch-reviews" className="text-sm font-semibold">Branch reviews</h3>
         <p className="mt-1 break-words text-xs text-muted"><code>{environment.branch_pattern}</code> · <code>deplj.yaml</code></p>
       </div>
-      <Button size="sm" variant="secondary" loading={prepare.isPending} disabled={disabled || review.isPending} onClick={() => prepare.mutate()}>Prepare branch</Button>
+      {!environment.pull_request_preview && <Button size="sm" variant="secondary" loading={prepare.isPending} disabled={disabled || review.isPending} onClick={() => prepare.mutate()}>Prepare branch</Button>}
     </div>
     {reviews.isPending ? <p role="status" className="text-xs text-muted">Loading branch reviews</p>
       : !items.length && !reviews.error && <p className="text-xs text-muted">Prepare the branch now, or configure a GitHub push webhook.</p>}

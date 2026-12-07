@@ -41,6 +41,7 @@ pub(crate) async fn resolve(
                         ELSE COALESCE(?2,e.branch_pattern) END branch
             FROM environments e JOIN projects p ON p.id=e.project_id
             WHERE e.id=?1 AND e.runtime_engine='kubernetes' AND p.status!='pending_deletion'
+            AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=e.id AND b.pull_request_number IS NOT NULL)
         ), ranked AS (
             SELECT l.runtime_name,l.binding_json,
                    CASE WHEN l.project_id IS NULL THEN 'group' ELSE 'project' END ||
