@@ -101,6 +101,33 @@ $env:DEPLJ_ACCEPTANCE_GITHUB_TOKEN = Read-Host -MaskInput 'Private GitHub token'
 
 The gate targets `archways404/homelab-demo-app` at a full immutable SHA, stores the PAT through DEPLj's encrypted integration path, deploys the private source to the separate mTLS Docker daemon, and checks checkout Git config, process arguments, control-plane logs, API/audit evidence, deployment logs, and browser storage for disclosure. Its `finally` path deletes both the project and integration; the wrapper also clears the token environment variable.
 
+### Verify device sign-in against a published image
+
+Deploy a disposable [one-service Portainer stack](../portainer/compose.yaml) on a
+clean Linux Docker host with a published GHCR **digest** that contains device
+sign-in. Claim the first owner and leave the workspace empty. On the Docker
+host, install the frontend test dependencies and Chromium, then run in an
+interactive terminal.
+
+```bash
+export DEPLJ_ACCEPTANCE_GITHUB_AUTH=device
+export DEPLJ_ACCEPTANCE_PUBLISHED_IMAGE='ghcr.io/archways404/deplj@sha256:<index-digest>'
+export DEPLJ_ACCEPTANCE_BASE_URL='http://127.0.0.1:8080'
+export DEPLJ_ACCEPTANCE_CONTROL_PLANE='deplj-lab-deplj-1'
+export DEPLJ_ACCEPTANCE_USERNAME='acceptance-owner'
+read -r -s DEPLJ_ACCEPTANCE_PASSWORD
+export DEPLJ_ACCEPTANCE_PASSWORD
+npm --prefix frontend run test:acceptance:private-github
+unset DEPLJ_ACCEPTANCE_PASSWORD
+```
+
+Authorize the one-time code with a GitHub account that can read the private
+fixture `archways404/homelab-demo-app`. The gate checks the running image
+against the digest, deploys to the local Docker engine by default, restarts
+DEPLj, checks that the original deployment and GitHub connection survive, and
+deploys the same immutable commit to a new environment. The disposable source
+and connection are removed on exit. This mode does not take a PAT.
+
 The browser gate writes ignored review screenshots to `frontend/test-results/live-kubernetes-ui/`. It verifies the seeded Ingress → Service → Deployment → Pod request path, pod-level ConfigMap and PVC dependencies, discovered application inventory, the deliberately degraded worker, and direct navigation from the central issue queue to the affected resource.
 
 The verifier first rejects missing and incorrect setup claims, accepts the out-of-band token once, and proves it is absent from bootstrap, audit data, browser storage, and control-plane logs. It then builds four labeled revisions of the non-root fixture on the separate Linux daemon, pushes them to the private lab registry, and imports only immutable digests into DEPLj. It places the environment on the `deplj-lab-remote` context, injects a real runtime secret, waits for readiness and automatic promotion, and proves that live logs replace the secret with `[REDACTED]`. It prepares a deliberately unready release, restarts the control plane while its worker lease is active, then verifies that the replacement worker reclaims the durable job without creating a second runtime or deployment. The same restart gate also checks liveness, readiness, Settings diagnostics, active deployment ownership, live logs, capacity, and remote metrics. It then performs a health-gated rollback, retention pruning, queued and in-flight cancellation, failed-readiness cleanup, leased-port reuse, and full project cleanup. Finally, it downloads an online SQLite snapshot, copies it into a fresh named volume, boots a second control plane with the exact master key, restores the owner and integration records, and forces the restored encrypted credential through a real decryption path. The temporary database and restore volume are removed after verification. The gate finishes only when no DEPLj-managed container remains on the remote daemon and the Docker CLI default context is still `default`. Neither the daemon nor registry publishes a host port. Docker copies the disposable mTLS client key into the lab's `deplj_docker_config` volume; treat that volume as secret-bearing while the lab exists. The stop script removes it with the other named lab volumes.
