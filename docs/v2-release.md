@@ -1,6 +1,6 @@
 # DEPLj 2.0.0 release preparation
 
-DEPLj 2.0.0 covers Connect and the bundled Docker and single-node k3s stack. DEPLj Full remains a [separate preview](deplj-full.md). See the [changelog](../CHANGELOG.md) for user-facing changes and the [1.0.0 checklist](release-checklist.md) for historical evidence.
+DEPLj 2.0.0 covers Connect and the bundled Docker and single-node k3s stack. DEPLj Full remains a [separate preview](deplj-full.md). See the [changelog](../CHANGELOG.md) for user-facing changes and the [1.0.0 checklist](v1-release-checklist.md) for historical evidence.
 
 ## Upgrade an existing installation
 
