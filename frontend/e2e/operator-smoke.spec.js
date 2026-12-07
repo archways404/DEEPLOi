@@ -29,6 +29,43 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
+test('Changelog loads on demand and shows full release notes', async ({ page }) => {
+  await mockDashboard(page)
+  let indexRequests = 0
+  let entryRequests = 0
+  await page.route('**/api/changelog', (route) => {
+    indexRequests += 1
+    return route.fulfill({ json: [{
+      id: 'release4', title: 'DEPLj v4.0.0', excerpt: 'A new Local k3s workflow.',
+      publishedAt: '2026-12-07T08:25:44Z',
+    }] })
+  })
+  await page.route('**/api/changelog/release4', (route) => {
+    entryRequests += 1
+    return route.fulfill({ json: { content: '## Local k3s\n\n- Added encrypted backups.\n\n<div>Raw HTML</div>' } })
+  })
+  await page.goto('/dashboard')
+  const trigger = page.getByRole('button', { name: 'Open changelog' })
+  await expect(trigger).toBeVisible()
+  expect(indexRequests).toBe(0)
+  await trigger.click()
+  const dialog = page.getByRole('dialog', { name: 'Changelog' })
+  await expect(dialog.getByRole('heading', { name: 'DEPLj v4.0.0' })).toBeVisible()
+  expect(indexRequests).toBeGreaterThan(0)
+  expect(entryRequests).toBe(0)
+  await dialog.getByText('Release notes', { exact: false }).click()
+  await expect(dialog.getByText('Added encrypted backups.')).toBeVisible()
+  await expect(dialog.getByText('Raw HTML')).toHaveCount(0)
+  await expect(dialog.getByRole('link', { name: 'Open in Changerawr' }))
+    .toHaveAttribute('href', 'https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  await page.setViewportSize({ width: 320, height: 800 })
+  await expect(trigger).toBeInViewport({ ratio: 1 })
+  await expect(page.getByRole('button', { name: 'Open navigation' })).toBeInViewport({ ratio: 1 })
+})
+
 test('a fresh workspace offers guided deployment', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/dashboard', (route) => route.fulfill({ json: {

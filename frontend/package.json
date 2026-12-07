@@ -30,12 +30,13 @@
     "test:acceptance:kubernetes-autoscaling": "node e2e/live-kubernetes-autoscaling.mjs"
   },
   "dependencies": {
-    "@tanstack/react-query": "5.108.2",
     "@tailwindcss/vite": "4.3.5",
+    "@tanstack/react-query": "5.108.2",
     "clsx": "2.1.1",
     "lucide-react": "1.77.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
     "react-router": "8.5.2",
     "tailwind-merge": "3.7.1"
   },
