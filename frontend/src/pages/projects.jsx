@@ -1,3 +1,4 @@
+import { DeploymentFreezeDialog } from "../components/deployment-freeze";
 import { ReleaseComparison } from "../components/release-comparison";
 import { BranchPreviewEnvironments } from "../components/branch-preview-environments";
 import { GitHubPushHistory } from "../components/github-push-history";
@@ -943,6 +944,7 @@ export function EnvironmentsPage() {
   const [createGrantReady, setCreateGrantReady] = useState(false);
   const [placementEnvironment, setPlacementEnvironment] = useState(null);
   const [readinessEnvironment, setReadinessEnvironment] = useState(null);
+  const [freezeEnvironment, setFreezeEnvironment] = useState(null);
   const [smokeEnvironment, setSmokeEnvironment] = useState(null);
   const [checkGateEnvironment, setCheckGateEnvironment] = useState(null);
   const [placement, setPlacement] = useState({ runtime_engine: "docker", docker_destination_id: "", cluster_id: "", kubernetes_namespace: "" });
@@ -958,6 +960,7 @@ export function EnvironmentsPage() {
   const query = useQuery({
     queryKey: ["environments", project.id],
     queryFn: () => queries.environments(project.id),
+    refetchInterval: (query) => query.state.data?.items.some((item) => item.freeze?.until) ? 30_000 : false,
   });
   const destinations = useQuery({
     queryKey: ["docker-destinations"],
@@ -1131,12 +1134,17 @@ export function EnvironmentsPage() {
               </div>
               {item.runtime_engine === "kubernetes" && <div className="col-span-2 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><dt className="text-xs text-muted">Dedicated namespace</dt><dd className="mt-1 font-mono text-xs font-semibold">{item.kubernetes_namespace}</dd></div>}
             </dl>
+            {item.freeze && <p className="mt-3 rounded border border-warning/40 px-3 py-2 text-sm">
+              <strong>Deployments frozen.</strong> {item.freeze.reason}
+              {item.freeze.until && ` Until ${new Date(item.freeze.until * 1000).toLocaleString()}.`}
+            </p>}
             {item.checkgate && <div className="mt-3"><CheckGateLink connection={item.checkgate} /></div>}
             <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
               {!publicDemo && <><Button variant="secondary" size="sm" onClick={() => setParams({ edit: item.id })}>Branch settings</Button>
               <Link to={`/projects/${project.id}/secrets?environment=${encodeURIComponent(item.id)}`} className="inline-flex min-h-[var(--control-sm)] items-center rounded-[var(--radius-sm)] border px-3 text-xs font-semibold hover:bg-surface-raised">Variables</Link>
               {item.runtime_engine !== "kubernetes" && <Button variant="secondary" size="sm" onClick={() => setReadinessEnvironment(item)}>Readiness settings</Button>}
               <Button variant="secondary" size="sm" onClick={() => openPlacement(item)}>Configure placement</Button>
+              <Button variant="secondary" size="sm" onClick={() => setFreezeEnvironment(item)}>Deployment freeze</Button>
               <Button variant="secondary" size="sm" onClick={() => setSmokeEnvironment(item)}>Smoke check</Button>
               <Button variant="secondary" size="sm" onClick={() => setCheckGateEnvironment(item)}>CheckGate</Button></>}{item.runtime_engine === "kubernetes" && <Link to={`/clusters?plan=true&environment=${encodeURIComponent(item.id)}&application=${encodeURIComponent(project.slug)}&namespace=${encodeURIComponent(item.kubernetes_namespace)}`} className="inline-flex min-h-[var(--control-sm)] items-center gap-2 rounded-[var(--radius-sm)] border border-accent bg-accent px-3 text-xs font-semibold text-accent-ink hover:bg-accent-strong"><FileCode2 className="size-3.5" aria-hidden="true" />Plan application</Link>}</div>
           </Card>
@@ -1202,6 +1210,7 @@ export function EnvironmentsPage() {
       </Dialog>
       {editing && <EnvironmentBranchDialog key={editing.id} environment={editing} onClose={closeBranch} />}
       <PlacementDialog environment={placementEnvironment} placement={placement} setPlacement={setPlacement} destinations={destinations.data.items} clusters={connectedClusters} mutation={placementMutation} onClose={() => setPlacementEnvironment(null)} />
+      {freezeEnvironment && <DeploymentFreezeDialog environment={freezeEnvironment} onClose={() => setFreezeEnvironment(null)} />}
       {smokeEnvironment && <SmokeCheckSettings environment={smokeEnvironment} onClose={() => setSmokeEnvironment(null)} />}
       {checkGateEnvironment && <EnvironmentCheckGateDialog key={checkGateEnvironment.id}
         environment={checkGateEnvironment} onClose={() => setCheckGateEnvironment(null)} />}
