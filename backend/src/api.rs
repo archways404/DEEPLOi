@@ -359,6 +359,10 @@ pub fn router(state: AppState) -> Router {
             "/projects/{id}/branch-previews/{environment}/reviews/{job_id}/retry",
             post(retry_kubernetes_preview_review),
         )
+        .route(
+            "/projects/{id}/branch-previews/{environment}/deployments/{job_id}/retry",
+            post(retry_kubernetes_preview_deployment),
+        )
         .route("/webhooks/github/{project_id}", post(github_webhook))
         .with_state(state)
 }
@@ -2920,7 +2924,26 @@ async fn apply_kubernetes_plan(
     input: ApplyApplicationInput,
     approved_request: Option<(String, String)>,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
-    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    apply_kubernetes_plan_on(
+        state,
+        user,
+        cluster_id,
+        input,
+        approved_request,
+        transaction,
+    )
+    .await
+}
+
+async fn apply_kubernetes_plan_on(
+    state: AppState,
+    user: UserSession,
+    cluster_id: String,
+    input: ApplyApplicationInput,
+    approved_request: Option<(String, String)>,
+    mut transaction: sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let environment_id = optional_nonempty(input.environment_id);
     let branch_review_id = optional_nonempty(input.branch_review_id);
     let (manifest, commit_sha, defaults) = match (&branch_review_id, input.manifest) {
@@ -10858,6 +10881,34 @@ async fn retry_kubernetes_preview_review(
     transaction.commit().await?;
     jobs::announce_queued(&state, &job);
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn retry_kubernetes_preview_deployment(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((project, environment, failed_job)): Path<(String, String, String)>,
+) -> ApiResult<(StatusCode, axum::Json<Value>)> {
+    let user = require_auth(&headers, &state, true).await?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let deployment = crate::kubernetes_previews::failed_deployment(
+        &mut transaction, &project, &environment, &failed_job,
+    )
+    .await?
+    .ok_or_else(|| ApiError::conflict("This preview deployment is no longer eligible for retry. Refresh the preview and check its status."))?;
+    apply_kubernetes_plan_on(
+        state,
+        user,
+        deployment.cluster_id,
+        ApplyApplicationInput {
+            manifest: None,
+            environment_id: Some(environment),
+            branch_review_id: Some(deployment.branch_review_id),
+            plan_hash: Some(deployment.manifest_hash),
+        },
+        None,
+        transaction,
+    )
+    .await
 }
 
 async fn expire_branch_preview(

@@ -118,6 +118,9 @@ to the events delivered to the source's [signed GitHub webhook](#connect-github-
   storage. Project, source, and branch variables are excluded from previews.
 - If a review fails, choose **Retry review** from the source’s **Branch previews**
   list. This queues another review of the same commit while the preview is active.
+- If deployment of the current commit fails, choose **Retry deployment** to
+  apply the same reviewed plan again. Project approval rules still apply. The
+  retry uses the same preview namespace and expiry.
 - Closing the PR, converting it to draft, or reaching the lifetime starts
   cleanup. Cleanup deletes the preview namespace and its local storage. You
   can also choose **Expire preview** or **Retry cleanup** from the source.

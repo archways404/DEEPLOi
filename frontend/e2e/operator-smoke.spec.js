@@ -768,6 +768,48 @@ test('a running Kubernetes preview can retry its latest failed commit review', a
   await expect(preview.locator(`code[title="${deployed}"]`)).toBeVisible()
 })
 
+for (const requiresApproval of [false, true]) {
+  test(`a failed Kubernetes preview deployment can be retried ${requiresApproval ? 'with approval' : 'directly'}`, async ({ page }) => {
+    await mockDashboard(page)
+    await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+      id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+    } }))
+    await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+    await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+    const sha = 'a'.repeat(40)
+    let queued = false
+    await page.route('**/api/projects/project-1/branch-previews/preview-id/deployments/failed-apply/retry', (route) => {
+      expect(route.request().method()).toBe('POST')
+      queued = !requiresApproval
+      return route.fulfill({ status: 202, json: requiresApproval
+        ? { status: 'awaiting_approval', group_id: 'studio-group' }
+        : { status: 'queued', job_id: 'next-apply' } })
+    })
+    await page.route('**/api/projects/project-1/branch-previews', (route) => route.fulfill({ json: {
+      items: [{
+        id: 'preview-id', branch: 'preview/card', pull_request_number: 14, expires_at: 1893456000,
+        preview_sha: sha, application_sha: sha, review_status: 'succeeded',
+        application_status: queued ? 'queued' : 'failed', failed_application_job_id: queued ? null : 'failed-apply',
+        application_error: queued ? null : 'The deployment did not become ready.',
+      }],
+    } }))
+    await page.goto('/projects/project-1/environments')
+    await page.getByText('Branch previews', { exact: true }).click()
+    const preview = page.getByRole('listitem').filter({ hasText: 'PR #14' })
+    await expect(preview.getByText('The deployment did not become ready.')).toBeVisible()
+    await preview.getByRole('button', { name: 'Retry deployment' }).click()
+    await expect(preview.getByRole('button', { name: 'Retry deployment' })).toHaveCount(0)
+    if (requiresApproval) {
+      await expect(preview.getByRole('link', { name: 'Open project approvals' }))
+        .toHaveAttribute('href', '/projects/groups/studio-group#kubernetes-approvals')
+    } else {
+      await expect(preview.getByText('Queued', { exact: true })).toBeVisible()
+      await expect(preview.getByText('The deployment did not become ready.')).toHaveCount(0)
+    }
+    await expect(preview.locator(`code[title="${sha}"]`)).toHaveCount(2)
+  })
+}
+
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
