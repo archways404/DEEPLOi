@@ -9,7 +9,8 @@ import { ProjectGroupCard } from './project-groups'
 import { useAuth } from '../app/providers'
 
 export function DashboardPage() {
-  const publicDemo = Boolean(useAuth().bootstrap?.public_demo)
+  const { bootstrap, user } = useAuth()
+  const publicDemo = Boolean(bootstrap?.public_demo)
   const [previewStatus, setPreviewStatus] = useState('ready')
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: queries.dashboard, refetchInterval: 15_000 })
   const diagnostics = useQuery({ queryKey: ['diagnostics'], queryFn: queries.diagnostics, staleTime: 30_000 })
@@ -22,6 +23,14 @@ export function DashboardPage() {
       <h1 className="text-4xl font-semibold tracking-tight">Overview</h1>
       {!demoMode && <Link to="/projects?create=true" className="inline-flex min-h-10 items-center rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Create project</Link>}
     </header>
+
+    {!demoMode && user?.role === 'owner' && counts.active_deployments === 0 && <Card className="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h2 className="text-lg font-semibold">Deploy your first app</h2>
+        <p className="mt-1 text-sm text-muted">Choose a repository or image, configure your runtime, and follow the deployment to its first readiness check.</p>
+      </div>
+      <Link to="/projects/import?guide=true" className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] bg-accent px-4 text-sm font-semibold text-accent-ink hover:bg-accent-strong">Start deployment <ArrowRight className="size-4" aria-hidden="true" /></Link>
+    </Card>}
 
     <section aria-label="Totals" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <Metric icon={FolderGit2} value={counts.projects} label="Projects" to="/projects" />
