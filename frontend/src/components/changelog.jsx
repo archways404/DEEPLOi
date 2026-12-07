@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { createContext, lazy, Suspense, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ExternalLink, Newspaper } from 'lucide-react'
 import { useAuth } from '../app/providers'
@@ -14,7 +14,7 @@ const ChangelogContext = createContext(null)
 
 function seenStore(key) {
   const events = new EventTarget()
-  // Keep the marker for this session if browser storage is disabled.
+  // Keep read state for this session if browser storage is disabled.
   let fallback = ''
   return {
     read() {
@@ -24,12 +24,12 @@ function seenStore(key) {
         return fallback
       }
     },
-    mark(id) {
-      fallback = id
+    write(state) {
+      fallback = JSON.stringify(state)
       try {
-        localStorage.setItem(key, id)
+        localStorage.setItem(key, fallback)
       } catch {
-        // The in-memory marker still clears the dot.
+        // Read state is still available in memory.
       }
       events.dispatchEvent(new Event('change'))
     },
@@ -50,12 +50,23 @@ function seenStore(key) {
   }
 }
 
-function isUnread(latest, seen) {
-  if (!latest) return false
-  const [publishedAt, id] = seen.split('|')
+function parseReadState(value) {
+  try {
+    const { through, entries } = JSON.parse(value)
+    return { through, entries: new Map(entries) }
+  } catch {
+    // Older versions saved a single date-and-ID marker for the whole changelog.
+    return { through: value, entries: new Map() }
+  }
+}
+
+function isUnread(release, { through, entries }) {
+  if (entries.has(release.id)) return !entries.get(release.id)
+
+  const [publishedAt, id] = through.split('|')
   const seenTime = Date.parse(publishedAt)
-  const latestTime = Date.parse(latest.publishedAt)
-  return !Number.isFinite(seenTime) || latestTime > seenTime || (latestTime === seenTime && latest.id > id)
+  const releaseTime = Date.parse(release.publishedAt)
+  return !Number.isFinite(seenTime) || releaseTime > seenTime || (releaseTime === seenTime && release.id > id)
 }
 
 export function ChangelogProvider({ children }) {
@@ -72,20 +83,22 @@ export function ChangelogProvider({ children }) {
     refetchInterval: 15 * 60_000,
     retry: false,
   })
-  const latest = releases.data?.[0]
-  useEffect(() => {
-    if (open && releases.isSuccess && isUnread(latest, store.read())) {
-      store.mark(`${latest.publishedAt}|${latest.id}`)
-    }
-  }, [open, releases.isSuccess, latest, store])
+  const readState = parseReadState(seen)
+  const unreadIds = new Set(releases.data?.filter((release) => isUnread(release, readState)).map((release) => release.id))
+
+  function setRead(ids, read) {
+    const { through, entries } = parseReadState(store.read())
+    for (const id of ids) entries.set(id, read)
+    store.write({ through, entries: [...entries] })
+  }
 
   return <ChangelogContext.Provider value={{
     publicDemo,
-    unread: !open && isUnread(latest, seen),
+    unread: unreadIds.size > 0,
     show: () => setOpen(true),
   }}>
     {children}
-    {open && <ChangelogDialog releases={releases} onClose={() => setOpen(false)} />}
+    {open && <ChangelogDialog releases={releases} unreadIds={unreadIds} onSetRead={setRead} onClose={() => setOpen(false)} />}
   </ChangelogContext.Provider>
 }
 
@@ -97,37 +110,50 @@ export function ChangelogButton({ iconOnly = false }) {
   </span>
   if (publicDemo) {
     return <a href={changelogUrl} target="_blank" rel="noreferrer" aria-label="Open changelog"
-      title="Open changelog" className={cn('inline-flex min-h-9 items-center justify-center gap-2 rounded-[var(--radius-sm)] text-sm hover:bg-surface-raised', iconOnly ? 'size-9' : 'px-3')}>
+      title="Open changelog" className={cn('inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-[var(--radius-sm)] text-sm hover:bg-surface-raised', iconOnly ? 'size-9' : 'px-3')}>
       {icon}{!iconOnly && 'Changelog'}
     </a>
   }
 
   const label = unread ? 'Open changelog, new entries' : 'Open changelog'
-  return <Button size="sm" variant="ghost" className={iconOnly ? 'size-9 p-0' : undefined}
+  return <Button size="sm" variant="ghost" className={iconOnly ? 'size-9 shrink-0 p-0' : 'shrink-0'}
     aria-label={label} title={label} aria-haspopup="dialog" onClick={show}>
     {icon}{!iconOnly && 'Changelog'}
   </Button>
 }
 
-function ChangelogDialog({ releases, onClose }) {
+function ChangelogDialog({ releases, unreadIds, onSetRead, onClose }) {
   return <Dialog open title="Changelog" size="lg" onClose={onClose} actions={<>
     <a href={changelogUrl} target="_blank" rel="noreferrer"
       className="inline-flex min-h-9 items-center gap-2 px-2 text-sm font-medium text-accent-strong hover:underline">
       Open in Changerawr <ExternalLink className="size-4" aria-hidden="true" />
     </a>
+    <Button size="sm" variant="secondary" aria-disabled={!unreadIds.size}
+      onClick={() => { if (unreadIds.size) onSetRead(unreadIds, true) }}>Mark all as read</Button>
     <Button size="sm" variant="secondary" onClick={onClose}>Close</Button>
   </>}>
     {releases.isPending ? <LoadingState label="Loading the changelog" />
       : releases.error ? <ErrorState error={releases.error} retry={releases.refetch} />
       : releases.data.length ? <ul className="divide-y">
-        {releases.data.map((release) => <li key={release.id} className="py-4 first:pt-0 last:pb-0">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="break-words font-semibold">{release.title}</h3>
-            <time className="text-xs text-muted" dateTime={release.publishedAt}>{releaseDate.format(new Date(release.publishedAt))}</time>
-          </div>
-          {release.excerpt && <p className="mt-2 text-sm leading-6 text-muted">{release.excerpt}</p>}
-          <ReleaseNotes release={release} />
-        </li>)}
+        {releases.data.map((release) => {
+          const unread = unreadIds.has(release.id)
+          const action = unread ? 'Mark as read' : 'Mark as unread'
+          return <li key={release.id} className="py-4 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="min-w-0">
+                <h3 className="break-words font-semibold">{release.title}</h3>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                  <time className="text-muted" dateTime={release.publishedAt}>{releaseDate.format(new Date(release.publishedAt))}</time>
+                  {unread && <span className="rounded-full bg-accent-soft px-2 py-0.5 font-medium text-accent-strong">Unread</span>}
+                </div>
+              </div>
+              <Button size="sm" variant="secondary" aria-label={`${action} — ${release.title}`}
+                onClick={() => onSetRead([release.id], unread)}>{action}</Button>
+            </div>
+            {release.excerpt && <p className="mt-2 text-sm leading-6 text-muted">{release.excerpt}</p>}
+            <ReleaseNotes release={release} />
+          </li>
+        })}
       </ul> : <p className="text-sm text-muted">No releases have been published yet.</p>}
   </Dialog>
 }

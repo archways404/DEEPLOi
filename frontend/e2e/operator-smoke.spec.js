@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 const bootstrap = {
   configured: true,
@@ -12,7 +12,6 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, configured, demo_mode: demoMode } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/demo/session', (route) => route.fulfill({ json: { user: { id: 'demo-owner', username: 'demo', role: 'owner' }, csrf_token: 'test-csrf' } }))
-  await page.route('**/api/changelog', (route) => route.fulfill({ json: [] }))
   await page.route('**/api/dashboard', (route) => route.fulfill({ json: { counts: { projects: 1, active_deployments: 1, failed_jobs: 0, running_jobs: 0, connected_clusters: 0 }, recent_releases: [] } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, database: { available: true }, worker: { available: true }, dependencies: [], public_url: bootstrap.public_url, host_address: bootstrap.defaults.host_address, port_range: { start: 22000, end: 22999 } } }))
   await page.route('**/api/events', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
@@ -30,51 +29,70 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
-test('Changelog badges new entries and remembers which release was seen', async ({ page }) => {
+test('Changelog keeps individual read state and badges newly published entries', async ({ page }) => {
   await page.clock.install()
   await mockDashboard(page)
-  let newest = { id: 'release4', title: 'DEPLj v4.0.0', excerpt: 'A new Local k3s workflow.', publishedAt: '2026-12-07T08:25:44Z' }
+  const older = { id: 'release3', title: 'DEPLj v3.0.0', publishedAt: '2026-12-05T08:25:44Z' }
+  const previous = { id: 'release35', title: 'DEPLj v3.5.0', publishedAt: '2026-12-06T08:25:44Z' }
+  const latest = { id: 'release4', title: 'DEPLj v4.0.0', excerpt: 'A new Local k3s workflow.', publishedAt: '2026-12-07T08:25:44Z' }
+  let entries = [latest, previous, older]
   let entryRequests = 0
-  await page.route('**/api/changelog', (route) => {
-    return route.fulfill({ json: [newest] })
-  })
+  await page.addInitScript((marker) => {
+    const key = 'deplj-changelog-seen:owner-1'
+    if (!localStorage.getItem(key)) localStorage.setItem(key, marker)
+  }, `${older.publishedAt}|${older.id}`)
+  await page.route('**/api/changelog', (route) => route.fulfill({ json: entries }))
   await page.route('**/api/changelog/release4', (route) => {
     entryRequests += 1
     return route.fulfill({ json: { content: '## Local k3s\n\n- Added encrypted backups.\n\n<div>Raw HTML</div>' } })
   })
   await page.goto('/dashboard')
+
   const unread = page.getByRole('button', { name: 'Open changelog, new entries', exact: true })
   const trigger = page.getByRole('button', { name: 'Open changelog', exact: true })
-  await expect(unread).toBeVisible()
-  expect(entryRequests).toBe(0)
-  await unread.click()
   const dialog = page.getByRole('dialog', { name: 'Changelog' })
-  await expect(dialog.getByRole('heading', { name: 'DEPLj v4.0.0' })).toBeVisible()
+  const markLatest = dialog.getByRole('button', { name: 'Mark as read — DEPLj v4.0.0', exact: true })
+  const unmarkLatest = dialog.getByRole('button', { name: 'Mark as unread — DEPLj v4.0.0', exact: true })
+  const markPrevious = dialog.getByRole('button', { name: 'Mark as read — DEPLj v3.5.0', exact: true })
+  const markAll = dialog.getByRole('button', { name: 'Mark all as read', exact: true })
+
+  await unread.click()
+  await expect(dialog.getByRole('button', { name: 'Mark as unread — DEPLj v3.0.0', exact: true })).toBeVisible()
   expect(entryRequests).toBe(0)
-  await dialog.getByText('Release notes', { exact: false }).click()
+  await dialog.getByText('Release notes for DEPLj v4.0.0', { exact: true }).click()
   await expect(dialog.getByText('Added encrypted backups.')).toBeVisible()
   await expect(dialog.getByText('Raw HTML')).toHaveCount(0)
   await expect(dialog.getByRole('link', { name: 'Open in Changerawr' }))
     .toHaveAttribute('href', 'https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv')
+
+  await markLatest.click()
+  await expect(unmarkLatest).toBeFocused()
+  await expect(markPrevious).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
-  await expect(trigger).toBeFocused()
-  const reloadChangelog = page.waitForResponse('**/api/changelog')
+  await expect(unread).toBeFocused()
   await page.reload()
-  await reloadChangelog
+  await unread.click()
+  await expect(unmarkLatest).toBeVisible()
+  await expect(markPrevious).toBeVisible()
+
+  await markAll.click()
+  await expect(markAll).toBeDisabled()
+  await unmarkLatest.click()
+  await expect(markLatest).toBeFocused()
+  await markLatest.click()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(trigger).toBeVisible()
-  await expect(unread).toHaveCount(0)
   await page.setViewportSize({ width: 320, height: 800 })
   await expect(trigger).toBeInViewport({ ratio: 1 })
   await expect(page.getByRole('button', { name: 'Open navigation' })).toBeInViewport({ ratio: 1 })
-  newest = { id: 'release5', title: 'DEPLj v4.1.0', publishedAt: '2026-12-08T08:25:44Z' }
+
+  entries = [{ id: 'release5', title: 'DEPLj v4.1.0', publishedAt: '2026-12-08T08:25:44Z' }, ...entries]
   await page.clock.fastForward(15 * 60_000)
   await expect(unread).toBeInViewport({ ratio: 1 })
   await unread.click()
-  await expect(dialog.getByRole('heading', { name: 'DEPLj v4.1.0' })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await expect(unread).toHaveCount(0)
-  await expect(trigger).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Mark as read — DEPLj v4.1.0', exact: true })).toBeVisible()
+  await expect(unmarkLatest).toBeVisible()
 })
 
 test('a fresh workspace offers guided deployment', async ({ page }) => {

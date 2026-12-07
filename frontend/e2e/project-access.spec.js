@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 test('a teammate accepts an invitation and can only navigate assigned projects', async ({ page }) => {
   const calls = []

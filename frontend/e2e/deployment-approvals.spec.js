@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 test('the owner can require approvals and a project admin can review before promotion', async ({ page }) => {
   let owner = true
