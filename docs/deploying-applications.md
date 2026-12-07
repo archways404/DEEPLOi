@@ -8,9 +8,52 @@ The project page shows its sources, environments, and recent releases. **Overvie
 
 ### Attach repositories from GitHub accounts
 
-Open **Integrations → Add GitHub account**. Give the connection a name and a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with read-only **Contents** permission on the repositories you want to deploy. Repeat for other accounts or repository sets. Test each connection in **Integrations**.
+If **Connect GitHub with a code** is available, choose it, open GitHub, and
+approve the code shown in DEPLj. The instance receives its credentials directly
+from GitHub. Device sign-in requires a public OAuth App client ID with device
+flow enabled. It needs no callback or client secret on your instance.
+[GitHub device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)
+
+DEPLj ships a default public client ID, so no GitHub credentials or callback
+settings are needed for device sign-in. Set `DEPLJ_GITHUB_DEVICE_CLIENT_ID`
+on the DEPLj service to use an OAuth App you own, or set it to `disabled` if
+you want to hide device sign-in on your instance.
+
+To enable **Connect with GitHub**, register a [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
+for this DEPLj installation. Use the DEPLj public origin as the homepage and
+append `/api/integrations/github/oauth/callback` for the authorization callback
+URL. For example, use `https://deploy.example.com/api/integrations/github/oauth/callback`.
+Set `DEPLJ_GITHUB_OAUTH_CLIENT_ID` and `DEPLJ_GITHUB_OAUTH_CLIENT_SECRET` on the
+DEPLj service, then redeploy. The supplied Portainer stack reads them from its
+environment variables.
+
+As the DEPLj owner, open **Integrations → Connect with GitHub** and authorize
+the account you want to use. With either sign-in method, repeat to connect
+another account. If GitHub asks you to authorize again, reconnect using the
+same account to keep your source assignments.
+
+Both authorization flows request GitHub’s `repo` permission for private
+repositories. This permission includes write access even though DEPLj uses
+it to read repositories. For repository-specific read-only access, use a
+GitHub App installation or a fine-grained token.
+
+For token-based setup, open **Integrations → Add GitHub account** (or **Add
+GitHub token** when OAuth or device sign-in is configured). Give the connection a name and a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with read-only **Contents** permission on the repositories you want to deploy. Repeat for other accounts or repository sets. Test each connection in **Integrations**.
 
 On a project page, choose **Add repository → Browse GitHub repositories**. Select a connection and repository. DEPLj fills the repository URL, visibility, and default branch. The selected credential stays with that source and is used to fetch code for Docker and Kubernetes workflows. You can rotate the token in **Integrations** and change the connection in source settings. To deploy when GitHub receives a push, configure the [push webhook](#connect-github-push-events) for that source.
+
+### Connect a repository-scoped GitHub App
+
+1. Register a GitHub App with **Contents: Read-only**, then install it on the account or organization that owns the source. Select only the repositories you intend to deploy.
+2. Open **Integrations → Connect GitHub App**. Enter the numeric App ID and installation ID, the repository owner and name, and a private key generated for that GitHub App.
+3. Choose that connection in **Browse GitHub repositories**. Each DEPLj connection is scoped to one repository from the installation. Add another connection to use another repository.
+
+DEPLj encrypts the private key in its vault and requests short-lived installation
+tokens restricted to read-only Contents on the selected repository. GitHub App
+credentials work for Docker checkout, branch-head lookup, and Kubernetes
+manifest review. To rotate the key, create a replacement connection, update the
+source assignment, and remove the old connection. Set up push webhooks separately.
+[GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
 
 ## Docker and Compose
 
@@ -59,6 +102,26 @@ A newly queued revision renews the lifetime. Redelivery of an existing release k
 ### Configure Docker readiness
 
 Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
+
+### Preview a Kubernetes pull request
+
+On a GitHub source with a Kubernetes environment assigned to **Local k3s**,
+open **Branch previews → Configure previews**. Choose that environment as the
+placement template and set a branch prefix and lifetime. Add **Pull requests**
+to the events delivered to the source's [signed GitHub webhook](#connect-github-push-events).
+
+- Opening, reopening, or updating a matching same-repository PR queues a review
+  of the exact head commit's root `deplj.yaml`. Forks and drafts are excluded.
+- Choose **Review Kubernetes preview** and **Review commit**, then apply the
+  rendered plan. DEPLj creates a disposable namespace after review. Preview
+  manifests must pin their images and use internal ports and local-path
+  storage. Project, source, and branch variables are excluded from previews.
+- Closing the PR, converting it to draft, or reaching the lifetime starts
+  cleanup. Cleanup deletes the preview namespace and its local storage. You
+  can also choose **Expire preview** or **Retry cleanup** from the source.
+
+Use a separate Local k3s installation for previews when PR authors are
+outside the group you trust to run workloads on that host.
 
 ## Kubernetes
 

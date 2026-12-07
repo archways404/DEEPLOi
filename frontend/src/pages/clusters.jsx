@@ -1,3 +1,4 @@
+import { LocalK3sControls } from '../components/local-k3s-controls'
 import { SmokeCheckResult } from '../components/deployment-smoke-check'
 import { useCallback, useId, useState } from 'react'
 import { KubernetesReleaseHistory } from '../components/kubernetes-release-history'
@@ -13,10 +14,11 @@ import { scalingLabel } from '../lib/kubernetes-application'
 import { cn, formatTime, shortSha, titleCase } from '../lib/utils'
 
 export function ClustersPage() {
-  const { bootstrap } = useAuth()
+  const { bootstrap, user } = useAuth()
+  const localControls = Boolean(bootstrap?.local_k3s && user?.role === "owner")
   const publicDemo = Boolean(bootstrap?.public_demo)
   const [searchParams, setSearchParams] = useSearchParams()
-  const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters })
+  const clustersQuery = useQuery({ queryKey: ['clusters'], queryFn: queries.clusters, refetchInterval: localControls ? 6000 : false })
   const environmentsQuery = useQuery({ queryKey: ['environments'], queryFn: queries.allEnvironments })
   const client = useQueryClient()
   const [selectedClusterId, setSelectedClusterId] = useState(() => searchParams.get('focus'))
@@ -42,8 +44,12 @@ export function ClustersPage() {
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'kubernetes', distribution: 'k3s', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
   const clusters = clustersQuery.data?.items || []
-  const focusedEnvironmentId = searchParams.get('environment')
-  const focusedEnvironment = (environmentsQuery.data?.items || []).find((environment) => environment.id === focusedEnvironmentId)
+  const previewId = searchParams.get('preview')
+  const previewEnvironment = useQuery({ queryKey: ['kubernetes-preview', previewId],
+    queryFn: () => api(`/kubernetes-previews/${encodeURIComponent(previewId)}`), enabled: Boolean(previewId) })
+  const focusedEnvironmentId = previewId || searchParams.get('environment')
+  const focusedEnvironment = previewId ? previewEnvironment.data
+    : (environmentsQuery.data?.items || []).find((environment) => environment.id === focusedEnvironmentId)
   const selectedId = selectedClusterId || focusedEnvironment?.cluster_id || clusters[0]?.id
   const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
   const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
@@ -73,8 +79,10 @@ export function ClustersPage() {
       <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setPlannerRequested(true)}><FileCode2 className="size-4" aria-hidden="true" />Plan application</Button>{!publicDemo && <><Button variant="secondary" onClick={() => setFullOpen(true)}><Workflow className="size-4" aria-hidden="true" />DEPLj Full preview</Button><Button onClick={() => setConnectOpen(true)}><Plus className="size-4" aria-hidden="true" />Connect cluster</Button></>}</div>
     </header>
 
+    {localControls && <LocalK3sControls cluster={clusters.find((cluster) => isLocalCluster(cluster.id))} />}
+
     {!clusters.length ? <EmptyState icon={CloudCog} title="Connect a Kubernetes control plane" description="Start with one k3s server or add an existing kubeconfig. DEPLj verifies the API before showing workloads." action={<Button onClick={() => setConnectOpen(true)}>Connect the first cluster</Button>} /> : <>
-      <ClusterCommandBar publicDemo={publicDemo} clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all'); setSelectedPod(null) }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
+      <ClusterCommandBar publicDemo={publicDemo} localControls={localControls} clusters={clusters} selectedId={selectedId} onSelect={(id) => { setSelectedClusterId(id); setNamespace('all'); setSelectedPod(null) }} cluster={selectedCluster} namespace={namespace} onNamespace={setNamespace} overview={overview.data} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} onTest={() => test.mutate(selectedId)} testing={test.isPending} onDisconnect={() => setDisconnectOpen(true)} />
 
       {test.error && <ErrorState error={test.error} />}
       <ManagedApplicationsPanel query={applications} cluster={selectedCluster} overview={overview.error ? null : overview.data} onPlan={() => setPlannerRequested(true)} />
@@ -91,7 +99,9 @@ export function ClustersPage() {
     <Dialog open={Boolean(selectedPod)} onClose={() => setSelectedPod(null)} title="Inspect Kubernetes pod" description={selectedPod ? `${selectedPod.namespace}/${selectedPod.name} on ${selectedPod.node || 'an unassigned node'}` : 'Read bounded pod output.'} size="lg" actions={<Button variant="secondary" onClick={() => setSelectedPod(null)}>Close</Button>}>
       {podLogs.isLoading ? <LoadingState label="Reading pod logs" /> : podLogs.error ? <ErrorState error={podLogs.error} retry={podLogs.refetch} /> : selectedPod && podLogs.data && <div className="grid gap-4"><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-3"><div><dt className="text-muted">Workload</dt><dd className="mt-1 font-mono font-semibold">{selectedPod.workload_kind} / {selectedPod.workload}</dd></div><div><dt className="text-muted">Node</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.node || selectedPod.node || 'Pending'}</dd></div><div><dt className="text-muted">Containers</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.containers?.join(', ') || 'Unavailable'}</dd></div></dl><LiveTerminal onDock={() => setSelectedPod(null)} title={`kubernetes.${selectedPod.namespace}.${selectedPod.name}`} initialEntries={podLogs.data.items || []} streamUrl={`/api/clusters/${encodeURIComponent(selectedId)}/pods/${encodeURIComponent(selectedPod.namespace)}/${encodeURIComponent(selectedPod.name)}/logs/events?tail=500`} redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" /></div>}
     </Dialog>
-    {plannerOpen && <ApplicationPlanDialog
+    {plannerOpen && previewId && previewEnvironment.isPending && <LoadingState label="Loading the pull request preview" />}
+    {plannerOpen && previewId && previewEnvironment.error && <ErrorState error={previewEnvironment.error} />}
+    {plannerOpen && (!previewId || focusedEnvironment) && <ApplicationPlanDialog
       key={`${requestedPlan || 'image'}:${focusedEnvironmentId || ''}:${focusedEnvironment?.id || ''}`}
       mode={focusedEnvironmentId || requestedPlan === 'true' ? 'manifest' : 'image'}
       clusters={clusters}
@@ -145,11 +155,15 @@ function ComponentScaling({ item, component, overview }) {
   </li>
 }
 
-function ClusterCommandBar({ publicDemo, clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing, onDisconnect }) {
+function isLocalCluster(id) {
+  return /^deplj-k3s-[0-9a-f]{32}$/.test(id || '')
+}
+
+function ClusterCommandBar({ publicDemo, localControls, clusters, selectedId, onSelect, cluster, namespace, onNamespace, overview, onRefresh, refreshing, onTest, testing, onDisconnect }) {
   const managed = cluster?.ownership_class === 'managed'
   const namespaceOptions = [{ value: 'all', label: managed ? 'Granted namespaces' : 'All namespaces', detail: managed ? 'Namespaces this connection can observe' : 'Everything in this cluster' }, ...(overview?.namespaces || []).map((item) => ({ value: item.name, label: item.name, detail: `${item.workloads} workloads / ${item.pods} pods` }))]
   const connectionType = (item) => item.project_group_id ? 'Dedicated'
-    : item.id === 'bundled-local-k3s' ? 'Bundled' : titleCase(item.ownership_class || 'external')
+    : item.id === 'bundled-local-k3s' ? 'Bundled' : localControls && isLocalCluster(item.id) ? 'Local' : titleCase(item.ownership_class || 'external')
   const detection = cluster?.connection_capabilities?.distribution_detection
   const lifecycle = cluster?.managed_lifecycle
   const count = cluster?.node_count ?? overview?.summary.nodes.total ?? 0
@@ -165,7 +179,7 @@ function ClusterCommandBar({ publicDemo, clusters, selectedId, onSelect, cluster
         <Button variant="ghost" size="sm" className="min-h-10 w-10 p-0" aria-label="Refresh" title="Refresh resources" loading={refreshing} onClick={onRefresh}>
           {!refreshing && <RefreshCw className="size-4" aria-hidden="true" />}
         </Button>
-        {!publicDemo && !cluster?.project_group_id && <Button variant="ghost" size="sm" className="min-h-10 w-10 p-0" disabled={managed} aria-label="Disconnect"
+        {!publicDemo && !cluster?.project_group_id && !(localControls && isLocalCluster(cluster?.id)) && <Button variant="ghost" size="sm" className="min-h-10 w-10 p-0" disabled={managed} aria-label="Disconnect"
           title={managed ? 'Managed clusters require backup and the reviewed uninstall lifecycle.' : 'Disconnect cluster'} onClick={onDisconnect}>
           <Unplug className="size-4" aria-hidden="true" />
         </Button>}

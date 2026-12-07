@@ -51,6 +51,8 @@ mod approval_flags;
 mod checkgate;
 mod deployment_approvals;
 mod deployment_smoke;
+pub(crate) mod github_app;
+pub(crate) mod github_oauth;
 pub(crate) mod kubernetes_approvals;
 mod project_access;
 mod release_comparison;
@@ -149,9 +151,18 @@ pub fn router(state: AppState) -> Router {
             delete(delete_docker_destination),
         )
         .route("/clusters", get(list_clusters).post(upsert_cluster))
+        .route(
+            "/kubernetes-previews/{environment}",
+            get(kubernetes_preview_environment),
+        )
+        .route(
+            "/clusters/{id}/local-namespace",
+            post(prepare_local_k3s_namespace),
+        )
         .route("/managed-host/status", get(managed_host_status))
         .route("/managed-host/preflight", get(managed_host_preflight))
         .route("/managed-host/plan", post(managed_host_plan))
+        .route("/local-k3s", get(local_k3s_status).post(request_local_k3s))
         .route("/managed-host/execute", post(managed_host_execute))
         .route("/managed-host/verify", post(managed_host_verify))
         .route("/managed-host/register", post(register_managed_cluster))
@@ -239,6 +250,10 @@ pub fn router(state: AppState) -> Router {
         .route("/environments/{id}/branch", put(update_environment_branch))
         .route("/environments/{id}/readiness", put(update_docker_readiness))
         .route(
+            "/environments/{id}/branch-head",
+            post(resolve_docker_branch_head),
+        )
+        .route(
             "/environments/{id}/branch-reviews",
             get(list_branch_reviews).post(prepare_branch_review),
         )
@@ -290,6 +305,23 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/integrations",
             get(list_integrations).post(upsert_integration),
+        )
+        .route("/integrations/github/app", post(github_app::connect))
+        .route(
+            "/integrations/github/oauth/start",
+            post(github_oauth::start),
+        )
+        .route(
+            "/integrations/github/oauth/callback",
+            get(github_oauth::callback),
+        )
+        .route(
+            "/integrations/github/device/start",
+            post(github_oauth::device::start),
+        )
+        .route(
+            "/integrations/github/device/{id}",
+            post(github_oauth::device::poll).delete(github_oauth::device::cancel),
         )
         .route("/integrations/{id}", delete(delete_integration))
         .route("/integrations/{id}/test", post(test_integration))
@@ -603,6 +635,7 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
         "public_demo": state.config.public_demo,
         "full_setup": state.config.full_setup,
         "bundled_runtimes": state.config.bundled_runtimes,
+        "local_k3s": state.config.local_k3s && !state.config.demo_mode,
         "public_url": public_url,
         "defaults": {"host_address":host_address,"port_start":state.config.port_start,"port_end":state.config.port_end}
     })))
@@ -2730,6 +2763,28 @@ async fn prepare_branch_review(
     ))
 }
 
+async fn kubernetes_preview_environment(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(environment): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    if state.config.demo_mode {
+        return Err(ApiError::not_found("Preview is unavailable"));
+    }
+    let row = sqlx::query("SELECT e.id,e.name,e.branch_pattern,e.cluster_id,e.kubernetes_namespace,p.slug,p.name project_name
+        FROM branch_previews b JOIN environments e ON e.id=b.environment_id JOIN projects p ON p.id=b.project_id
+        WHERE b.environment_id=? AND b.pull_request_number IS NOT NULL AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL")
+        .bind(environment).fetch_optional(&state.db).await?
+        .ok_or_else(|| ApiError::not_found("Preview expired or is unavailable"))?;
+    Ok(axum::Json(json!({
+        "id":row.get::<String,_>("id"),"name":row.get::<String,_>("name"),"runtime_engine":"kubernetes",
+        "branch_pattern":row.get::<String,_>("branch_pattern"),"cluster_id":row.get::<String,_>("cluster_id"),
+        "kubernetes_namespace":row.get::<String,_>("kubernetes_namespace"), "project_slug":row.get::<String,_>("slug"),
+        "project_name":row.get::<String,_>("project_name"),"repository_provider":"github","pull_request_preview":true,
+    })))
+}
+
 async fn ready_branch_review(
     connection: &mut sqlx::SqliteConnection,
     environment_id: &str,
@@ -2741,7 +2796,9 @@ async fn ready_branch_review(
     sqlx::query_as("SELECT r.cluster_id,r.resolved_sha,r.manifest_yaml,r.scoped_variables_json
                     FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id
                     WHERE r.id=? AND r.environment_id=? AND r.branch=? AND r.cluster_id=? AND r.namespace=? AND r.application=? AND r.clone_url=?
-                    AND j.status='succeeded' AND r.manifest_yaml IS NOT NULL")
+                    AND j.status='succeeded' AND r.manifest_yaml IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id
+                      AND b.pull_request_number IS NOT NULL AND (b.preview_sha!=r.resolved_sha OR b.expires_at<=unixepoch() OR b.cleanup_job_id IS NOT NULL))")
         .bind(review_id).bind(environment_id).bind(source.branch).bind(source.cluster_id).bind(source.namespace)
         .bind(source.application).bind(source.clone_url).fetch_optional(connection).await?
         .ok_or_else(|| ApiError::conflict("This Git review is unavailable for the current environment. Prepare a new review."))
@@ -2906,6 +2963,18 @@ async fn apply_kubernetes_plan(
         return Err(ApiError::bad_request(
             "Pin every container image by sha256 digest before applying to a real cluster",
         ));
+    }
+    if plan.namespace.starts_with("deplj-pr-") {
+        let active = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM branch_previews b JOIN environments e ON e.id=b.environment_id
+            WHERE e.id=? AND e.kubernetes_namespace=? AND e.cluster_id=? AND b.pull_request_number IS NOT NULL
+            AND b.preview_sha=? AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL)")
+            .bind(&environment_id).bind(&plan.namespace).bind(&cluster_id).bind(&commit_sha)
+            .fetch_one(&mut *transaction).await?;
+        if !active {
+            return Err(ApiError::conflict(
+                "Apply this namespace from the current pull request review",
+            ));
+        }
     }
     let hash = &plan.manifest_hash;
     if input
@@ -3159,12 +3228,12 @@ async fn upsert_cluster(
             "Manage this dedicated cluster from its project page",
         ));
     }
-    store_cluster(&state, &user, input).await
+    store_cluster(&state, Some(&user), input).await
 }
 
 async fn store_cluster(
     state: &AppState,
-    user: &UserSession,
+    user: Option<&UserSession>,
     input: ClusterInput,
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     if input.name.trim().is_empty() {
@@ -3259,8 +3328,8 @@ async fn store_cluster(
     transaction.commit().await?;
     audit(
         &state.db,
-        "user",
-        Some(&user.user_id),
+        if user.is_some() { "user" } else { "system" },
+        user.map(|session| session.user_id.as_str()),
         "cluster.configure",
         "cluster",
         Some(&id),
@@ -3269,6 +3338,94 @@ async fn store_cluster(
     )
     .await?;
     Ok((StatusCode::CREATED, axum::Json(json!({"id":id}))))
+}
+
+pub(crate) async fn store_local_k3s(
+    state: &AppState,
+    id: &str,
+    kubeconfig: String,
+) -> ApiResult<()> {
+    let existing = sqlx::query_as::<_, (String, String)>(
+        "SELECT name,default_namespace FROM clusters WHERE id=?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let (name, namespace) = existing.unwrap_or_else(|| ("Local k3s".into(), "default".into()));
+    let _ = store_cluster(
+        state,
+        None,
+        ClusterInput {
+            id: Some(id.into()),
+            name,
+            provider: "k3s".into(),
+            distribution: None,
+            context_name: None,
+            default_namespace: Some(namespace),
+            kubeconfig: Some(kubeconfig),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+fn require_local_k3s(state: &AppState) -> ApiResult<()> {
+    if !state.config.local_k3s || state.config.demo_mode {
+        return Err(ApiError::not_found(
+            "Local k3s is unavailable on this installation",
+        ));
+    }
+    Ok(())
+}
+
+async fn local_k3s_status(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    require_local_k3s(&state)?;
+    Ok(axum::Json(crate::local_k3s::status(&state).await?))
+}
+
+#[derive(Deserialize)]
+struct LocalK3sInput {
+    desired: crate::local_k3s::Desired,
+    confirmation: Option<String>,
+}
+
+async fn request_local_k3s(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<LocalK3sInput>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    require_local_k3s(&state)?;
+    if input
+        .desired
+        .confirmation()
+        .is_some_and(|expected| input.confirmation.as_deref() != Some(expected))
+    {
+        return Err(ApiError::bad_request(
+            "Confirm the exact local k3s action first",
+        ));
+    }
+    if !crate::local_k3s::request(&state, input.desired).await? {
+        return Err(ApiError::conflict(
+            "A local k3s operation is already running. Try again shortly.",
+        ));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.local_k3s.request",
+        "runtime",
+        Some("local_k3s"),
+        "success",
+        json!({"desired":input.desired}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn list_bundled_runtimes(
@@ -3446,7 +3603,7 @@ async fn connect_project_k3s(
         })?;
     let _ = store_cluster(
         &state,
-        &user,
+        Some(&user),
         ClusterInput {
             id: Some(cluster_id.clone()),
             name: format!("{name} k3s"),
@@ -3498,9 +3655,70 @@ async fn prepare_project_k3s_namespace(
             "Connect the project’s k3s cluster first",
         ));
     }
+    let created = prepare_k3s_namespace(&state, &cluster, name).await?;
+    drop(lifecycle);
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.namespace.prepare",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({"namespace":name,"created":created}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"name":name,"created":created})))
+}
+
+async fn prepare_local_k3s_namespace(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectNamespaceInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let local_id = id
+        .strip_prefix("deplj-k3s-")
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit()));
+    if !state.config.local_k3s || state.config.demo_mode || !local_id {
+        return Err(ApiError::not_found("Local k3s cluster not found"));
+    }
+    let connected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM clusters WHERE id=? AND server_url=? AND status='connected')",
+    )
+    .bind(&id)
+    .bind(format!("https://{id}:6443"))
+    .fetch_one(&state.db)
+    .await?;
+    if !connected {
+        return Err(ApiError::conflict("Wait for Local k3s to be ready"));
+    }
+    let name = input.name.trim();
+    if name.len() > 63 || !validate_slug(name) || is_system_namespace(name) {
+        return Err(ApiError::bad_request(
+            "Use a non-system namespace of up to 63 lowercase letters, digits, or hyphens",
+        ));
+    }
+    let created = prepare_k3s_namespace(&state, &id, name).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.local_k3s.namespace.prepare",
+        "cluster",
+        Some(&id),
+        "success",
+        json!({"namespace":name,"created":created}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"name":name,"created":created})))
+}
+
+async fn prepare_k3s_namespace(state: &AppState, cluster: &str, name: &str) -> ApiResult<bool> {
     let created = kubernetes::run_kubectl(
-        &state,
-        &cluster,
+        state,
+        cluster,
         &[
             "create".into(),
             "namespace".into(),
@@ -3513,8 +3731,8 @@ async fn prepare_project_k3s_namespace(
     .success;
     if !created {
         let output = kubernetes::run_kubectl(
-            &state,
-            &cluster,
+            state,
+            cluster,
             &[
                 "get".into(),
                 "namespace".into(),
@@ -3532,19 +3750,7 @@ async fn prepare_project_k3s_namespace(
             ));
         }
     }
-    drop(lifecycle);
-    audit(
-        &state.db,
-        "user",
-        Some(&user.user_id),
-        "runtime.project_k3s.namespace.prepare",
-        "project_group",
-        Some(&id),
-        "success",
-        json!({"namespace":name,"created":created}),
-    )
-    .await?;
-    Ok(axum::Json(json!({"name":name,"created":created})))
+    Ok(created)
 }
 
 fn ensure_project_k3s_not_deleting(cluster_id: &str) -> ApiResult<()> {
@@ -4158,6 +4364,11 @@ async fn disconnect_cluster(
     if crate::bundled_runtimes::cluster_project(&id).is_some() {
         return Err(ApiError::conflict(
             "Manage this dedicated k3s cluster on its project page",
+        ));
+    }
+    if state.config.local_k3s && crate::local_k3s::is_local_id(&id) {
+        return Err(ApiError::conflict(
+            "Manage this cluster from Local k3s controls",
         ));
     }
     let summary = disconnect_cluster_records(&state.db, &id).await?;
@@ -6974,6 +7185,7 @@ async fn create_project(
 ) -> ApiResult<(StatusCode, axum::Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
     validate_project_input(&input)?;
+    validate_github_app_source(&state, &input).await?;
     let project_id = Uuid::now_v7().to_string();
     let repo_id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
@@ -7014,6 +7226,18 @@ async fn create_project(
         StatusCode::CREATED,
         axum::Json(json!({"id":project_id,"initial_environment_id":initial_environment_id})),
     ))
+}
+
+async fn validate_github_app_source(state: &AppState, input: &ProjectInput) -> ApiResult<()> {
+    if let Some(id) = input.repository.integration_id.as_deref()
+        && let Some(connection) = github_app::load(state, id).await?
+        && !connection.matches_clone_url(input.repository.clone_url.trim())
+    {
+        return Err(ApiError::bad_request(
+            "Select the repository assigned to this GitHub App connection",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_project_input(input: &ProjectInput) -> ApiResult<()> {
@@ -7083,6 +7307,7 @@ async fn update_project(
 ) -> ApiResult<axum::Json<Value>> {
     let user = require_auth(&headers, &state, true).await?;
     validate_project_input(&input)?;
+    validate_github_app_source(&state, &input).await?;
     let current =
         sqlx::query("SELECT repository_id,source_strategy_version,source_strategy_json FROM projects WHERE id=?")
             .bind(&id)
@@ -7497,6 +7722,96 @@ fn validate_docker_readiness(health_path: &str, timeout: i64) -> ApiResult<()> {
 struct DockerReadinessInput {
     health_path: String,
     readiness_timeout_seconds: i64,
+}
+
+async fn resolve_docker_branch_head(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    if state.config.demo_mode {
+        return Err(ApiError::forbidden(
+            "Branch lookup requires a real workspace",
+        ));
+    }
+    let (branch, clone_url, integration): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT e.branch_pattern,r.clone_url,r.integration_id FROM environments e
+         JOIN projects p ON p.id=e.project_id JOIN repositories r ON r.id=p.repository_id
+         WHERE e.id=? AND e.runtime_engine='docker' AND p.status!='pending_deletion'
+         AND r.provider='github'",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("GitHub Docker environment not found"))?;
+    let url =
+        url::Url::parse(&clone_url).map_err(|_| ApiError::bad_request("Invalid repository URL"))?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ApiError::bad_request(
+            "Branch lookup requires a GitHub HTTPS repository",
+        ));
+    }
+    let branch = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
+    if branch.is_empty()
+        || branch
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '*' | '?' | '[' | ' '))
+    {
+        return Err(ApiError::bad_request(
+            "Set an exact branch name on the environment",
+        ));
+    }
+    let reference = format!("refs/heads/{branch}");
+    let lookup_error = || {
+        ApiError::conflict(
+            "Could not find the configured branch. Check the branch name and GitHub connection.",
+        )
+    };
+    let (mut env, _redactions) =
+        crate::runtime::git_auth_for_integration(&state, integration.as_deref(), &clone_url)
+            .await
+            .map_err(|_| lookup_error())?;
+    env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+    let args = [
+        "-c",
+        "http.followRedirects=false",
+        "ls-remote",
+        "--refs",
+        "--exit-code",
+        "--",
+        &clone_url,
+        &reference,
+    ]
+    .map(str::to_owned);
+    let output = crate::adapters::run_safe(
+        "git",
+        &args,
+        &state.config.data_dir,
+        &env,
+        std::time::Duration::from_secs(15),
+    )
+    .await
+    .map_err(|_| lookup_error())?;
+    let sha = output
+        .success
+        .then(|| output.stdout.trim_end().split_once('\t'))
+        .flatten()
+        .filter(|(sha, observed_ref)| {
+            *observed_ref == reference
+                && matches!(sha.len(), 40 | 64)
+                && sha.bytes().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|(sha, _)| sha)
+        .ok_or_else(lookup_error)?;
+    Ok(axum::Json(json!({"commit_sha":sha})))
 }
 
 async fn update_docker_readiness(
@@ -9011,7 +9326,8 @@ async fn list_integrations(
     require_auth(&headers, &state, false).await?;
     let rows = sqlx::query(
         "SELECT i.id,i.kind,i.name,i.base_url,i.config_json,i.status,i.last_checked_at,
-                i.last_error,i.created_at,i.updated_at,i.checkgate_environment_id,c.detail AS checkgate_snapshot
+                i.last_error,i.created_at,i.updated_at,i.github_oauth_user_id,i.checkgate_environment_id,c.detail AS checkgate_snapshot,
+                EXISTS(SELECT 1 FROM integration_secrets k WHERE k.integration_id=i.id AND k.purpose='github_app_private_key') github_app
          FROM integrations i
          LEFT JOIN integration_capabilities c ON c.integration_id=i.id
             AND c.capability='flags:snapshot:read' AND i.kind='checkgate' AND i.status='connected'
@@ -9028,6 +9344,8 @@ async fn list_integrations(
                 "kind": r.get::<String,_>("kind"),
                 "name": r.get::<String,_>("name"),
                 "base_url": r.get::<Option<String>,_>("base_url"),
+                "github_oauth": r.get::<Option<i64>,_>("github_oauth_user_id").is_some(),
+                "github_app": r.get::<bool,_>("github_app"),
                 "config": serde_json::from_str::<Value>(&config).unwrap_or(json!({})),
                 "status": r.get::<String,_>("status"),
                 "last_checked_at": r.get::<Option<String>,_>("last_checked_at"),
@@ -9039,7 +9357,9 @@ async fn list_integrations(
             })
         })
         .collect::<Vec<_>>();
-    Ok(axum::Json(json!({"items":items})))
+    Ok(axum::Json(
+        json!({"items":items,"github_oauth_enabled":state.config.github_oauth.is_some() && !state.config.demo_mode, "github_device_enabled":!state.config.demo_mode && github_oauth::device::client_id().is_some()}),
+    ))
 }
 
 async fn upsert_integration(
@@ -9059,6 +9379,22 @@ async fn upsert_integration(
     let id = i.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let now = Utc::now().to_rfc3339();
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM integrations WHERE id=? AND github_oauth_user_id IS NOT NULL)",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(ApiError::conflict(
+            "Reconnect this account through GitHub OAuth.",
+        ));
+    }
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM integration_secrets WHERE integration_id=? AND purpose='github_app_private_key')",
+    ).bind(&id).fetch_one(&mut *tx).await? {
+        return Err(ApiError::conflict("Create a new GitHub App connection to replace this installation."));
+    }
     let existing = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT kind,base_url FROM integrations WHERE id=?",
     )
@@ -9252,24 +9588,37 @@ async fn list_github_repositories(
     if page == 0 {
         return Err(ApiError::bad_request("Repository page must be positive"));
     }
-    let row = sqlx::query(
-        "SELECT s.nonce,s.ciphertext FROM integrations i
-         LEFT JOIN integration_secrets x ON x.integration_id=i.id AND x.purpose='credential'
-         LEFT JOIN secrets s ON s.id=x.secret_id
-         WHERE i.id=? AND i.kind='github'",
-    )
-    .bind(&id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| ApiError::not_found("GitHub connection not found"))?;
-    let nonce: Option<Vec<u8>> = row.get("nonce");
-    let ciphertext: Option<Vec<u8>> = row.get("ciphertext");
-    let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
-        return Err(ApiError::conflict(
-            "Add an access token to this GitHub connection",
+    if let Some(app) = github_app::load(&state, &id).await? {
+        let items = if page == 1 {
+            vec![
+                app.repository(&state)
+                    .await
+                    .map_err(|_| github_app::unavailable())?,
+            ]
+        } else {
+            Vec::new()
+        };
+        return Ok((
+            [(header::CACHE_CONTROL, "no-store")],
+            axum::Json(json!({"items":items,"has_next":false})),
         ));
+    }
+    let Some(token) = github_oauth::access_token(&state, &id).await.map_err(|_| {
+        ApiError::conflict("GitHub authorization is unavailable. Reconnect the account.")
+    })?
+    else {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM integrations WHERE id=? AND kind='github')",
+        )
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+        return Err(if exists {
+            ApiError::conflict("Add an access token to this GitHub connection")
+        } else {
+            ApiError::not_found("GitHub connection not found")
+        });
     };
-    let token = state.vault.decrypt(&nonce, &ciphertext)?;
     let token = std::str::from_utf8(&token)
         .map_err(|_| ApiError::conflict("Replace the invalid GitHub access token"))?;
     let response = state
@@ -9339,20 +9688,49 @@ async fn test_integration(
     let checked_revision: String = r.get("updated_at");
     let nonce: Option<Vec<u8>> = r.get("nonce");
     let ciphertext: Option<Vec<u8>> = r.get("ciphertext");
-    let credential = match (nonce, ciphertext) {
-        (Some(nonce), Some(ciphertext)) => Some(state.vault.decrypt(&nonce, &ciphertext)?),
-        _ => None,
+    let app = if kind == "github" {
+        github_app::load(&state, &id).await?
+    } else {
+        None
     };
-    let credential = credential
-        .as_deref()
-        .and_then(|key| std::str::from_utf8(key).ok());
-    let mut probe = adapters::probe_http_integration(
-        &state.http,
-        &kind,
-        base.as_deref().unwrap_or(""),
-        credential,
-    )
-    .await;
+    let mut probe = if let Some(app) = app {
+        let reachable = app.repository(&state).await.is_ok();
+        adapters::CapabilityProbe {
+            reachable,
+            capabilities: if reachable {
+                vec!["repository:contents:read".into()]
+            } else {
+                Vec::new()
+            },
+            detail: if reachable {
+                "GitHub App repository verified".into()
+            } else {
+                "Check the installation, selected repository, and Contents permission.".into()
+            },
+            checkgate_environment_id: None,
+        }
+    } else {
+        let credential = if kind == "github" {
+            github_oauth::access_token(&state, &id).await.map_err(|_| {
+                ApiError::conflict("GitHub authorization is unavailable. Reconnect the account.")
+            })?
+        } else {
+            match (nonce, ciphertext) {
+                (Some(nonce), Some(ciphertext)) => Some(state.vault.decrypt(&nonce, &ciphertext)?),
+                _ => None,
+            }
+        };
+        let credential = credential
+            .as_deref()
+            .and_then(|key| std::str::from_utf8(key).ok());
+        adapters::probe_http_integration(
+            &state.http,
+            &kind,
+            base.as_deref().unwrap_or(""),
+            credential,
+        )
+        .await
+    };
     if kind == "checkgate"
         && probe.reachable
         && let Some(pinned) = r.get::<Option<String>, _>("checkgate_environment_id")
@@ -10414,7 +10792,7 @@ async fn configure_branch_previews(
         let template = input
             .template_id
             .as_deref()
-            .ok_or_else(|| ApiError::bad_request("Select a Docker environment"))?;
+            .ok_or_else(|| ApiError::bad_request("Select a preview template environment"))?;
         let prefix = input.branch_prefix.as_deref().unwrap_or("").trim();
         if !crate::branch_previews::valid_prefix(prefix) {
             return Err(ApiError::bad_request(
@@ -10427,7 +10805,7 @@ async fn configure_branch_previews(
             .ok_or_else(|| ApiError::bad_request("Enter a lifetime from 1 to 168 hours"))?;
         if !crate::branch_previews::save(&state.db, &id, template, prefix, hours).await? {
             return Err(ApiError::conflict(
-                "Select an existing Docker environment for this GitHub Dockerfile or command source",
+                "Select a Dockerfile or command environment, or a Local k3s Kubernetes environment",
             ));
         }
     } else {
@@ -10533,7 +10911,7 @@ async fn github_webhook(
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| ApiError::bad_request("Missing GitHub event type"))?;
-    if event != "push" {
+    if !matches!(event, "push" | "pull_request") {
         return Ok(StatusCode::ACCEPTED);
     }
     let repository = sqlx::query(
@@ -10580,6 +10958,14 @@ async fn github_webhook(
         return Err(ApiError::forbidden(
             "Webhook repository does not match this project",
         ));
+    }
+    if event == "pull_request" {
+        if let Some(event) =
+            crate::kubernetes_previews::Event::from_payload(&project_id, delivery, &payload)
+        {
+            crate::kubernetes_previews::handle(&state, event).await?;
+        }
+        return Ok(StatusCode::ACCEPTED);
     }
     let ref_name = payload.get("ref").and_then(Value::as_str).unwrap_or("");
     let Some(branch) = ref_name.strip_prefix("refs/heads/") else {

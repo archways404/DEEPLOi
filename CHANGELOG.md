@@ -2,6 +2,19 @@
 
 All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
 
+## Unreleased
+
+### Getting started
+
+- Added guided first deployment from Overview, with runtime placement, readiness checks, environment variables, and release review. Docker reviews can pin the configured GitHub branch to its exact commit. The Kubernetes guide can prepare a namespace on Local k3s.
+- Added GitHub device-code sign-in with a built-in client ID, plus optional browser OAuth using your own client credentials. Multiple accounts and manual access tokens remain available.
+
+### One-service Portainer
+
+- Added optional Local k3s to the standard stack with `DEPLJ_LOCAL_K3S=true`. DEPLj launches a pinned single-node k3s sibling container on a private Docker network and reconnects on redeploy.
+- Added Local k3s status, startup retry, and reviewed stop and removal. Start reuses retained k3s data and node identity, and requested state survives a control plane restart.
+- Added encrypted cold backup and off-host restore for the Local k3s datastore, node identity, and local-path volumes. Restore into empty volumes using the original stack identity and k3s image.
+
 ## 3.0.0
 
 ### Deployment governance

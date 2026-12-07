@@ -29,6 +29,52 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
+test('a fresh workspace offers guided deployment', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/dashboard', (route) => route.fulfill({ json: {
+    counts: { projects: 0, active_deployments: 0, failed_jobs: 0, connected_clusters: 0 },
+    recent_releases: [],
+  } }))
+  await page.goto('/dashboard')
+  await page.getByRole('link', { name: 'Start deployment' }).click()
+  await expect(page.getByRole('heading', { name: 'Deploy your first app' })).toBeVisible()
+})
+
+test('the deployment guide pins the branch of the chosen environment', async ({ page }) => {
+  await mockDashboard(page)
+  const commit = 'a'.repeat(40)
+  const project = { id: 'guided', name: 'Guide', slug: 'guide', repository: { provider: 'github', owner: 'demo', name: 'repo' }, source_strategy: { kind: 'dockerfile' } }
+  await page.route('**/api/projects/guided', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/projects/guided/environments', (route) => route.fulfill({ json: { items: [
+    { id: 'dev-env', name: 'Development', auto_deploy: true, branch_pattern: 'dev' },
+    { id: 'prod-env', name: 'Production', approval_required: true, branch_pattern: 'main' },
+  ] } }))
+  await page.route('**/api/environments/prod-env/effective-variables', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/environments/prod-env/branch-head', (route) => route.fulfill({ json: { commit_sha: commit } }))
+  await page.route('**/api/projects/guided/releases', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: [] } })
+    expect(route.request().postDataJSON()).toMatchObject({ environment_id: 'prod-env', commit_sha: commit })
+    return route.fulfill({ status: 202, json: { id: 'release-1' } })
+  })
+  await page.route('**/api/releases/release-1', (route) => route.fulfill({ json: {
+    release: { id: 'release-1', commit_sha: commit, status: 'queued', trigger_kind: 'manual', environment_name: 'Production' },
+    events: [], jobs: [], job_events: [],
+  } }))
+
+  await page.goto('/projects/guided/environments?guide=true&environment=prod-env')
+  await expect(page.getByRole('heading', { name: 'Configure Production' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Set variables' })).toHaveAttribute('href', '/projects/guided/secrets?guide=true&environment=prod-env')
+  await page.getByRole('link', { name: 'Continue to release' }).click()
+  await page.getByRole('button', { name: 'Queue release' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Queue an immutable release' })
+  await expect(dialog.getByRole('radio', { name: 'Production' })).toBeChecked()
+  await dialog.getByRole('button', { name: 'Use branch head (main)' }).click()
+  await expect(dialog.getByRole('textbox', { name: 'Full commit SHA' })).toHaveValue(commit)
+  await dialog.getByRole('button', { name: 'Queue release' }).click()
+  await expect(page.getByRole('link', { name: 'Open deployments and logs' })).toHaveAttribute('href', '/projects/guided/logs')
+})
+
 test('the create-project dialog closes from the backdrop and returns focus', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [] } }))
@@ -1128,6 +1174,57 @@ test('a source shows recent GitHub push outcomes and links to the queued release
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
 })
 
+test('a GitHub device code completes while browser OAuth stays available', async ({ page }) => {
+  await mockDashboard(page)
+  let polls = 0
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: {
+    github_device_enabled: true, github_oauth_enabled: true,
+    items: polls > 1 ? [{ id: 'github-device', kind: 'github', name: 'GitHub @device-user', github_oauth: true }] : [],
+  } }))
+  await page.route('**/api/integrations/github/device/start', (route) => {
+    expect(route.request().headers()['x-csrf-token']).toBe('test-csrf')
+    return route.fulfill({ json: { id: 'flow', user_code: 'TEST-CODE', retry_after: 1 } })
+  })
+  await page.route('**/api/integrations/github/device/flow', (route) => {
+    if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
+    polls += 1
+    return route.fulfill({ json: polls === 1 ? { status: 'pending', retry_after: 1 } : { status: 'connected' } })
+  })
+  await page.goto('/integrations')
+  await expect(page.getByRole('button', { name: 'Connect with GitHub', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Connect GitHub with a code' }).click()
+  const modal = page.getByRole('dialog', { name: 'Connect GitHub with a code' })
+  await expect(modal.getByText('TEST-CODE')).toBeVisible()
+  await expect(modal.getByRole('link', { name: 'Open GitHub in a new tab' })).toHaveAttribute('href', 'https://github.com/login/device')
+  await expect(modal.getByText('GitHub account connected.')).toBeVisible()
+  await modal.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('heading', { name: 'GitHub @device-user' })).toBeVisible()
+})
+
+test('an owner connects GitHub through OAuth and can still add a token', async ({ page }) => {
+  await mockDashboard(page)
+  let connected = false
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: {
+    github_oauth_enabled: true,
+    items: connected ? [{ id: 'github-oauth', kind: 'github', name: 'GitHub @octocat', github_oauth: true }] : [],
+  } }))
+  await page.route('**/api/integrations/github/oauth/start', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-csrf-token']).toBe('test-csrf')
+    return route.fulfill({ json: { url: 'https://github.com/login/oauth/authorize?state=fixture' } })
+  })
+  await page.route('https://github.com/login/oauth/authorize?state=fixture', (route) => {
+    connected = true
+    return route.fulfill({ status: 303, headers: { location: new URL('/integrations?github_oauth=connected', page.url()).href } })
+  })
+  await page.goto('/integrations')
+  await expect(page.getByRole('button', { name: 'Add GitHub token' })).toBeVisible()
+  await page.getByRole('button', { name: 'Connect with GitHub' }).click()
+  await expect(page.getByText('GitHub account connected.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'GitHub @octocat' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reconnect via GitHub' })).toBeVisible()
+})
+
 test('multiple GitHub accounts can be saved and a private repository attached to a project', async ({ page }) => {
   await mockDashboard(page)
   const accounts = [{ id: 'github-personal', kind: 'github', name: 'Personal GitHub' }]
@@ -1842,4 +1939,61 @@ test('deployment output opens as a live terminal instead of a text block', async
   await expect(panel.getByRole('log')).toContainText('Other runtime ready')
   await panel.getByRole('button', { name: 'Docked', exact: true }).click()
   await expect(panel.getByRole('log')).toContainText('status=200')
+})
+
+test('local k3s removal requires a reviewed confirmation', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, local_k3s: true } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  let removed = false
+  await page.route('**/api/local-k3s', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: removed ? { desired: 'removed', status: 'removed' } : { desired: 'running', status: 'ready' } })
+    }
+    expect(route.request().postDataJSON()).toEqual({ desired: 'removed', confirmation: 'remove local k3s' })
+    removed = true
+    return route.fulfill({ status: 202 })
+  })
+  await page.goto('/clusters')
+  await page.getByRole('button', { name: 'Remove container' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Remove local k3s container' })
+  await expect(dialog.getByText(/retains both data volumes/)).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: 'Remove local k3s container' })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('textbox', { name: 'Type the confirmation phrase' }).fill('remove local k3s')
+  await confirm.click()
+  await expect(page.getByRole('button', { name: 'Start local k3s' })).toBeVisible()
+})
+
+test('a GitHub App connection submits a named repository and shows its scope', async ({ page }) => {
+  await mockDashboard(page)
+  let connected = false
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: {
+    github_device_enabled: true,
+    items: connected ? [{
+      id: 'github-app', kind: 'github', name: 'Studio', status: 'connected', github_app: true,
+      config: { github_app: { owner: 'northstar', repository: 'studio' } },
+    }] : [],
+  } }))
+  await page.route('**/api/integrations/github/app', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      name: 'Studio', app_id: 123, installation_id: 456, owner: 'northstar',
+      repository: 'studio', private_key: 'test-only-key',
+    })
+    connected = true
+    return route.fulfill({ status: 201, json: { id: 'github-app' } })
+  })
+  await page.goto('/integrations')
+  await page.getByRole('button', { name: 'Connect GitHub App' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Connect a GitHub App' })
+  await expect(dialog.getByRole('button', { name: 'Connect installation' })).toBeDisabled()
+  await dialog.getByLabel('Connection name').fill('Studio')
+  await dialog.getByLabel('GitHub App ID').fill('123')
+  await dialog.getByLabel('Installation ID').fill('456')
+  await dialog.getByLabel('Repository owner').fill('northstar')
+  await dialog.getByLabel('Repository name').fill('studio')
+  await dialog.getByLabel('App private key').fill('test-only-key')
+  await dialog.getByRole('button', { name: 'Connect installation' }).click()
+  await expect(page.getByText('northstar/studio')).toBeVisible()
+  await expect(page.getByText('test-only-key')).toHaveCount(0)
 })

@@ -87,6 +87,35 @@ The Docker socket grants root-equivalent authority over its host. Run the contro
 
 The file-backed Compose stack reads credentials from `deplj_master_key` and `deplj_setup_token`. Portainer passes the corresponding variables to the container, where Docker administrators can inspect them.
 
+## Add local k3s to a one-service Portainer stack
+
+Set `DEPLJ_LOCAL_K3S=true` under **Environment variables** in the supplied
+Portainer stack. If you use your own Compose file, add the setting under
+`services.deplj.environment`. Keep the Docker socket mount and named
+`/var/lib/deplj` volume. This mode requires Docker Standalone on Linux with
+Docker Engine 28 or newer and support for privileged containers.
+
+DEPLj pulls the pinned k3s image, launches a managed sibling container, and
+adds **Local k3s** to **Kubernetes** when its node is Ready. The k3s API uses a
+dedicated Docker network with no published port. Docker deployments keep
+using the host engine. The native Full installer and the separate bundled
+runtime stack have their own setup flows.
+
+Keep the Portainer stack name and its DEPLj data volume name when
+redeploying. They identify the local cluster's Docker network and data
+volumes. Open **Kubernetes → Local k3s** for readiness and the last observed
+version. Use **Retry startup** after fixing a Docker or image problem. **Stop**
+takes the cluster and its workloads offline. **Remove container** also removes
+the sibling container and keeps the datastore and node identity volumes.
+Both actions require a typed confirmation and persist across DEPLj restarts.
+**Start local k3s** resumes or recreates the cluster using the retained volumes.
+
+If you plan to remove the Portainer stack, stop or remove the container from
+DEPLj first. Removing the stack by itself leaves the sibling container and
+volumes in Docker. Follow the [encrypted off-host Local k3s recovery guide](local-k3s-recovery.md) to back up both volumes separately from the DEPLj database.
+
+[![Reviewed Local k3s removal dialog confirming that the data volumes are retained](screenshots/local-k3s-review.png)](screenshots/local-k3s-review.png)
+
 ## Connect a remote Docker engine
 
 Provision an SSH or mutual-TLS Docker context for the operating-system account running DEPLj. For an SSH destination:

@@ -1,3 +1,5 @@
+import { GitHubAppDialog } from '../components/github-app-dialog';
+import { GitHubDeviceDialog } from '../components/github-device-dialog';
 import { OperationalNotifications } from '../components/operational-notifications';
 import { DepljUpdates } from '../components/deplj-updates';
 import { useEffect, useState } from "react";
@@ -287,12 +289,15 @@ const integrationTypes = [
 ];
 
 export function IntegrationsPage() {
+  const [params] = useSearchParams();
+  const oauthOutcome = params.get("github_oauth");
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const query = useQuery({
     queryKey: ["integrations"],
     queryFn: queries.integrations,
   });
   const client = useQueryClient();
+  const [appOpen, setAppOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [removing, setRemoving] = useState(null);
   const [form, setForm] = useState({
@@ -325,6 +330,19 @@ export function IntegrationsPage() {
       closeEditor();
     },
   });
+  const oauth = useMutation({
+    mutationFn: () => api("/integrations/github/oauth/start", { method: "POST" }),
+    onSuccess: ({ url }) => window.location.assign(url),
+  });
+  const [deviceFlow, setDeviceFlow] = useState(null);
+  const device = useMutation({
+    mutationFn: () => api("/integrations/github/device/start", { method: "POST" }),
+    onSuccess: setDeviceFlow,
+  });
+  const closeDevice = useMutation({
+    mutationFn: (id) => api(`/integrations/github/device/${id}`, { method: "DELETE" }),
+    onSettled: () => client.invalidateQueries({ queryKey: ["integrations"] }),
+  });
   const test = useMutation({
     mutationFn: (id) => api(`/integrations/${id}/test`, { method: "POST" }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["integrations"] }),
@@ -354,14 +372,39 @@ export function IntegrationsPage() {
         title="Integrations"
         description="Connections are tested for capabilities. Reachability never implies permission to mutate resources."
       />
+      {["connected", "cancelled", "failed"].includes(oauthOutcome) && (
+        <p className="mt-4 text-sm" role="status">{{
+          connected: "GitHub account connected.",
+          cancelled: "GitHub authorization was cancelled.",
+          failed: "GitHub authorization could not be completed. Try connecting again.",
+        }[oauthOutcome]}</p>
+      )}
+      {oauth.error && <ErrorState error={oauth.error} />}
+      {device.error && <ErrorState error={device.error} />}
+      {deviceFlow && <GitHubDeviceDialog flow={deviceFlow} onClose={() => {
+        setDeviceFlow(null);
+        closeDevice.mutate(deviceFlow.id);
+      }} />}
       {!publicDemo && <div className="mt-5 flex flex-wrap gap-2">
-        <Button onClick={() => configure(integrationTypes[0])}>
-          <Plus className="size-4" aria-hidden="true" />Add GitHub account
+        {query.data.github_device_enabled && (
+          <Button loading={device.isPending} onClick={() => device.mutate()}>
+            <GitBranch className="size-4" aria-hidden="true" />Connect GitHub with a code
+          </Button>
+        )}
+        {query.data.github_oauth_enabled && (
+          <Button loading={oauth.isPending} onClick={() => oauth.mutate()}>
+            <GitBranch className="size-4" aria-hidden="true" />Connect with GitHub
+          </Button>
+        )}
+        <Button variant={(query.data.github_oauth_enabled || query.data.github_device_enabled) ? "secondary" : "primary"} onClick={() => configure(integrationTypes[0])}>
+          <Plus className="size-4" aria-hidden="true" />{(query.data.github_oauth_enabled || query.data.github_device_enabled) ? "Add GitHub token" : "Add GitHub account"}
         </Button>
+        <Button variant="secondary" onClick={() => setAppOpen(true)}>Connect GitHub App</Button>
         {checkGateConnections.length > 0 && <Button variant="secondary" onClick={() => configure(checkGateType)}>
           <Plus className="size-4" aria-hidden="true" />Add CheckGate environment
         </Button>}
       </div>}
+      {appOpen && <GitHubAppDialog onClose={() => setAppOpen(false)} />}
       <div className="mt-5 grid gap-4 lg:grid-cols-3">
         {integrationTypes.flatMap((type) => {
           const matching = query.data.items.filter((item) => item.kind === type.kind);
@@ -381,6 +424,9 @@ export function IntegrationsPage() {
               <p className="mt-2 text-sm leading-6 text-muted">
                 {type.description}
               </p>
+              {item?.github_app && <p className="mt-2 break-all text-sm text-muted">
+                GitHub App repository <span className="font-mono text-foreground">{item.config.github_app.owner}/{item.config.github_app.repository}</span>
+              </p>}
               {isCheckGate && item?.checkgate_snapshot && (
                 <p className="mt-3 text-sm text-foreground">{item.checkgate_snapshot}</p>
               )}
@@ -404,7 +450,12 @@ export function IntegrationsPage() {
                     Open CheckGate <ExternalLink className="size-3.5" aria-hidden="true" />
                   </a>
                 )}
-                {!publicDemo && (item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
+                {!publicDemo && item?.github_oauth && query.data.github_oauth_enabled && (
+                  <Button variant="secondary" size="sm" loading={oauth.isPending} onClick={() => oauth.mutate()}>
+                    Reconnect via GitHub
+                  </Button>
+                )}
+                {!publicDemo && !item?.github_oauth && !item?.github_app && (item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
                   {item ? "Configure" : "Connect"}
                 </Button>}
                 {!publicDemo && item && (

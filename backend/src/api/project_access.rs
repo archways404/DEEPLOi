@@ -549,6 +549,8 @@ mod tests {
             public_demo,
             full_setup: false,
             bundled_runtimes: false,
+            local_k3s: false,
+            github_oauth: None,
             notification_target: None,
         };
         let db = crate::db::connect(&config).await.unwrap();

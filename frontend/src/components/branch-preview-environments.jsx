@@ -1,11 +1,13 @@
 import { useId, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
+import { useAuth } from '../app/providers'
 import { api } from '../lib/api'
 import { formatTime } from '../lib/utils'
 import { Button, Card, Dialog, ErrorState, Input, LoadingState, SelectField, Status } from './ui'
 
 export function BranchPreviewEnvironments({ project, environments }) {
+  const localK3s = useAuth().bootstrap?.local_k3s
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState(false)
   const [closing, setClosing] = useState(null)
@@ -17,8 +19,12 @@ export function BranchPreviewEnvironments({ project, environments }) {
     mutationFn: (id) => api(`${path}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: key }); setClosing(null) },
   })
-  const eligible = project.repository?.provider === 'github' && ['dockerfile', 'command'].includes(project.source_strategy?.kind)
-  const templates = environments.filter((item) => item.runtime_engine !== 'kubernetes')
+  const github = project.repository?.provider === 'github'
+  const dockerEligible = ['dockerfile', 'command'].includes(project.source_strategy?.kind)
+  const templates = github ? environments.filter((item) => item.runtime_engine === 'kubernetes'
+    ? localK3s && /^deplj-k3s-[0-9a-f]{32}$/.test(item.cluster_id || '')
+    : dockerEligible) : []
+  const eligible = templates.length > 0
 
   return <Card className="mb-5">
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
@@ -33,8 +39,7 @@ export function BranchPreviewEnvironments({ project, environments }) {
                 : <p className="text-sm text-muted">Automatic previews are disabled.</p>}
               {(eligible && templates.length > 0 || query.data.settings) && <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Configure previews</Button>}
             </div>
-            {!eligible && <p className="text-sm text-muted">New previews require a GitHub source with a Dockerfile or command strategy.</p>}
-            {eligible && !templates.length && <p className="text-sm text-muted">Add a Docker environment to use for placement and readiness settings.</p>}
+            {!eligible && <p className="text-sm text-muted">Previews require a GitHub source and either a Dockerfile or command environment, or an environment assigned to Local k3s.</p>}
             {query.data.items.length === 0 ? <p className="text-sm text-muted">No branch previews yet.</p>
               : <ul aria-label="Branch preview environments" className="divide-y rounded border">
                 {query.data.items.map((item) => {
@@ -42,14 +47,16 @@ export function BranchPreviewEnvironments({ project, environments }) {
                   const expiring = Boolean(item.cleanup_status) || item.expiring
                   return <li key={item.id} className="space-y-2 px-3 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="min-w-0 break-all font-mono text-sm">{item.branch}</span>
+                      <span className="min-w-0 break-all font-mono text-sm">{item.pull_request_number ? `PR #${item.pull_request_number} / ` : ''}{item.branch}</span>
                       {cleanupFailed ? <span className="text-xs font-medium text-danger">Cleanup failed</span>
                         : expiring ? <span className="text-xs font-medium text-muted">Expiring</span>
-                        : <Status value={item.release_status || 'queued'} />}
+                        : <Status value={item.application_status || (item.review_status === 'succeeded' ? 'ready' : item.review_status) || item.release_status || 'queued'} />}
                     </div>
                     <p className="text-xs tabular-nums text-muted">Expires {formatTime(item.expires_at * 1000)}</p>
                     <div className="flex flex-wrap items-center gap-3">
                       {!expiring && item.host_address && item.host_port && <a className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" href={`http://${item.host_address}:${item.host_port}`} target="_blank" rel="noopener noreferrer">Open preview</a>}
+                      {!expiring && item.pull_request_number && <Link className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline"
+                        to={`/clusters?plan=true&preview=${encodeURIComponent(item.id)}`}>Review Kubernetes preview</Link>}
                       {item.release_id && <Link className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" to={`/projects/${project.id}/releases/${item.release_id}`}>Open release</Link>}
                       {(!expiring || cleanupFailed) && <Button size="sm" variant="secondary" onClick={() => { expire.reset(); setClosing(item) }}>{cleanupFailed ? 'Retry cleanup' : 'Expire preview'}</Button>}
                     </div>
@@ -61,7 +68,7 @@ export function BranchPreviewEnvironments({ project, environments }) {
     </details>
     {editing && <PreviewSettings path={path} current={query.data.settings} templates={templates} eligible={eligible}
       onClose={() => setEditing(false)} onSaved={async () => { await client.invalidateQueries({ queryKey: key }); setEditing(false) }} />}
-    {closing && <Dialog open destructive title="Clean up branch preview" description={`Remove the disposable runtime and release history for ${closing.branch}?`}
+    {closing && <Dialog open destructive title="Clean up branch preview" description={closing.pull_request_number ? `Delete the dedicated preview namespace and its data for PR #${closing.pull_request_number}?` : `Remove the disposable runtime and release history for ${closing.branch}?`}
       onClose={() => { if (!expire.isPending) setClosing(null) }}
       actions={<><Button variant="secondary" disabled={expire.isPending} onClick={() => setClosing(null)}>Cancel</Button>
         <Button variant="danger" loading={expire.isPending} onClick={() => expire.mutate(closing.id)}>Schedule cleanup</Button></>}>
@@ -80,7 +87,10 @@ function PreviewSettings({ path, current, templates, eligible, onClose, onSaved 
     mutationFn: () => api(path, { method: 'PUT', body: { ...form, ttl_hours: Number(form.ttl_hours) } }),
     onSuccess: onSaved,
   })
-  return <Dialog open title="Configure branch previews" description="Signed GitHub pushes to matching branches start disposable releases. Preview releases start with an empty variable set and use direct Docker ports."
+  const kubernetes = templates.find((item) => item.id === form.template_id)?.runtime_engine === 'kubernetes'
+  return <Dialog open title="Configure branch previews" description={kubernetes
+    ? 'Signed events for same-repository pull requests prepare a review. Applying provisions a disposable Local k3s namespace. Closing the PR or reaching its lifetime cleans up that namespace and its data.'
+    : 'Signed GitHub pushes to matching branches start disposable releases. Preview releases start with an empty variable set and use direct Docker ports.'}
     onClose={() => { if (!save.isPending) onClose() }}
     actions={<><Button variant="secondary" disabled={save.isPending} onClick={onClose}>Cancel</Button>
       <Button type="submit" form={id} loading={save.isPending} disabled={form.enabled && (!eligible || !form.template_id)}>Save preview settings</Button></>}>

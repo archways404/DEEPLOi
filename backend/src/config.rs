@@ -24,6 +24,8 @@ pub struct Config {
     pub public_demo: bool,
     pub full_setup: bool,
     pub bundled_runtimes: bool,
+    pub local_k3s: bool,
+    pub(crate) github_oauth: Option<crate::api::github_oauth::Settings>,
     pub(crate) notification_target: Option<crate::notifications::Target>,
 }
 
@@ -31,6 +33,13 @@ impl Config {
     pub fn from_env() -> Result<Self> {
         let public_demo = bool_var("DEPLJ_PUBLIC_DEMO", false)?;
         let demo_mode = public_demo || bool_var("DEPLJ_DEMO_MODE", false)?;
+        let local_k3s = !demo_mode && bool_var("DEPLJ_LOCAL_K3S", false)?;
+        let full_setup = !demo_mode && bool_var("DEPLJ_FULL_SETUP", false)?;
+        let bundled_runtimes = !demo_mode && bool_var("DEPLJ_BUNDLED_RUNTIMES", false)?;
+        anyhow::ensure!(
+            !local_k3s || !(bundled_runtimes || full_setup),
+            "DEPLJ_LOCAL_K3S requires the standard Docker stack."
+        );
         let data_dir = PathBuf::from(var("DEPLJ_DATA_DIR", "./data"));
         let bind = var("DEPLJ_BIND", "0.0.0.0:8080")
             .parse()
@@ -71,13 +80,19 @@ impl Config {
             setup_token: SecretString::from(setup_token),
             demo_mode,
             public_demo,
-            full_setup: !demo_mode && bool_var("DEPLJ_FULL_SETUP", false)?,
+            full_setup,
             notification_target: if demo_mode {
                 None
             } else {
                 crate::notifications::Target::from_env()
             },
-            bundled_runtimes: !demo_mode && bool_var("DEPLJ_BUNDLED_RUNTIMES", false)?,
+            bundled_runtimes,
+            local_k3s,
+            github_oauth: if demo_mode {
+                None
+            } else {
+                crate::api::github_oauth::Settings::from_env()?
+            },
         })
     }
 }

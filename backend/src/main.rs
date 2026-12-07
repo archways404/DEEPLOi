@@ -65,6 +65,7 @@ async fn main() -> Result<()> {
     if !config.public_demo {
         deplj::notifications::start(state.clone()).await?;
         jobs::spawn(state.clone());
+        deplj::local_k3s::spawn(state.clone());
     }
 
     let index = config.frontend_dist.join("index.html");
@@ -98,7 +99,9 @@ async fn main() -> Result<()> {
         .layer(middleware::from_fn(request_deadline))
         .layer(CompressionLayer::new())
         .layer(CatchPanicLayer::new())
-        .layer(TraceLayer::new_for_http());
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
+            tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
+        }));
 
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(address = %config.bind, "DEPLj listening");

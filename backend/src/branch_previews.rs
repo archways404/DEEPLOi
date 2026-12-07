@@ -44,8 +44,11 @@ pub(crate) async fn save(
          SELECT p.id,e.id,?,? FROM projects p JOIN repositories r ON r.id=p.repository_id
          JOIN environments e ON e.project_id=p.id
          WHERE p.id=? AND e.id=? AND p.status!='pending_deletion'
-           AND r.provider='github' AND json_extract(p.source_strategy_json,'$.kind') IN ('dockerfile','command')
-           AND e.runtime_engine='docker'
+           AND r.provider='github' AND (
+                (e.runtime_engine='docker' AND json_extract(p.source_strategy_json,'$.kind') IN ('dockerfile','command'))
+                OR (e.runtime_engine='kubernetes' AND e.cluster_id GLOB 'deplj-k3s-*'
+                    AND EXISTS(SELECT 1 FROM clusters c WHERE c.id=e.cluster_id AND c.server_url=('https://'||c.id||':6443')))
+           )
            AND NOT EXISTS(SELECT 1 FROM branch_previews WHERE environment_id=e.id)
          ON CONFLICT(project_id) DO UPDATE SET template_id=excluded.template_id,
            branch_prefix=excluded.branch_prefix,ttl_hours=excluded.ttl_hours",
@@ -69,10 +72,14 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
     .map(|r| json!({"template_id":r.get::<String,_>(0),"branch_prefix":r.get::<String,_>(1),"ttl_hours":r.get::<i64,_>(2)}));
     let previews = sqlx::query(
         "SELECT b.environment_id,b.branch,b.expires_at,b.expires_at<=unixepoch() expiring,j.status cleanup_status,
-                r.id release_id,r.status release_status,s.host_address,s.host_port
+                r.id release_id,r.status release_status,s.host_address,s.host_port,
+                b.pull_request_number, a.status application_status,
+                (SELECT j.status FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id
+                 WHERE r.environment_id=b.environment_id AND r.requested_sha=b.preview_sha ORDER BY r.created_at DESC LIMIT 1) review_status
          FROM branch_previews b LEFT JOIN jobs j ON j.id=b.cleanup_job_id
          LEFT JOIN releases r ON r.id=(SELECT l.id FROM releases l WHERE l.environment_id=b.environment_id ORDER BY l.created_at DESC,l.id DESC LIMIT 1)
          LEFT JOIN deployments d ON d.environment_id=b.environment_id AND d.active=1
+         LEFT JOIN kubernetes_applications a ON a.environment_id=b.environment_id
          LEFT JOIN deployment_services s ON s.deployment_id=d.id AND s.name='app'
          WHERE b.project_id=? ORDER BY b.branch",
     )
@@ -84,6 +91,8 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
         "id":r.get::<String,_>("environment_id"),"branch":r.get::<String,_>("branch"),
         "expires_at":r.get::<i64,_>("expires_at"),"expiring":r.get::<bool,_>("expiring"),"cleanup_status":r.get::<Option<String>,_>("cleanup_status"),
         "release_id":r.get::<Option<String>,_>("release_id"),"release_status":r.get::<Option<String>,_>("release_status"),
+        "pull_request_number":r.get::<Option<i64>,_>("pull_request_number"),"application_status":r.get::<Option<String>,_>("application_status"),
+        "review_status":r.get::<Option<String>,_>("review_status"),
         "host_address":r.get::<Option<String>,_>("host_address"),"host_port":r.get::<Option<i64>,_>("host_port")
     }))
     .collect::<Vec<_>>();
@@ -334,7 +343,16 @@ async fn cancel_releases(db: &mut SqliteConnection, environment: &str) -> Result
             status=CASE WHEN status='running' THEN status ELSE 'canceled' END
          WHERE status IN ('queued','retrying','running') AND job_type IN ('release.pipeline','release.promote','release.rollback')
            AND json_extract(payload_json,'$.release_id') IN (SELECT id FROM releases WHERE environment_id=?)",
-    ).bind(environment).execute(db).await?;
+    ).bind(environment).execute(&mut *db).await?;
+    sqlx::query(
+        "UPDATE jobs SET cancellation_requested=1,
+            finished_at=CASE WHEN status='running' THEN finished_at ELSE datetime('now') END,
+            status=CASE WHEN status='running' THEN status ELSE 'canceled' END
+         WHERE status IN ('queued','retrying','running') AND
+           (job_type='cluster.application.apply' AND json_extract(payload_json,'$.application_id') IN
+             (SELECT id FROM kubernetes_applications WHERE environment_id=?))
+         AND EXISTS(SELECT 1 FROM branch_previews WHERE environment_id=? AND pull_request_number IS NOT NULL)",
+    ).bind(environment).bind(environment).execute(db).await?;
     Ok(())
 }
 
@@ -355,9 +373,28 @@ pub(crate) async fn run_cleanup(state: &AppState, job: &str, environment: &str) 
         "SELECT EXISTS(SELECT 1 FROM jobs WHERE status='running' AND job_type IN ('release.pipeline','release.promote','release.rollback')
          AND json_extract(payload_json,'$.release_id') IN (SELECT id FROM releases WHERE environment_id=?))",
     ).bind(environment).fetch_one(&mut *tx).await?;
+    let placement = sqlx::query_as::<_, (String, String)>(
+        "SELECT e.cluster_id,e.kubernetes_namespace FROM environments e JOIN branch_previews b ON b.environment_id=e.id
+         WHERE e.id=? AND b.pull_request_number IS NOT NULL",
+    ).bind(environment).fetch_optional(&mut *tx).await?;
+    let applying = if placement.is_some() {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE status='running' AND job_type='cluster.application.apply'
+            AND json_extract(payload_json,'$.application_id') IN (SELECT id FROM kubernetes_applications WHERE environment_id=?))")
+            .bind(environment).fetch_one(&mut *tx).await?
+    } else {
+        false
+    };
     tx.commit().await?;
-    if running {
-        bail!("waiting for the preview release to stop");
+    if running || applying {
+        bail!("waiting for the preview deployment to stop");
+    }
+    if let Some((cluster, namespace)) = placement {
+        crate::kubernetes_previews::remove_namespace(state, &cluster, &namespace, environment)
+            .await?;
+        sqlx::query("DELETE FROM kubernetes_applications WHERE environment_id=?")
+            .bind(environment)
+            .execute(&state.db)
+            .await?;
     }
     let releases: Vec<String> =
         sqlx::query_scalar("SELECT id FROM releases WHERE environment_id=?")
