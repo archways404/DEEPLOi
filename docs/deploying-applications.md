@@ -164,10 +164,39 @@ continues to request a separate read-only token.
 
 For each tracked preview commit, **DEPLj Kubernetes preview** reports review
 preparation, approval or deployment wait, rollout, and the final result.
-Check details link to DEPLj. Kubernetes preview services are internal, so the
-check does not publish an application URL. Retries update the same check.
+Check details link to DEPLj. Kubernetes preview services are internal by default. When an HTTPS preview is configured and ready, the check includes its URL. Retries update the same check.
 Delivery is retried separately from the preview job. Review delivery errors in
 the DEPLj worker logs. [GitHub Checks API](https://docs.github.com/en/rest/checks/runs)
+
+### Share HTTPS preview links
+
+For trusted same-repository preview authors, an installation owner can opt
+selected sources into public HTTPS previews. The Local k3s cluster needs a
+reachable Kubernetes ingress controller, a configured IngressClass, and
+cert-manager with a working ClusterIssuer. Configure wildcard DNS for the chosen
+preview subdomain to point to the ingress controller. Use a controller whose
+pods run in a dedicated namespace and are subject to the cluster network policy.
+
+Pass these settings to the DEPLj service in Compose or Portainer.
+
+```dotenv
+DEPLJ_PREVIEW_HTTPS_PROJECTS=<source-id-from-its-DEPLj-URL>
+DEPLJ_PREVIEW_HTTPS_DOMAIN=preview.example.com
+DEPLJ_PREVIEW_HTTPS_CLASS=traefik
+DEPLJ_PREVIEW_HTTPS_CONTROLLER_NAMESPACE=ingress
+DEPLJ_PREVIEW_HTTPS_ISSUER=preview-issuer
+DEPLJ_PREVIEW_HTTPS_ENDPOINT=web:http
+```
+
+The project list accepts comma-separated source IDs and defaults to empty. The
+endpoint selects a stateless component and its named internal HTTP port from
+the source manifest. The generated plan shows the Ingress and policy allowing
+that port from the controller namespace. The hostname uses the unique preview
+namespace under the configured domain. DEPLj publishes the link in the source
+and the GitHub check after the rollout and certificate are ready. Namespace
+cleanup removes the route and certificate when the preview expires or closes.
+Expire existing previews before changing HTTPS settings for that source.
+See the [cert-manager ingress setup](https://cert-manager.io/docs/usage/ingress/).
 
 ## Kubernetes
 

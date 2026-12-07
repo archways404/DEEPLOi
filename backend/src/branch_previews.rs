@@ -75,6 +75,9 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
                 r.id release_id,r.status release_status,s.host_address,s.host_port,
                 b.pull_request_number,b.preview_sha,a.status application_status,applied.resolved_sha application_sha,
                 a.last_error application_error,
+                CASE WHEN a.status='ready' AND apply_job.status='succeeded' AND applied.resolved_sha=b.preview_sha
+                     AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL
+                     THEN json_extract(a.observed_state_json,'$.preview_url') END preview_url,
                 CASE WHEN a.status='failed' AND apply_job.status='failed' AND apply_job.job_type='cluster.application.apply'
                      AND applied.requested_sha=b.preview_sha AND applied.resolved_sha=b.preview_sha
                      THEN a.job_id END failed_application_job_id,
@@ -105,6 +108,7 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
         "pull_request_number":r.get::<Option<i64>,_>("pull_request_number"),"application_status":r.get::<Option<String>,_>("application_status"),
         "preview_sha":r.get::<Option<String>,_>("preview_sha"),
         "application_error":r.get::<Option<String>,_>("application_error"),
+        "preview_url":r.get::<Option<String>,_>("preview_url"),
         "failed_application_job_id":r.get::<Option<String>,_>("failed_application_job_id"),
         "application_sha":r.get::<Option<String>,_>("application_sha"),
         "review_job_id":r.get::<Option<String>,_>("review_job_id"),

@@ -53,12 +53,13 @@ struct Check {
     clone_url: String,
     check_id: Option<i64>,
     desired_state: String,
+    preview_url: Option<String>,
 }
 
 async fn sync(state: &AppState) -> Result<()> {
     // Match the exact reviewed SHA. A previously ready deployment cannot complete a newer check.
     let checks = sqlx::query_as::<_, Check>("WITH desired AS (
-        SELECT c.*, CASE
+        SELECT c.*, json_extract(a.observed_state_json,'$.preview_url') preview_url, CASE
             WHEN b.environment_id IS NULL OR b.preview_sha<>c.sha OR b.expires_at<=unixepoch()
                 OR b.cleanup_job_id IS NOT NULL THEN 'expired'
             WHEN a.status='ready' AND apply.status='succeeded' THEN 'ready'
@@ -114,6 +115,17 @@ async fn publish(state: &AppState, check: &Check) -> Result<i64> {
         "GitHub App repository changed"
     );
     let mut payload = check_payload(&check.desired_state);
+    if check.desired_state == "ready"
+        && let Some(url) = check
+            .preview_url
+            .as_deref()
+            .filter(|url| url.starts_with("https://"))
+    {
+        payload["output"]["summary"] = json!(format!(
+            "[Open the HTTPS preview]({url}). Open DEPLj to inspect or retry it."
+        ));
+    }
+
     let public = state.effective_public_url().await;
     if let Ok(mut url) = reqwest::Url::parse(&public) {
         url.set_path("/clusters");

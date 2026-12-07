@@ -884,6 +884,33 @@ test('a source configures signed branch previews and requests cleanup', async ({
   await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveCount(0)
 })
 
+test('a ready HTTPS preview shares its link until expiry', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+    id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+  } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  const sha = 'a'.repeat(40)
+  const url = 'https://deplj-pr-test.preview.example.test'
+  let expiring = false
+  await page.route('**/api/projects/project-1/branch-previews', (route) => route.fulfill({ json: {
+    items: [{ id: 'preview-id', branch: 'preview/card', pull_request_number: 14, expiring,
+      expires_at: 1893456000, preview_sha: sha, application_sha: sha, application_status: 'ready',
+      preview_url: url }],
+  } }))
+  await page.goto('/projects/project-1/environments')
+  await page.getByText('Branch previews', { exact: true }).click()
+  const link = page.getByRole('link', { name: 'Open HTTPS preview' })
+  await expect(link).toHaveAttribute('href', url)
+  expiring = true
+  await page.reload()
+  const details = page.locator('details').filter({ has: page.getByText('Branch previews', { exact: true }) })
+  if ((await details.getAttribute('open')) === null) await page.getByText('Branch previews', { exact: true }).click()
+  await expect(page.getByText('Expiring', { exact: true })).toBeVisible()
+  await expect(link).toHaveCount(0)
+})
+
 test('a running Kubernetes preview can retry its latest failed commit review', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
