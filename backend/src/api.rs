@@ -50,6 +50,7 @@ use crate::{
 mod approval_flags;
 mod changelog;
 mod checkgate;
+mod compose_review;
 mod deployment_approvals;
 mod deployment_smoke;
 pub(crate) mod github_app;
@@ -72,6 +73,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/me", get(me))
         .merge(project_access::routes())
         .merge(checkgate::routes())
+        .merge(compose_review::routes())
         .merge(release_comparison::routes())
         .merge(deployment_approvals::routes())
         .merge(deployment_smoke::routes())
