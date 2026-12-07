@@ -41,6 +41,7 @@ export const router = createBrowserRouter([
           { path: '/projects', lazy: page(pages.projects, 'ProjectsPage') },
           { path: '/projects/groups/:groupId', lazy: page(pages.projectGroups, 'ProjectGroupPage') },
           { path: '/projects/import', lazy: page(pages.projects, 'ImportProjectPage') },
+          { path: '/sample-deployment', lazy: page(pages.projects, 'ImportProjectPage', { sampleFlow: true }) },
           {
             path: '/projects/:projectId',
             element: <ProjectLayout />,

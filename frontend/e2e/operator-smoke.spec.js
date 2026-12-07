@@ -194,6 +194,82 @@ test('a fresh workspace offers guided deployment', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Deploy your first app' })).toBeVisible()
 })
 
+test('a fresh workspace deploys the reviewed sample and shows only its active endpoint', async ({ page }) => {
+  await mockDashboard(page)
+  const digest = 'b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e'
+  const image = `docker.io/nginxinc/nginx-unprivileged@sha256:${digest}`
+  const strategy = { kind: 'image', image, runtime_port: 8080 }
+  const project = { id: 'sample', name: 'Nginx sample', slug: 'nginx-sample', repository: { provider: 'oci' }, source_strategy: strategy }
+  let status = 'ready'
+  await page.route('**/api/dashboard', (route) => route.fulfill({ json: {
+    counts: { projects: 0, active_deployments: 0, failed_jobs: 0, connected_clusters: 0 },
+    recent_releases: [],
+  } }))
+  await page.route('**/api/projects', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toMatchObject({
+      name: 'Nginx sample',
+      source_strategy: strategy,
+      initial_environment: { slug: 'sample', branch_pattern: 'image', trigger_mode: 'manual', auto_deploy: false, health_path: '/' },
+    })
+    return route.fulfill({ status: 201, json: { ...project, initial_environment_id: 'sample-env' } })
+  })
+  await page.route('**/api/projects/sample', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/projects/sample/environments', (route) => route.fulfill({
+    json: { items: [{ id: 'sample-env', name: 'Sample', runtime_engine: 'docker' }] },
+  }))
+  await page.route('**/api/projects/sample/releases', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: [] } })
+    expect(route.request().postDataJSON()).toMatchObject({ environment_id: 'sample-env', commit_sha: digest })
+    return route.fulfill({ status: 202, json: { id: 'release-sample' } })
+  })
+  await page.route('**/api/releases/release-sample', (route) => route.fulfill({ json: {
+    release: { id: 'release-sample', commit_sha: digest, status, image_source: true, environment_name: 'Sample' },
+    events: [], jobs: [], job_events: [],
+  } }))
+  await page.route('**/api/releases/release-sample/comparison', (route) => route.fulfill({ json: {} }))
+  await page.route('**/api/releases/release-sample/promote', (route) => {
+    expect(route.request().method()).toBe('POST')
+    status = 'active'
+    return route.fulfill({ status: 202, json: { job_id: 'promotion' } })
+  })
+  await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [
+    { id: 'unrelated', release_id: 'other', active: true },
+    { id: 'sample-live', release_id: 'release-sample', active: true },
+  ] } }))
+  await page.route('**/api/deployments/sample-live', (route) => route.fulfill({ json: {
+    services: [{ name: 'app', host_address: '192.0.2.10', host_port: 22001 }],
+  } }))
+
+  await page.goto('/dashboard')
+  await page.getByRole('link', { name: 'Try a sample app' }).click()
+  await expect(page.getByRole('heading', { name: 'Review import' })).toBeVisible()
+  await expect(page.getByText('Readiness path')).toBeVisible()
+  await page.getByRole('button', { name: 'Import sample app' }).click()
+  await page.getByRole('button', { name: 'Queue sample deployment' }).click()
+  await expect(page.getByRole('link', { name: 'Open sample app' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Promote', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Open sample app' })).toHaveAttribute('href', 'http://192.0.2.10:22001/')
+})
+
+test('the public sample walkthrough simulates readiness and promotion without an API write', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, public_demo: true, demo_mode: true } }))
+  await page.goto('/dashboard')
+  const writes = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/api/') && path !== '/api/demo/session' && request.method() !== 'GET') writes.push(path)
+  })
+  await page.getByRole('link', { name: 'Try a sample app' }).click()
+  await expect(page.getByRole('heading', { name: 'Review import' })).toBeVisible()
+  await page.getByRole('button', { name: 'Simulate readiness check' }).click()
+  await expect(page.getByText('Simulated readiness check passed.')).toBeVisible()
+  await page.getByRole('button', { name: 'Simulate promotion' }).click()
+  await expect(page.getByText('Simulated deployment is active.')).toBeVisible()
+  expect(writes).toEqual([])
+})
+
 test('the deployment guide pins the branch of the chosen environment', async ({ page }) => {
   await mockDashboard(page)
   const commit = 'a'.repeat(40)
