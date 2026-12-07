@@ -128,6 +128,21 @@ to the events delivered to the source's [signed GitHub webhook](#connect-github-
 Use a separate Local k3s installation for previews when PR authors are
 outside the group you trust to run workloads on that host.
 
+### Publish Kubernetes preview checks to GitHub
+
+Install a repository-scoped GitHub App with **Contents: read** and
+**Checks: read and write**, connect it to the source, and set
+`DEPLJ_GITHUB_PREVIEW_CHECKS=true` on the DEPLj service. Existing GitHub App
+installations may need to approve the new permission in GitHub. Source checkout
+continues to request a separate read-only token.
+
+For each tracked preview commit, **DEPLj Kubernetes preview** reports review
+preparation, approval or deployment wait, rollout, and the final result.
+Check details link to DEPLj. Kubernetes preview services are internal, so the
+check does not publish an application URL. Retries update the same check.
+Delivery is retried separately from the preview job. Review delivery errors in
+the DEPLj worker logs. [GitHub Checks API](https://docs.github.com/en/rest/checks/runs)
+
 ## Kubernetes
 
 Connect an existing cluster in **Kubernetes** or open the local k3s preview from the connection flow. The [self-hosting guide](self-hosting.md#connect-kubernetes) describes the kubeconfig requirements. Choose a dedicated non-system namespace for each environment.

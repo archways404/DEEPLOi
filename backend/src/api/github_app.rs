@@ -111,17 +111,32 @@ impl Connection {
     }
 
     pub(crate) async fn token(&self, state: &AppState) -> Result<Zeroizing<String>> {
+        self.repository_token(state, json!({"contents":"read"}))
+            .await
+    }
+
+    async fn repository_token(
+        &self,
+        state: &AppState,
+        permissions: Value,
+    ) -> Result<Zeroizing<String>> {
         #[derive(Deserialize)]
         struct AccessToken {
             token: String,
         }
         let jwt = app_jwt(self.installation.app_id, &self.private_key)?;
-        let response = state.http
-            .post(format!("https://api.github.com/app/installations/{}/access_tokens", self.installation.installation_id))
+        let response = state
+            .http
+            .post(format!(
+                "https://api.github.com/app/installations/{}/access_tokens",
+                self.installation.installation_id
+            ))
             .bearer_auth(jwt.as_str())
             .header("Accept", "application/vnd.github+json")
-            .json(&json!({"repositories":[self.installation.repository],"permissions":{"contents":"read"}}))
-            .send().await.context("GitHub App token exchange is unavailable")?;
+            .json(&json!({"repositories":[self.installation.repository],"permissions":permissions}))
+            .send()
+            .await
+            .context("GitHub App token exchange is unavailable")?;
         ensure!(
             response.status() == StatusCode::CREATED,
             "GitHub App installation rejected the repository token request"
@@ -131,6 +146,69 @@ impl Connection {
             .await
             .context("Invalid GitHub App token response")?;
         Ok(Zeroizing::new(body.token))
+    }
+
+    pub(crate) async fn publish_preview_check(
+        &self,
+        state: &AppState,
+        sha: &str,
+        external_id: &str,
+        check_id: Option<i64>,
+        mut payload: Value,
+    ) -> Result<i64> {
+        const NAME: &str = "DEPLj Kubernetes preview";
+        let token = self
+            .repository_token(state, json!({"checks":"write"}))
+            .await?;
+        let repo = format!(
+            "https://api.github.com/repos/{}/{}",
+            self.installation.owner, self.installation.repository
+        );
+        let auth = |request: reqwest::RequestBuilder| {
+            request
+                .bearer_auth(token.as_str())
+                .header("Accept", "application/vnd.github+json")
+        };
+        let check_id = match check_id {
+            Some(id) => Some(id),
+            None => {
+                let response = auth(state.http.get(format!("{repo}/commits/{sha}/check-runs")))
+                    .query(&[("check_name", NAME), ("filter", "all"), ("per_page", "100")])
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Value>()
+                    .await?;
+                response["check_runs"]
+                    .as_array()
+                    .context("Invalid GitHub Checks response")?
+                    .iter()
+                    .find(|check| {
+                        check["external_id"] == external_id
+                            && check["app"]["id"].as_u64() == Some(self.installation.app_id)
+                    })
+                    .and_then(|check| check["id"].as_i64())
+            }
+        };
+        payload["name"] = json!(NAME);
+        payload["external_id"] = json!(external_id);
+        let request = match check_id {
+            Some(id) => state.http.patch(format!("{repo}/check-runs/{id}")),
+            None => {
+                payload["head_sha"] = json!(sha);
+                state.http.post(format!("{repo}/check-runs"))
+            }
+        };
+        let response = auth(request)
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        response["id"]
+            .as_i64()
+            .context("GitHub did not return a check ID")
     }
 
     pub(super) async fn repository(&self, state: &AppState) -> Result<GitHubRepository> {
