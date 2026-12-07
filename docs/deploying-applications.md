@@ -100,7 +100,7 @@ services before deploying from a reviewed repository.
 
 The review reads the supplied document. Portainer and running workloads stay
 untouched. Review included files, host-dependent interpolation, and external
-storage arrangements on the source host before moving traffic.
+storage arrangements on the source host before moving traffic. See the [Portainer migration walkthrough](portainer-migration.md) for a parallel deployment, data cutover, and rollback.
 
 ### Preview a branch
 
