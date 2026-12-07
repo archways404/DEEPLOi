@@ -142,29 +142,33 @@ const strategyOptions = [
   },
 ];
 
-export function ImportProjectPage() {
+const sampleImage = "docker.io/nginxinc/nginx-unprivileged@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e";
+const samplePort = 8080;
+
+export function ImportProjectPage({ sampleFlow = false }) {
   const { bootstrap } = useAuth();
   const publicDemo = Boolean(bootstrap?.public_demo);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const guided = !publicDemo && searchParams.get("guide") === "true";
+  const guided = sampleFlow || (!publicDemo && searchParams.get("guide") === "true");
   const requestedStrategy = searchParams.get("strategy");
-  const groupId = searchParams.get("group");
+  const groupId = sampleFlow ? null : searchParams.get("group");
   const group = useQuery({ queryKey: ["project-groups", groupId], queryFn: () => queries.projectGroup(groupId), enabled: Boolean(groupId) });
   const client = useQueryClient();
-  const [step, setStep] = useState(1);
+  const [step, setStep] = useState(sampleFlow ? 4 : 1);
+  const [simulation, setSimulation] = useState(null);
   const [form, setForm] = useState({
-    name: "",
-    slug: "",
+    name: sampleFlow ? "Nginx sample" : "",
+    slug: sampleFlow ? "nginx-sample" : "",
     owner: "",
     repository: "",
     clone_url: "",
     default_branch: "main",
-    strategy: strategyOptions.some((option) => option.value === requestedStrategy) ? requestedStrategy : "dockerfile",
-    image: "",
+    strategy: sampleFlow ? "image" : strategyOptions.find((option) => option.value === requestedStrategy)?.value || "dockerfile",
+    image: sampleFlow ? sampleImage : "",
     dockerfile: "Dockerfile",
     context: ".",
-    runtime_port: "3000",
+    runtime_port: sampleFlow ? String(samplePort) : "3000",
     compose_file: "compose.yaml",
     compose_service: "app",
     builder_image: "node:24-alpine",
@@ -172,8 +176,8 @@ export function ImportProjectPage() {
     workdir: ".",
     build_command: "npm ci && npm run build",
     start_command: "npm start",
-    environment_name: "Production",
-    environment_slug: "production",
+    environment_name: sampleFlow ? "Sample" : "Production",
+    environment_slug: sampleFlow ? "sample" : "production",
     branch_pattern: "main",
     cluster_id: "",
     kubernetes_namespace: null,
@@ -185,6 +189,7 @@ export function ImportProjectPage() {
   const [showRepositories, setShowRepositories] = useState(false);
   const kubernetes = form.strategy === "kubernetes";
   const imageSource = form.strategy === "image";
+  const sample = sampleFlow && imageSource && form.image.trim() === sampleImage && Number(form.runtime_port) === samplePort;
   const clusterQuery = useQuery({ queryKey: ["clusters"], queryFn: queries.clusters, enabled: kubernetes });
   const integrations = useQuery({ queryKey: ["integrations"], queryFn: queries.integrations, enabled: !publicDemo && !imageSource && step === 1 });
   const githubAccounts = (integrations.data?.items || []).filter((item) => item.kind === "github");
@@ -298,6 +303,7 @@ export function ImportProjectPage() {
             trigger_mode: imageSource ? "manual" : "push",
             auto_deploy: !kubernetes && !imageSource && form.environment_slug !== "production",
             approval_required: kubernetes || form.environment_slug === "production",
+            ...(sample ? { health_path: "/" } : {}),
             ...(kubernetes ? { runtime_engine: "kubernetes", cluster_id: clusterId, kubernetes_namespace: namespace } : {}),
           },
         },
@@ -309,7 +315,7 @@ export function ImportProjectPage() {
       void client.invalidateQueries({ queryKey: ["dashboard"] });
       void client.invalidateQueries({ queryKey: ["environments"] });
       if (guided && project.initial_environment_id) {
-        navigate(firstDeploymentPath(project.id, "environments", project.initial_environment_id));
+        navigate(firstDeploymentPath(project.id, sample ? "releases" : "environments", project.initial_environment_id) + (sample ? "&sample=true" : ""));
       } else if (kubernetes) {
         navigate(`/clusters?plan=true&environment=${encodeURIComponent(project.initial_environment_id)}`);
       } else {
@@ -619,7 +625,7 @@ export function ImportProjectPage() {
                 />
                 <Review
                   label="Environment"
-                  value={`${form.environment_name} from ${form.branch_pattern}`}
+                  value={imageSource ? form.environment_name : `${form.environment_name} from ${form.branch_pattern}`}
                   icon={Settings2}
                 />
                 {kubernetes ? <>
@@ -627,20 +633,30 @@ export function ImportProjectPage() {
                   <Review label="Manifest namespace" value={namespace} icon={Boxes} />
                   <Review label="Manifest application name" value={form.slug} icon={FileCode2} />
                 </> : <Review label="Container port" value={form.runtime_port} icon={NetworkIcon} />}
+                {sample && <Review label="Readiness path" value="/" icon={CheckCircle2} />}
               </div>
+              {sample && <p className="text-sm text-muted">{publicDemo
+                ? "This walkthrough simulates the readiness check and promotion in this tab."
+                : "DEPLj will check the sample on the local Docker host before you promote it."}</p>}
+              {simulation && <p role="status" className="text-sm font-semibold text-success">{simulation === "ready"
+                ? "Simulated readiness check passed." : "Simulated deployment is active. Nginx served its welcome page."}</p>}
             </div>
           )}
-          <div className="mt-8 flex justify-between gap-3">
-            <Button
+          <div className="mt-8 flex flex-wrap justify-between gap-3">
+            {publicDemo && sampleFlow ? <Link to="/dashboard" className={guideLink}>Back to Overview</Link> : <Button
               variant="secondary"
               disabled={step === 1 || mutation.isPending}
               onClick={() => setStep((current) => current - 1)}
             >
               Back
-            </Button>
+            </Button>}
             {step < 4 ? (
               <Button onClick={next}>
                 Continue <ArrowRight className="size-4" />
+              </Button>
+            ) : publicDemo && sampleFlow ? (
+              <Button onClick={() => setSimulation(simulation === "ready" ? "active" : "ready")}>
+                {simulation === "ready" ? "Simulate promotion" : simulation === "active" ? "Run simulation again" : "Simulate readiness check"}
               </Button>
             ) : (
               <Button
@@ -648,7 +664,7 @@ export function ImportProjectPage() {
                 disabled={kubernetes && !placementReady}
                 onClick={() => mutation.mutate()}
               >
-                Import source
+                {sample ? "Import sample app" : "Import source"}
               </Button>
             )}
           </div>
@@ -1329,6 +1345,8 @@ export function ReleasesPage() {
   const imageDigest = project.source_strategy?.kind === "image"
     ? project.source_strategy.image.split("@sha256:")[1] || ""
     : "";
+  const sample = guided && params.get("sample") === "true" && project.source_strategy?.image === sampleImage
+    && project.source_strategy?.runtime_port === samplePort;
   const client = useQueryClient();
   const envs = useQuery({
     queryKey: ["environments", project.id],
@@ -1342,15 +1360,15 @@ export function ReleasesPage() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ environment_id: "", commit_sha: "" });
   const mutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (revision = form) =>
       api(`/projects/${project.id}/releases`, {
         method: "POST",
-        body: { ...form, commit_sha: form.commit_sha.trim(), ref_name: "manual", trigger_kind: "manual" },
+        body: { ...revision, commit_sha: revision.commit_sha.trim(), ref_name: "manual", trigger_kind: "manual" },
       }),
     onSuccess: ({ id }) => {
       client.invalidateQueries({ queryKey: ["releases", project.id] });
       setOpen(false);
-      void navigate(`/projects/${project.id}/releases/${encodeURIComponent(id)}${guided ? "?guide=true" : ""}`);
+      void navigate(`/projects/${project.id}/releases/${encodeURIComponent(id)}${guided ? `?guide=true${sample ? "&sample=true" : ""}` : ""}`);
     },
   });
   const resolveBranch = useMutation({
@@ -1364,13 +1382,17 @@ export function ReleasesPage() {
   const dockerEnvironments = envs.data.items.filter((environment) => environment.runtime_engine !== "kubernetes");
   const kubernetesEnvironments = envs.data.items.filter((environment) => environment.runtime_engine === "kubernetes");
   const selectedEnvironment = dockerEnvironments.find((environment) => environment.id === form.environment_id);
+  const guidedTarget = guided && dockerEnvironments.find((environment) => environment.id === params.get("environment"));
   const validRevision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(form.commit_sha.trim());
   return (
     <div>
-      {guided && dockerEnvironments.some((environment) => environment.id === params.get("environment")) &&
-        <FirstDeploymentStep title="Review and queue the first release">
-          Queue the pinned image or select the configured branch head. Once the candidate passes readiness checks, the release page shows whether it needs approval before promotion.
-        </FirstDeploymentStep>}
+      {guidedTarget && <FirstDeploymentStep title="Review and queue the first release" actions={sample && <>
+        <Button loading={mutation.isPending} onClick={() => mutation.mutate({ environment_id: guidedTarget.id, commit_sha: imageDigest })}>Queue sample deployment</Button>
+        {mutation.error && !open && <ErrorState error={mutation.error} />}
+      </>}>
+        {sample ? `DEPLj will check the pinned Nginx image in ${guidedTarget.name}. You can promote it once it is ready.`
+          : "Queue the pinned image or select the configured branch head. Once the candidate passes readiness checks, the release page shows whether it needs approval before promotion."}
+      </FirstDeploymentStep>}
       <div className="mb-5 flex items-center justify-between">
         <div>
           <h2 className="text-xl font-semibold">Immutable releases</h2>
@@ -1380,7 +1402,7 @@ export function ReleasesPage() {
               : "Every build pins a full commit and source configuration version."}
           </p>
         </div>
-        {!publicDemo && <Button
+        {!publicDemo && !(sample && guidedTarget) && <Button
           disabled={!dockerEnvironments.length}
           onClick={() => {
             mutation.reset();
@@ -1543,6 +1565,25 @@ function ReleaseEnvironmentReview({ environment, projectId }) {
   </section>;
 }
 
+function SampleEndpoint({ releaseId }) {
+  const deployments = useQuery({ queryKey: ["deployments"], queryFn: queries.deployments });
+  const deployment = deployments.data?.items.find((item) => item.release_id === releaseId && item.active);
+  const detail = useQuery({
+    queryKey: ["deployment", deployment?.id],
+    queryFn: () => queries.deployment(deployment.id),
+    enabled: Boolean(deployment),
+  });
+  const service = detail.data?.services.find((item) => item.name === "app" && item.host_port > 0);
+  if (!service) return null;
+  const url = `http://${service.host_address}:${service.host_port}/`;
+  return <section className="space-y-2 rounded-[var(--radius-md)] border bg-surface p-4">
+    <h2 className="font-semibold">Your sample app is running</h2>
+    <p className="text-sm text-muted">Open the Nginx welcome page from a device that can reach your Docker host.</p>
+    <a className="inline-flex min-h-10 items-center font-semibold text-accent underline" href={url} target="_blank" rel="noopener noreferrer">Open sample app</a>
+    <p className="break-all font-mono text-xs text-muted">{url}</p>
+  </section>;
+}
+
 export function ReleaseDetailPage() {
   const { bootstrap, user } = useAuth();
   const publicDemo = Boolean(bootstrap?.public_demo);
@@ -1602,6 +1643,8 @@ export function ReleaseDetailPage() {
       {!publicDemo && params.get("guide") === "true" && <FirstDeploymentStep title="Follow the deployment" actions={<Link className={guideLink} to={`/projects/${project.id}/logs`}>Open deployments and logs</Link>}>
         Follow the pipeline below. If approval is required, review the candidate and promote it when ready. Open deployments and logs to find the running app and its address.
       </FirstDeploymentStep>}
+      {!publicDemo && params.get("sample") === "true" && project.source_strategy?.image === sampleImage
+        && release.status === "active" && <SampleEndpoint releaseId={release.id} />}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-accent">

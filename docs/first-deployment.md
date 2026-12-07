@@ -2,18 +2,31 @@
 
 Use a public, digest-pinned Nginx image to verify that DEPLj can start a container, check its readiness, and promote it. The example uses Docker and works without a GitHub connection or registry credentials.
 
-Open **Overview → Deploy your first app** when you're starting from a workspace
+## Try the Nginx sample
+
+In a workspace with no active deployments, choose **Overview → Try a sample
+app**. Review the pinned image, port `8080`, and readiness path `/`. Select
+**Import sample app**, then **Queue sample deployment**. Once it is Ready,
+select **Promote**. The Active release displays **Open sample app** and the
+address on the Docker host. Open it from a device that can reach that host.
+
+The [public demo](https://deplj-demo.k14net.org) offers the same review with
+simulated readiness and promotion.
+
+## Use your own source
+
+Choose **Overview → Start deployment** when you're starting from a workspace
 with no active deployments. The guide opens the source import, then keeps your
 chosen environment selected while you configure variables and readiness.
 For a GitHub Docker source, use **Use branch head** when reviewing the release
 to fill in the commit SHA. Review the SHA before queueing. For Kubernetes,
 continue to the application planner with the assigned cluster and namespace.
 
-## Check the destination
+### Check the destination
 
 Sign in after [installing DEPLj](self-hosting.md). Open **Destinations** and check that Docker is available. If you installed the bundled stack, start **Local Docker Engine** if it is stopped. For a remote Docker host, test the connection before deploying. [Runtime placement](runtime-placement.md)
 
-## Import the image
+### Import a pinned image manually
 
 1. Open **Applications → Deploy application → Container image**.
 2. Enter `First deployment` as the project name and paste this reference into **OCI image with sha256 digest**.
@@ -25,13 +38,13 @@ Sign in after [installing DEPLj](self-hosting.md). Open **Destinations** and che
 3. Continue to **Runtime strategy**. Keep **Container image** selected and set **Container port** to `8080`.
 4. Continue and keep the **Production** environment. On **Review import**, verify the image and port, then select **Import source**.
 
-## Set the health check
+### Set the health check
 
 Open the source’s **Environments** tab. Under **Production → Readiness settings**, set **Health check path** to `/` and select **Save readiness**. The welcome page responds at `/` in this image.
 
 If you’re using a remote Docker host, also open **Configure placement** for Production and select that host as the **Docker destination**.
 
-## Queue and promote the release
+### Queue and promote the release
 
 1. Open the source’s **Releases** tab and select **Queue release**. Choose **Production**. DEPLj fills the image digest from the source.
 2. Select **Queue release** in the dialog and follow the run. When it reaches **Ready**, select **Promote** and wait for **Active**.
