@@ -7,7 +7,7 @@ import { TerminalPanelContext } from '../lib/terminal-panel'
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g')
 const STREAM_REFRESH_SECONDS = 2
 
-export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.console', compact = false, polling = false, releaseOutput, docked = false, onDock, redactionNote = 'Secrets redacted before delivery' }) {
+export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.console', compact = false, polling = false, releaseOutput, docked = false, redactionNote = 'Secrets redacted before delivery' }) {
   const openTerminal = useContext(TerminalPanelContext)
   const [snapshot, setSnapshot] = useState(null)
   const [paused, setPaused] = useState(false)
@@ -92,10 +92,8 @@ export function LiveTerminal({ initialEntries = [], streamUrl, title = 'runtime.
       <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Terminal controls">
         {openTerminal && (streamUrl || releaseOutput) && !docked && <Button type="button" variant="ghost" size="sm"
           aria-label="Dock terminal" title="Dock terminal" className="min-h-8 w-8 p-0 text-sidebar-muted hover:bg-sidebar hover:text-sidebar-foreground"
-          onClick={() => {
-            openTerminal({ title, streamUrl, releaseOutput, initialEntries: latestEntries, redactionNote })
-            onDock?.()
-          }}><PanelBottom className="size-4" aria-hidden="true" /></Button>}
+          onClick={() => openTerminal({ title, streamUrl, releaseOutput, initialEntries: latestEntries, redactionNote })}>
+          <PanelBottom className="size-4" aria-hidden="true" /></Button>}
         <Button variant="ghost" size="sm" aria-pressed={paused} onClick={togglePaused} className="text-sidebar-muted hover:bg-sidebar hover:text-sidebar-foreground">
           {paused ? <Play className="size-3.5" aria-hidden="true" /> : <Pause className="size-3.5" aria-hidden="true" />}{paused ? 'Resume' : 'Pause'}
         </Button>

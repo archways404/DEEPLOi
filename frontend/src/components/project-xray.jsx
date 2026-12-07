@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import {
@@ -26,8 +26,8 @@ import {
 import { queries } from '../lib/api'
 import { buildProjectXrayLayout } from '../lib/project-xray-layout'
 import { cn, formatTime, titleCase } from '../lib/utils'
-import { LiveTerminal } from './live-terminal'
-import { Button, Card, Dialog, EmptyState, ErrorState, Input, LoadingState, Status } from './ui'
+import { TerminalPanelContext } from '../lib/terminal-panel'
+import { Button, Card, EmptyState, ErrorState, Input, LoadingState, Status } from './ui'
 
 const KIND_ICONS = {
   Repository: GitBranch,
@@ -124,12 +124,7 @@ export function ProjectXray({ project }) {
 
 function ProjectKubernetesRuntime({ projectId }) {
   const query = useQuery({ queryKey: ['project-kubernetes', projectId], queryFn: () => queries.projectKubernetes(projectId), refetchInterval: 10_000 })
-  const [selectedPod, setSelectedPod] = useState(null)
-  const podLogs = useQuery({
-    queryKey: ['project-kubernetes-pod-logs', selectedPod?.clusterId, selectedPod?.namespace, selectedPod?.name],
-    queryFn: () => queries.clusterPodLogs(selectedPod.clusterId, selectedPod.namespace, selectedPod.name, 500),
-    enabled: Boolean(selectedPod),
-  })
+  const openTerminal = useContext(TerminalPanelContext)
 
   if (query.isLoading) return <LoadingState label="Reading project Kubernetes runtime" />
   if (query.error) return <Card id="kubernetes-runtime"><ErrorState error={query.error} retry={query.refetch} /></Card>
@@ -145,11 +140,8 @@ function ProjectKubernetesRuntime({ projectId }) {
         <div><div className="flex items-center gap-2"><Boxes className="size-4 text-accent" aria-hidden="true" /><h2 id="project-kubernetes-title" className="font-semibold">Project Kubernetes</h2><span className="rounded-full bg-info-soft px-2 py-1 font-mono text-[0.625rem] font-semibold text-info">LIVE</span></div><p className="mt-1 max-w-[75ch] text-xs leading-5 text-muted">Only this project’s assigned namespaces are shown. Inspect replica placement and bounded pod output without leaving the project.</p></div>
         <div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[0.6875rem] text-muted">{healthyPods}/{pods} pods ready · {workloads} workloads</span><Button variant="secondary" size="sm" loading={query.isFetching} onClick={() => query.refetch()}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh</Button></div>
       </div>
-      <div className="divide-y">{items.map((item) => <ProjectKubernetesEnvironment key={item.environment.id} item={item} onInspect={(pod) => setSelectedPod({ ...pod, clusterId: item.cluster.id, clusterName: item.cluster.name, environmentName: item.environment.name, namespace: item.namespace })} />)}</div>
+      <div className="divide-y">{items.map((item) => <ProjectKubernetesEnvironment key={item.environment.id} item={item} onInspect={(pod) => openTerminal({ pod: { ...pod, clusterId: item.cluster.id, namespace: item.namespace } })} />)}</div>
     </Card>
-    <Dialog open={Boolean(selectedPod)} onClose={() => setSelectedPod(null)} title="Inspect project pod" description={selectedPod ? `${selectedPod.environmentName} · ${selectedPod.namespace}/${selectedPod.name} · ${selectedPod.clusterName}` : 'Read bounded pod output.'} size="lg" actions={<Button variant="secondary" onClick={() => setSelectedPod(null)}>Close</Button>}>
-      {podLogs.isLoading ? <LoadingState label="Reading pod logs" /> : podLogs.error ? <ErrorState error={podLogs.error} retry={podLogs.refetch} /> : selectedPod && podLogs.data && <div className="grid gap-4"><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-3"><div><dt className="text-muted">Workload</dt><dd className="mt-1 font-mono font-semibold">{selectedPod.workload_kind} / {selectedPod.workload}</dd></div><div><dt className="text-muted">Node</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.node || selectedPod.node || 'Pending'}</dd></div><div><dt className="text-muted">Containers</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.containers?.join(', ') || 'Unavailable'}</dd></div></dl><LiveTerminal onDock={() => setSelectedPod(null)} title={`kubernetes.${selectedPod.namespace}.${selectedPod.name}`} initialEntries={podLogs.data.items || []} streamUrl={`/api/clusters/${encodeURIComponent(selectedPod.clusterId)}/pods/${encodeURIComponent(selectedPod.namespace)}/${encodeURIComponent(selectedPod.name)}/logs/events?tail=500`} redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" /></div>}
-    </Dialog>
   </section>
 }
 
