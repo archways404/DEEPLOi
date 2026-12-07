@@ -1686,11 +1686,14 @@ export function ReleaseDetailPage() {
           )}
         </div>
       </div>
-      {release.status === "ready" && <ReleaseComparison id={release.id} />}
+      {release.status === "ready" && <ReleaseComparison id={release.id} expanded approval={
+        release.approval_rejected ? "Deployment rejected." : release.approval_expired ? "Deployment approval expired."
+          : release.required_reviewers > 0 ? `${release.approval_count} of ${release.required_reviewers} deployment approvals recorded`
+            : "Ready for manual promotion"
+      } />}
       <CheckGateReview environmentId={release.environment_id} connection={release.checkgate} />
-      {release.status === "ready" && (release.required_reviewers > 0 || release.approval_rejected) && (
+      {release.status === "ready" && release.group_id && (release.required_reviewers > 0 || release.approval_rejected) && (
         <Card className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm">{release.approval_rejected ? "Deployment rejected." : release.approval_expired ? "Deployment approval expired." : `${release.approval_count} of ${release.required_reviewers} deployment approvals recorded`}</p>
           {release.group_id && <Link className="text-sm font-semibold text-accent-strong underline" to={`/projects/groups/${release.group_id}#project-releases`}>Open project approvals</Link>}
         </Card>
       )}
