@@ -1,101 +1,73 @@
-# 1.0.0 release checklist
+# Release checklist
 
-This checklist governs the initial DEPLj Connect release. The planned public candidate is `1.0.0-rc.1`. DEPLj Full remains a [separate preview](deplj-full.md).
+Start with the candidate commit on `dev`. In the `dev` → `main` pull request,
+fill in `Release version:` and summarize the changes operators will see.
+The release workflow publishes the version from that field after merge.
+Read the [development guide](development.md) for branch and changelog conventions.
 
-See the [2.0.0 release guide](v2-release.md) for the next stable release.
+## Before merging
 
-## Release candidate status
+- [ ] Record the candidate commit, scope, and passing backend, frontend,
+  browser, and image checks. Resolve regressions from the previous release.
+- [ ] On a clean Docker Standalone host, deploy with the documented Portainer
+  or Compose settings. Claim the owner and run **Try a sample app** through
+  readiness and promotion. Fetch the endpoint shown on the release.
+- [ ] Upgrade a copy of the previous stable installation with its original
+  data volume and master key. Check that the owner, deployment history,
+  variables, and one saved credential still work. Confirm active workloads
+  survive the control-plane restart.
+- [ ] Recover the control plane from an encrypted off-host copy into a new
+  volume. Sign in, verify the expected data, and inspect a retained workload.
+  If the release changes k3s storage, also restore a PVC and read a known
+  marker from a new pod. [Control-plane recovery](control-plane-recovery.md)
+  and [Local k3s recovery](local-k3s-recovery.md).
+- [ ] For deployment changes, run the affected live gates. For OCI promotion,
+  verify matching platform manifests on source and target and a rejected
+  mismatch before the target starts. For public Kubernetes previews, run
+  the HTTPS gate below.
+- [ ] Update `CHANGELOG.md` and the guides that changed. Record the setup,
+  version, and outcome of each live gate in the release PR. Mark follow-up
+  checks explicitly.
 
-Historical checks below record evidence from earlier candidates. The Linux AMD64 and ARM64 Kubernetes acceptance noted below ran on `36a0665`. Before tagging stable, capture fresh evidence on one clean release commit.
+Use disposable data and destinations. To publish a development image, open
+**Actions → Release image → Run workflow**, select `dev`, and record the
+exact development tag and digest. A local build can provide pre-merge evidence
+when the development image has not been published.
 
-- [ ] Build the final Linux AMD64 and ARM64 images from that commit. Record the commit and each image digest.
-- [ ] Run the required live acceptance on the final images, including fresh owner setup, an upgrade from pre-variable-scope data, and a clean-volume restore with the matching master key.
-- [ ] Deploy a real Docker or Compose workload on the final build and verify project defaults, branch values, environment overrides, and preservation of prior release snapshots.
-- [ ] Repeat the dependency and repository checks on the exact build and align the changelog, install documentation, image references, and release notes.
-- [ ] Record the registry platform list from a successful run. The workflow builds and smoke-tests Linux AMD64 and ARM64 separately before publishing the combined manifest.
+### Public HTTPS preview gate
 
-The [release workflow](../.github/workflows/release.yml) publishes the version specified in a `dev` to `main` pull request after merge. Version tags such as `v1.0.0-rc.1` also trigger publishing. Mark the stable release ready once the required checks pass on its exact commit.
+Use a disposable Local k3s installation, a test repository with a trusted
+same-repository PR, and a delegated DNS zone pointing at your test ingress.
+Configure the ingress class, cert-manager ClusterIssuer, and exact preview
+source using the [HTTPS setup guide](deploying-applications.md#share-https-preview-links).
 
-To publish a development image, open **Actions → Release image → Run workflow**, select the `dev` branch, and run it. The manual trigger becomes available once the workflow change reaches `main`. The workflow runs verification before publishing the exact development version. It advances `:dev` only if the tested commit is still at the tip of `dev`.
+1. Send the signed GitHub PR event. Verify the review is pinned to the PR
+   head commit, apply it, and wait for the public URL on the preview.
+2. From a separate client on the public network, resolve the returned hostname
+   and fetch it using ordinary system trust. Check that the response contains
+   the fixture content. Save the hostname, certificate issuer and expiry, and
+   the HTTP result. For example, with `PREVIEW_URL` set to the URL from DEPLj:
 
-PR checks still run when a pull request opens or changes. When a new commit starts another run on the same PR, CI cancels the superseded run.
+   ```sh
+   curl --fail --show-error --max-time 20 "$PREVIEW_URL"
+   ```
 
-## Automated gates
+3. Close the PR or wait for expiry. Verify the preview row, namespace,
+   ingress, and certificate are gone and the HTTPS URL stops serving the
+   fixture. Record GitHub Checks delivery if the test uses that integration.
 
-- [x] `cargo fmt --all -- --check`
-- [x] `cargo clippy --workspace --all-targets -- -D warnings`
-- [x] `cargo test --workspace`
-- [x] `npm ci`, `npm run lint`, `npm test`, `npm run test:e2e`, and `npm run build`
-- [x] Production image builds from the exact release-candidate commit with locked dependencies and immutable base-image references; local release verification is repeated after the version commit and before tagging.
-- [x] Dependency audit and repository security scan have no unresolved release-blocking finding. The release evidence records the two unmaintained/no-fix RustSec warnings separately.
-- [x] All four shipped Compose definitions pass `docker compose config` with release values supplied.
+A private-CA run can prove ingress, certificate readiness, and cleanup locally.
+Record public DNS and public certificate validation separately.
 
-## Disposable Linux Docker acceptance
+## After publishing
 
-- [x] `deplj-host-helper preflight` is non-mutating, fail-closed, and versioned; unit tests cover a supported clean host, resource/conflict/port rejection, warnings, and exact port matching. The compiled target pins the official k3s `v1.37.2+k3s1` Linux-amd64 URL and SHA-256. This is foundation evidence only and does not make DEPLj Full a released installer.
-- [x] Managed-cluster ownership requires a helper lifecycle record containing the installed artifact identity, lifecycle/configuration/operation state, backup evidence, and upgrade target. Database/API tests reject forged ownership and ordinary edit/disconnect, while the UI exposes lifecycle/backup status and disables the external disconnect path. The authenticated registration endpoint is the only writer that promotes a staged helper lifecycle to managed ownership.
-- [x] The root-owned host helper has a fixed local Unix socket, root-owned UID allowlist, kernel peer-credential authentication, 16 KiB request bound, and exact `deplj.host.v1` schema. Its typed `status`, `preflight`, and `plan_install` operations are non-mutating; the three staged mutating operations require confirmations bound to their plan/operation identities. Protocol tests reject arbitrary operations, arguments, extra fields, invalid identities, oversized requests, and version mismatches. Remaining lifecycle operations stay release-blocked.
-- [x] The helper renders a non-mutating, content-addressed managed-k3s install plan from validated node identity/address plus a fresh preflight. The plan enumerates only typed pinned-download, directory, file, and service actions; preserves preflight blockers; exposes exact config/unit bodies and hashes; and requires API, node, scheduling, DNS, storage, metrics, and least-privilege credential probes. Only the separately confirmed bootstrap may execute its first six stages.
-- [x] The managed-host operation journal persists immutable plan/artifact identity and ten ordered install stages before execution. Atomic Linux publication, fsync, bounded reads, canonical IDs, fixed failure codes, restart interruption, sequential transitions, and contradictory-state rejection have unit coverage. Confirmed helper operations now journal preflight through credential issuance and intentionally leave control-plane registration pending.
-- [x] The pinned artifact store streams with declared and observed 256 MiB limits, restricts redirects to GitHub release hosts, hashes before publication, removes partial failures, cannot overwrite an existing path, atomically hard-links and syncs verified content, and rehashes before reuse. Fixture tests cover success/reuse, byte overflow, stream failure, digest mismatch, path escape, redirect hosts, and an existing untrusted file. The confirmed bootstrap invokes it and verifies the artifact again before fixed-path publication.
-- [x] The first mutating bootstrap accepts no command, path, or environment input. It requires `install:<plan-id>`, recomputes preflight and the content-addressed plan, refuses all existing destinations, writes through same-directory staging, uses only fixed service-manager arguments, records classified failures, and returns `complete: false` until the remaining acceptance contract exists.
-- [x] A separately confirmed `verify_install` resumes only the matching journal at its API stage, verifies the active service, exact server version, and Ready node, then uses a digest-pinned official Kubernetes test image to prove scheduling, DNS, local-path PVC evidence across pod replacement, Metrics API data, and disposable-namespace cleanup. Probe output is bounded, no user command/path enters the executor, and credentials/registration remain visibly pending.
-- [x] `provision_credentials` binds operation, plan, and cluster identities; applies only fixed RBAC; requires read-only discovery/system-namespace access and denied node-delete/cross-namespace-secret probes; and returns an embedded credential only over the authenticated socket. It is absent from the diagnostic CLI and never writes token material to its journal, log, or filesystem. Per-project authority is added only through the separately reviewed namespace grant.
-- [x] `POST /api/managed-host/register` consumes the credential only server-side, validates its target/auth profile, encrypts it through the vault, zeroizes plaintext, and stages external/installing ownership before idempotently closing the helper journal and atomically promoting managed/healthy state. Tests cover the staged and promoted records; partial lifecycle ownership cannot use external edit/disconnect paths.
-- [x] The Kubernetes UI exposes a five-stage managed-host setup rail across preflight, reviewed plan, exact install confirmation, disposable acceptance, and encrypted registration. The browser suite verifies every typed request and identity-bound confirmation, the registered success state, and the actionable helper-unavailable fallback.
-- [x] The helper provides content-addressed managed-namespace plan/apply operations with a cluster/namespace/plan-bound confirmation. It rejects system or ambiguous names, cannot adopt an unlabeled existing namespace, applies only fixed namespaced RBAC, and verifies deployment/Secret/PVC writes plus denied namespace deletion. Protocol and contract tests keep the mutation out of the diagnostic CLI and reject arbitrary fields.
-- [x] Verified managed namespace grants are persisted and audited with cluster, namespace, plan, manifest, and permission evidence. Managed placement and application apply fail closed without the exact applied grant, namespace claims are unique per cluster, and the same review/confirmation workflow serves environment creation and placement changes. Backend and 320 px browser coverage prove the boundary without changing external-cluster behavior.
+- [ ] Verify the GitHub release version and published OCI index digest.
+  Confirm the manifest includes Linux AMD64 and ARM64, and `:latest` points
+  to the intended stable build.
+- [ ] Pull the exact stable tag on a clean host. Repeat owner claim, the sample
+  deploy, and the affected live checks. Record the exact digest tested.
+- [ ] Update the public demo from the stable image and check the simulated
+  sample walkthrough. Publish the release summary in Changerawr when ready.
 
-- [x] `deploy/lab/Start-DepljLab.ps1` creates only the `deplj-acceptance` Compose project, reports generated setup material, seeds `lab-studio`, and writes working in-network and host kubeconfigs.
-- [x] `deploy/lab/Stop-DepljLab.ps1` removes only lab containers, network, and named volumes; existing DEPLj, k3s, and Nginx UI environments remain unchanged.
-- [x] Topology shows Ingress → Service → Deployment → Pod relationships plus pod-level ConfigMap and PVC dependencies for the seeded fixture. `npm run test:acceptance:kubernetes-ui` verifies the live k3s resource graph.
-- [x] `npm run test:acceptance:guided-kubernetes` passed on the Linux AMD64 and ARM64 Connect builds from `36a0665`. It verified cluster registration, missing-namespace recovery, live rollout, field ownership, and workload survival after disconnect.
-- [x] `npm run test:acceptance:kubernetes-branch-reviews` passed on both `36a0665` Connect builds. It verified signed push and manual preparation, exact-commit apply, environment-specific values and Secret references, and stale review rejection.
-- [x] Search, kind filtering, namespace filtering, relationship focus, grouping, zoom, and list view remain keyboard operable at 320 px through wide desktop layouts. The live gate also rejects page-level horizontal overflow.
-- [x] Applications combines Docker/Compose and Kubernetes inventory, retains route ownership, opens every deployment path, and remains keyboard operable at 320 px through wide desktop layouts. The model/unit and operator suites cover mixed runtimes; the live gate discovers existing k3s workloads without requiring a DEPLj manifest.
-- [x] Issues ranks release, runtime, route, cluster, and job failures consistently and every recovery link opens the exact operator workspace. `npm run test:acceptance:issue-recovery` proves critical-first ordering, all five filters and selected targets, runtime terminal opening, and 320 px containment against a fresh seeded demo database.
-- [x] Release execution presents durable Source, Validate, Build, Stage, Verify, and Promote stages with per-stage/all-output terminal inspection. Unit and browser gates cover success, compilation failure, cancellation, retry, reconnect, redaction, truncation, keyboard control, and narrow reflow; live demo acceptance proves a complete successful run and a readiness failure.
-- [x] The command center opens from the pointer and `Ctrl`/`Cmd`+`K`, filters commands, supports arrow and Enter keys, and starts the deployment chooser without a dead-end action.
-- [x] A disposable non-default loopback Docker context passes connection probing, environment placement, digest-pinned pull, hardened staging, readiness, automatic promotion, immutable destination reporting, and live log retrieval.
-- [x] External Kubernetes connections accept only parsed embedded token or client-certificate kubeconfigs, reject executable and file-backed authentication, revalidate retained secrets before every command, classify supported distributions from bounded server/node evidence, expose ownership and classification source, and disconnect without contacting or destroying external resources. Unit, database, and browser tests cover the boundary.
-- [x] Every environment selects exactly one runtime boundary. Docker/Compose environments target the local engine or one connected Docker destination; Kubernetes environments target one connected cluster and dedicated non-system namespace. API and browser gates prove that application applies cannot cross the assigned project, cluster, namespace, or runtime and that assigned clusters cannot be disconnected.
-- [x] Every Kubernetes application plan renders and explains its namespace ServiceAccount, no-access RBAC baseline, ResourceQuota, LimitRange, ingress NetworkPolicies, and Secret prerequisites. Workload tokens remain unmounted, system namespaces fail validation, secret values never enter generated YAML, and the observed-state query includes every owned safety resource.
-- [x] Replicated stateless workloads prefer different hostnames without becoming unschedulable on a one-node cluster. Cluster health exposes every observed pod's owning workload and assigned node, node readiness and pod counts, and explicitly warns that replicas sharing one node do not provide host-failure survival.
-- [x] Every observed Kubernetes pod can open a bounded terminal stream for all containers without leaving the replica-placement view. Resource names are path-validated, cluster credentials are revalidated, known DEPLj secrets are redacted, and browser coverage proves inspect, syntax highlighting, terminal controls, and the external-secret disclosure.
-- [x] A project with Kubernetes environments exposes only their assigned namespaces in its project cockpit, combines desired-state and drift metadata with live workload/pod readiness, reduces node detail to actual replica placement, and opens the same bounded pod terminal in place. Backend and browser coverage prove resource filtering, placement visibility, and log inspection; an unavailable observation degrades only its environment item.
-- [ ] Managed Kubernetes autoscaling is not a 1.0.0 release claim. Before enabling it by default, acceptance must prove Metrics Server availability, independent per-component HPA behavior under sustained load, scale-down toward the configured minimum, and safe behavior when metrics disappear. Unit and browser coverage now proves manifest compatibility, exact cross-application replica isolation, validation, generated `autoscaling/v2` YAML, per-workload rollout observation, ownership drift handling, absent-metrics presentation, and guided API/UI updates.
-- [x] Local and non-default Docker contexts return bounded capacity snapshots; unavailable engines degrade independently; demo samples, CPU sparklines, pressure meters, and mobile reflow remain accessible.
-- [x] A private, mutually authenticated Linux Docker daemon accepts a digest-pinned registry image through the complete release lifecycle without publishing its API or registry to the host.
-- [x] Restarting only the DEPLj control plane preserves its remote-context metadata and transport path, then recovers the active release, logs, remote capacity, worker readiness, and database readiness without duplicating the workload.
-- [x] A disposable non-default Docker context passes connection probing, environment placement, build, stage, readiness, promotion, log streaming, rollback, retention, cancellation, and cleanup without changing the CLI default context.
-
-- [x] First-run setup rejects missing and incorrect claim tokens, accepts the configured out-of-band token exactly once, persists the public origin and deployment host address, and never exposes the token through bootstrap, logs, audit, or browser storage.
-- [x] Public Dockerfile project checks out an exact SHA, builds, stages, becomes ready, promotes, emits redacted stdout/stderr events, and cleans up. `deploy/lab/Invoke-PublicDockerfileAcceptance.ps1` passed against anonymous commit `59de32fd44f50ba06926a43d90b567e33aa39236` on the private lab daemon.
-- [x] Private GitHub project `archways404/homelab-demo-app` at exact commit `5cb58b5edf961e0f53f8ef5f4e5256eeb836682e` cloned, built, passed HTTP readiness, promoted on the separate mTLS Docker destination, and cleaned up. `deploy/lab/Invoke-PrivateGitHubAcceptance.ps1` verified the credential was absent from checkout Git config, process arguments, control-plane logs, API and audit evidence, deployment logs, and browser storage before deleting the project, integration, and encrypted secret.
-- [x] Compose project rejects forbidden host-authority expansions and accepts a policy-compliant exact-SHA multi-service application. `deploy/lab/Invoke-ComposeAcceptance.ps1` rejected 16 privileged, namespace, port, mount, device, capability, runtime, build, resource, secret, mutable-image, and unselected-build cases; fixture commit `50838224a84a6cb3e77d313ccc67e0f6f22597e7` then built, became healthy, streamed separate redacted `web` and `worker` terminals, and cleaned up.
-- [x] Digest-pinned OCI image pulls from a disposable registry, enters the normal release lifecycle, stages under the hardened runtime policy, passes HTTP readiness, promotes, and serves traffic on the managed port range.
-- [x] Registry host ports and optional image tags are accepted only when paired with a full SHA-256 digest.
-- [x] Failed readiness removes partial candidate resources and releases its port for the next healthy release.
-- [x] Restart during a leased job resumes safely without creating a second runtime or active deployment.
-- [x] Canceling queued work creates no runtime, while canceling running readiness work removes the candidate; both reach the canceled state without disturbing the active release.
-- [x] Rollback starts a retained release, verifies health, switches active state, and retires the replaced release.
-- [x] Promotion beyond `retention_count` prunes only expired inactive releases; the active release and configured rollback window remain available.
-- [x] Project cleanup removes owned remote runtime resources and the project when no managed route blocks deletion. The unmanaged-route refusal path remains a separate integration gate.
-
-## Integration contracts
-
-- [x] Target Nginx UI version passes connection, create/update, validation, reload, ownership-marker, drift, and delete checks from `docs/integration-contracts.md`. `deploy/lab/Invoke-NginxUiContractAcceptance.ps1` bootstraps an isolated Nginx UI `v3.0.3`, creates a short-lived `api:write` token, proves dry-run rendering, real HTTP routing, generation updates, Nginx validation/reload, forced-file drift repair, owner-conflict rejection, managed deletion, token non-disclosure, and project cleanup.
-- [x] VoidAuth `v1.19.2` remains fail-closed until a supported machine credential exists. `deploy/lab/Invoke-VoidAuthFallbackAcceptance.ps1` proves group normalization, durable `manual_action_required` state, explicit operator steps, disabled preview/reconciliation, blocked release readiness, desktop and 320 px UI presentation, recovery deletion, and project cleanup.
-- [x] GitHub webhook HMAC, delivery deduplication, repository binding, branch/trigger mapping, and duplicate-release behavior pass against a disposable project. `deploy/lab/Invoke-GitHubWebhookAcceptance.ps1` rejected invalid signatures, repository substitution, and malformed SHAs; ignored manual and unmatched branches; atomically collapsed concurrent release-identity duplicates, delivery retries, and active duplicates; deployed anonymous fixture commit `59de32fd44f50ba06926a43d90b567e33aa39236`; kept the webhook secret out of release, log, and audit evidence; and cleaned up.
-
-## Operations and recovery
-
-- [x] The production gate verifies an HTTPS public origin and requires an audited owner declaration for restricted proxy access, managed-port firewalling, Docker authority isolation, and secret-bearing Docker configuration. `deploy/lab/Invoke-SecurityBoundaryAcceptance.ps1` proves persistence, attribution, fail-closed HTTP behavior, responsive presentation, and state restoration.
-- [x] Containerized-control-plane acceptance separates the Docker bind address from the advertised probe address without widening the managed port range.
-- [x] Backup includes a consistent SQLite snapshot, the exact master key, and stack configuration; a clean-volume restore recovers the owner and decrypts a test integration credential.
-- [x] The persistent Docker configuration volume is classified as secret-bearing, including copied mTLS client keys and possible registry authentication; backup guidance requires encryption, restricted access, and exclusion from support bundles.
-- [x] `/health/live`, `/health/ready`, Settings diagnostics, leased-job recovery, active remote release recovery, log access and redaction, and remote capacity recovery are verified after restart by the disposable lab.
-- [x] The installation stacks require an explicit image reference and support exact version tags and digests. `deploy/Verify-ImmutableImages.ps1` checks Compose resolution with a pinned version and verifies that the release workflow disables automatic `latest` tags and publishes exact version tags. CI and the release workflow run the same gate.
-- [x] `CHANGELOG.md`, version fields, Compose image tags, and release notes agree.
-
-Record the Linux distribution, Docker Engine and Compose versions, Nginx UI version, VoidAuth version, commit SHA, image digest, test date, and operator with the release evidence.
+Historical evidence lives in the [v1.0.0 checklist](v1-release-checklist.md)
+and [v2.0.0 release guide](v2-release.md).
