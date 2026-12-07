@@ -51,8 +51,9 @@ quiesce_project() {
 }
 
 start_project() {
-  local network start
+  local network start pin_metrics
   start=$(cat /opt/deplj/bin/project-k3s-start.sh) || return 1
+  pin_metrics=$(cat /opt/deplj/bin/pin-k3s-metrics-server.sh) || return 1
   network=$(docker network ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.network=default") || return 1
   case "$network" in ''|*[!0-9a-f]*) return 1 ;; esac
   docker run -d --privileged --restart unless-stopped --stop-timeout 20 \
@@ -60,7 +61,7 @@ start_project() {
     --label "io.deplj.bundle=$project" --label "io.deplj.project-k3s=$suffix" \
     --mount "type=volume,source=$1-data,target=/var/lib/rancher/k3s" \
     --mount "type=volume,source=$1-node,target=/etc/rancher/node" \
-    --entrypoint /bin/sh "${2:-$(active_project_image)}" -ec "$start" sh "$service"
+    --entrypoint /bin/sh "${2:-$(active_project_image)}" -ec "$start" sh "$service" "$pin_metrics"
 }
 
 external_storage_count() {

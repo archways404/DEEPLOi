@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 const bootstrap = {
   configured: true,
@@ -27,6 +27,121 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   const navigation = page.getByRole('complementary', { name: 'Primary navigation' })
   await expect(navigation).toContainText('Applications')
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
+})
+
+test('Changelog keeps individual read state and badges newly published entries', async ({ page }) => {
+  await page.clock.install()
+  await mockDashboard(page)
+  const older = { id: 'release3', title: 'DEPLj v3.0.0', publishedAt: '2026-12-05T08:25:44Z' }
+  const previous = { id: 'release35', title: 'DEPLj v3.5.0', publishedAt: '2026-12-06T08:25:44Z' }
+  const latest = { id: 'release4', title: 'DEPLj v4.0.0', excerpt: 'A new Local k3s workflow.', publishedAt: '2026-12-07T08:25:44Z' }
+  let entries = [latest, previous, older]
+  let entryRequests = 0
+  await page.addInitScript((marker) => {
+    const key = 'deplj-changelog-seen:owner-1'
+    if (!localStorage.getItem(key)) localStorage.setItem(key, marker)
+  }, `${older.publishedAt}|${older.id}`)
+  await page.route('**/api/changelog', (route) => route.fulfill({ json: entries }))
+  await page.route('**/api/changelog/release4', (route) => {
+    entryRequests += 1
+    return route.fulfill({ json: { content: '## Local k3s\n\n- Added encrypted backups.\n\n<div>Raw HTML</div>' } })
+  })
+  await page.goto('/dashboard')
+
+  const unread = page.getByRole('button', { name: 'Open changelog, new entries', exact: true })
+  const trigger = page.getByRole('button', { name: 'Open changelog', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Changelog' })
+  const markLatest = dialog.getByRole('button', { name: 'Mark as read — DEPLj v4.0.0', exact: true })
+  const unmarkLatest = dialog.getByRole('button', { name: 'Mark as unread — DEPLj v4.0.0', exact: true })
+  const markPrevious = dialog.getByRole('button', { name: 'Mark as read — DEPLj v3.5.0', exact: true })
+  const markAll = dialog.getByRole('button', { name: 'Mark all as read', exact: true })
+
+  await unread.click()
+  await expect(dialog.getByRole('button', { name: 'Mark as unread — DEPLj v3.0.0', exact: true })).toBeVisible()
+  expect(entryRequests).toBe(0)
+  await dialog.getByText('Release notes for DEPLj v4.0.0', { exact: true }).click()
+  await expect(dialog.getByText('Added encrypted backups.')).toBeVisible()
+  await expect(dialog.getByRole('link', { name: 'Permalink for DEPLj v4.0.0' }))
+    .toHaveAttribute('href', '/projects?changelog=release4')
+  await expect(dialog.getByText('Raw HTML')).toHaveCount(0)
+  await expect(dialog.getByRole('link', { name: 'Open in Changerawr' }))
+    .toHaveAttribute('href', 'https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv')
+
+  await markLatest.click()
+  await expect(unmarkLatest).toBeFocused()
+  await expect(markPrevious).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(unread).toBeFocused()
+  await page.reload()
+  await unread.click()
+  await expect(unmarkLatest).toBeVisible()
+  await expect(markPrevious).toBeVisible()
+
+  const allEntries = dialog.getByRole('button', { name: 'All entries', exact: true })
+  const unreadFilter = dialog.getByRole('button', { name: /^Unread \d+$/ })
+  await expect(allEntries).toHaveAttribute('aria-pressed', 'true')
+  await expect(unreadFilter).toHaveText('Unread 1')
+  await unreadFilter.click()
+  await expect(unreadFilter).toHaveAttribute('aria-pressed', 'true')
+  await expect(unmarkLatest).toHaveCount(0)
+  await expect(markPrevious).toBeVisible()
+
+  await markPrevious.focus()
+  await page.keyboard.press('Enter')
+  await expect(unreadFilter).toBeFocused()
+  await expect(unreadFilter).toHaveText('Unread 0')
+  await expect(dialog.getByRole('status')).toHaveText('You’re all caught up. There are no unread entries.')
+  await expect(markAll).toBeDisabled()
+
+  await allEntries.click()
+  await unmarkLatest.click()
+  await expect(markLatest).toBeFocused()
+  await unreadFilter.click()
+  await expect(markLatest).toBeVisible()
+  await markAll.click()
+  await expect(markAll).toBeDisabled()
+  await expect(markLatest).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(trigger).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 800 })
+  await expect(trigger).toBeInViewport({ ratio: 1 })
+  await expect(page.getByRole('button', { name: 'Open navigation' })).toBeInViewport({ ratio: 1 })
+
+  entries = [{ id: 'release5', title: 'DEPLj v4.1.0', publishedAt: '2026-12-08T08:25:44Z' }, ...entries]
+  await page.clock.fastForward(15 * 60_000)
+  await expect(unread).toBeInViewport({ ratio: 1 })
+  await unread.click()
+  await expect(dialog.getByRole('button', { name: 'Mark as read — DEPLj v4.1.0', exact: true })).toBeVisible()
+  await expect(unmarkLatest).toBeVisible()
+})
+
+test('a changelog permalink loads an entry outside the recent feed', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/changelog/older', (route) => route.fulfill({
+    json: { title: 'DEPLj v1.0.0', content: 'The first release.' },
+  }))
+  await page.goto('/dashboard?keep=1&changelog=older')
+  const dialog = page.getByRole('dialog', { name: 'DEPLj v1.0.0' })
+  await expect(dialog.getByText('The first release.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page).toHaveURL(/dashboard\?keep=1$/)
+})
+
+test('Report a bug opens the public GitHub form with only the DEPLj version prefilled', async ({ page }) => {
+  await mockDashboard(page)
+  await page.goto('/dashboard?private=example')
+  const report = page.getByRole('link', { name: 'Report a bug' })
+  await expect(report).toBeVisible()
+  await expect(report).toHaveAttribute('target', '_blank')
+  const url = new URL(await report.getAttribute('href'))
+  expect(url.origin + url.pathname).toBe('https://github.com/archways404/DEPLj/issues/new')
+  expect(Object.fromEntries(url.searchParams)).toEqual({ template: 'bug-report.yml', version: '1.0.0' })
+
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.getByRole('button', { name: 'Open navigation' }).click()
+  await expect(report).toBeVisible()
 })
 
 test('a fresh workspace offers guided deployment', async ({ page }) => {
@@ -728,6 +843,87 @@ test('a source configures signed branch previews and requests cleanup', async ({
   await expect(previews.getByText('Expiring')).toBeVisible()
   await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveCount(0)
 })
+
+test('a running Kubernetes preview can retry its latest failed commit review', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+    id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+  } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  const sha = 'a'.repeat(40)
+  const deployed = 'b'.repeat(40)
+  let retried = false
+  await page.route('**/api/projects/project-1/branch-previews/preview-id/reviews/failed-job/retry', (route) => {
+    expect(route.request().method()).toBe('POST')
+    retried = true
+    return route.fulfill({ status: 202 })
+  })
+  await page.route('**/api/projects/project-1/branch-previews', (route) => route.fulfill({ json: {
+    items: [{
+      id: 'preview-id', branch: 'preview/card', pull_request_number: 14, expires_at: 1893456000,
+      preview_sha: sha, application_sha: deployed, application_status: 'ready',
+      review_job_id: retried ? 'next-job' : 'failed-job', review_status: retried ? 'queued' : 'failed', review_error: 'Add a regular deplj.yaml file at the repository root',
+    }],
+  } }))
+  await page.goto('/projects/project-1/environments')
+  await page.getByText('Branch previews', { exact: true }).click()
+  const preview = page.getByRole('listitem').filter({ hasText: 'PR #14' })
+  await expect(preview.getByText('Commit review')).toBeVisible()
+  await expect(preview.locator(`code[title="${sha}"]`)).toBeVisible()
+  await expect(preview.getByText('Failed', { exact: true })).toBeVisible()
+  await expect(preview.getByText('Add a regular deplj.yaml file at the repository root')).toBeVisible()
+  await expect(preview.getByText('Deployment', { exact: true })).toBeVisible()
+  await expect(preview.locator(`code[title="${deployed}"]`)).toBeVisible()
+  await expect(preview.getByText('Ready', { exact: true })).toBeVisible()
+  await preview.getByRole('button', { name: 'Retry review' }).click()
+  await expect(preview.getByText('Queued', { exact: true })).toBeVisible()
+  await expect(preview.getByRole('button', { name: 'Retry review' })).toHaveCount(0)
+  await expect(preview.locator(`code[title="${sha}"]`)).toBeVisible()
+  await expect(preview.locator(`code[title="${deployed}"]`)).toBeVisible()
+})
+
+for (const requiresApproval of [false, true]) {
+  test(`a failed Kubernetes preview deployment can be retried ${requiresApproval ? 'with approval' : 'directly'}`, async ({ page }) => {
+    await mockDashboard(page)
+    await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+      id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+    } }))
+    await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+    await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+    const sha = 'a'.repeat(40)
+    let queued = false
+    await page.route('**/api/projects/project-1/branch-previews/preview-id/deployments/failed-apply/retry', (route) => {
+      expect(route.request().method()).toBe('POST')
+      queued = !requiresApproval
+      return route.fulfill({ status: 202, json: requiresApproval
+        ? { status: 'awaiting_approval', group_id: 'studio-group' }
+        : { status: 'queued', job_id: 'next-apply' } })
+    })
+    await page.route('**/api/projects/project-1/branch-previews', (route) => route.fulfill({ json: {
+      items: [{
+        id: 'preview-id', branch: 'preview/card', pull_request_number: 14, expires_at: 1893456000,
+        preview_sha: sha, application_sha: sha, review_status: 'succeeded',
+        application_status: queued ? 'queued' : 'failed', failed_application_job_id: queued ? null : 'failed-apply',
+        application_error: queued ? null : 'The deployment did not become ready.',
+      }],
+    } }))
+    await page.goto('/projects/project-1/environments')
+    await page.getByText('Branch previews', { exact: true }).click()
+    const preview = page.getByRole('listitem').filter({ hasText: 'PR #14' })
+    await expect(preview.getByText('The deployment did not become ready.')).toBeVisible()
+    await preview.getByRole('button', { name: 'Retry deployment' }).click()
+    await expect(preview.getByRole('button', { name: 'Retry deployment' })).toHaveCount(0)
+    if (requiresApproval) {
+      await expect(preview.getByRole('link', { name: 'Open project approvals' }))
+        .toHaveAttribute('href', '/projects/groups/studio-group#kubernetes-approvals')
+    } else {
+      await expect(preview.getByText('Queued', { exact: true })).toBeVisible()
+      await expect(preview.getByText('The deployment did not become ready.')).toHaveCount(0)
+    }
+    await expect(preview.locator(`code[title="${sha}"]`)).toHaveCount(2)
+  })
+}
 
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
   await mockDashboard(page)

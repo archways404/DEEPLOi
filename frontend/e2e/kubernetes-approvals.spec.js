@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 test('Kubernetes plan submission, review and apply are separate actions', async ({ page }) => {
   const hash = 'a'.repeat(64)

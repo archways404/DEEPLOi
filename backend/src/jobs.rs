@@ -59,6 +59,7 @@ pub(crate) fn announce_queued(state: &AppState, id: &str) {
 pub fn spawn(state: AppState) {
     crate::project_backup_scheduler::spawn(state.clone());
     crate::branch_previews::spawn(state.clone());
+    crate::github_preview_checks::spawn(state.clone());
     tokio::spawn(async move {
         let worker_id = format!("worker-{}", Uuid::new_v4());
         crate::deplj_updates::spawn(state.clone());
@@ -77,9 +78,11 @@ pub fn spawn(state: AppState) {
 pub(crate) async fn run_one(state: &AppState, worker_id: &str) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     let lease_until = (Utc::now() + ChronoDuration::seconds(30)).to_rfc3339();
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let candidate = sqlx::query(
-        "SELECT id FROM jobs WHERE ((status IN ('queued','retrying') AND (next_retry_at IS NULL OR next_retry_at <= ?)) OR (status='running' AND lease_expires_at < ?)) AND (lease_expires_at IS NULL OR lease_expires_at < ?) ORDER BY priority, created_at LIMIT 1",
+        "SELECT id FROM jobs WHERE ((status IN ('queued','retrying') AND (next_retry_at IS NULL OR next_retry_at <= ?)) OR (status='running' AND lease_expires_at < ?)) AND (lease_expires_at IS NULL OR lease_expires_at < ?)
+          AND (status='running' OR cancellation_requested=1 OR NOT EXISTS(SELECT 1 FROM frozen_deployment_jobs f WHERE f.id=jobs.id))
+          ORDER BY priority, created_at LIMIT 1",
     )
     .bind(&now)
     .bind(&now)
@@ -168,6 +171,11 @@ async fn execute(state: &AppState, job_id: &str, worker_id: &str) -> Result<()> 
     .await?;
 
     let result = match job_type.as_str() {
+        "release.promote" | "release.rollback" | "cluster.application.apply"
+            if row.get::<i64, _>("cancellation_requested") != 0 =>
+        {
+            Err(anyhow::anyhow!("Job canceled before deployment began"))
+        }
         "release.pipeline" => run_release_pipeline(state, job_id, &payload).await,
         "release.promote" => run_promotion(state, job_id, &payload).await,
         "release.rollback" => run_rollback(state, job_id, &payload).await,
@@ -1339,6 +1347,41 @@ pub async fn event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn deployment_freeze_matches_promotions_and_namespace_applies_only_until_expiry() {
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        sqlx::raw_sql(r#"
+            INSERT INTO projects(id,slug,name,created_at,updated_at) VALUES ('source','studio','Studio','now','now');
+            INSERT INTO clusters(id,name,provider,created_at,updated_at) VALUES ('cluster','Cluster','kubernetes','now','now');
+            INSERT INTO environments(id,project_id,name,slug,branch_pattern,runtime_engine,cluster_id,kubernetes_namespace,freeze_reason,created_at,updated_at)
+                VALUES ('env','source','Production','prod','main','kubernetes','cluster','prod','Maintenance','now','now');
+            INSERT INTO releases(id,project_id,environment_id,commit_sha,ref_name,actor,trigger_kind,status,source_config_version,config_snapshot_json,created_at,updated_at)
+                VALUES ('release','source','env','a','main','owner','manual','ready',1,'{}','now','now');
+            INSERT INTO jobs(id,job_type,payload_json,idempotency_key,created_at,updated_at)
+                VALUES ('promote','release.promote','{"release_id":"release"}','promote','now','now'),
+                       ('build','release.pipeline','{"release_id":"release"}','build','now','now'),
+                       ('apply','cluster.application.apply','{"application_id":"app"}','apply','now','now');
+            INSERT INTO kubernetes_applications(id,cluster_id,application,namespace,manifest_yaml,manifest_hash,job_id,created_at,updated_at)
+                VALUES ('app','cluster','studio','prod','','hash','apply','now','now');
+        "#).execute(&db).await.unwrap();
+        let held: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM frozen_deployment_jobs ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(held, ["apply", "promote"]);
+        sqlx::query("UPDATE environments SET freeze_until=unixepoch() WHERE id='env'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM frozen_deployment_jobs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(held, 0);
+    }
 
     #[test]
     fn queued_legacy_plans_keep_namespaced_resources_without_reapplying_the_namespace() {

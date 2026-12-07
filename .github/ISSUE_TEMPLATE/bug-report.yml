@@ -1,0 +1,41 @@
+name: Bug report
+description: Report a reproducible problem with DEPLj.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove credentials, tokens, private URLs, and other sensitive information before posting.
+        For vulnerabilities, follow the [security policy](https://github.com/archways404/DEPLj/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: DEPLj version
+      description: Enter the version shown in the console, or the image tag or commit you ran.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the installation method, runtime, host OS, and browser where relevant.
+      placeholder: Portainer, Docker, Debian 13, Firefox
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Start from a known state and list the smallest set of steps that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Describe what you expected and what happened, including the first error you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or screenshots
+      description: Share a short, sanitized excerpt or screenshot if it helps.

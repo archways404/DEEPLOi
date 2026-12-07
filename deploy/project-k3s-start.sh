@@ -44,4 +44,7 @@ fi
 
 printf '%s\n' "$address" > "$address_file.tmp"
 mv "$address_file.tmp" "$address_file"
+if [ -n "${2:-}" ]; then
+  /bin/sh -c "$2" &
+fi
 exec k3s server --disable=traefik,servicelb --tls-san="$node" --node-ip="$address"

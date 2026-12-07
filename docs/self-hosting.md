@@ -145,6 +145,15 @@ For a stack without a webhook, use the displayed image tag to redeploy through y
 
 Configure an optional HTTPS receiver for deployment and scheduled off-host backup events. Open **Settings → Deployment and backup notifications** to send a test and check delivery history. [Notification setup and events](notifications.md)
 
+## Read release notes
+
+Open **Changelog** in the console header to browse published DEPLj releases.
+Select **Release notes** to read an entry in the app, or open the [public
+changelog](https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv).
+Self-hosted instances check for new entries while the console is open. The header
+button shows an unread dot until you open the changelog. Your browser remembers
+the last entry you saw for your account. Full notes load when you expand an entry.
+
 ## Backup, upgrade, and restore
 
 Keep a consistent SQLite backup, the matching master key, and the stack configuration. In **Settings → Readiness and recovery**, download a consistent SQLite snapshot. Store it as sensitive data and keep the key separately. You can also copy the complete data volume while DEPLj is stopped.

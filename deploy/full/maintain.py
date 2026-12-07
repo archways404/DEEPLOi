@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from recovery import (
-    DATA, NATIVE_LIFECYCLE_JOURNAL, K3S, UNITS, bundle_artifacts, bundle_identity, command, digest,
+    DATA, FULL, NATIVE_LIFECYCLE_JOURNAL, K3S, UNITS, bundle_artifacts, bundle_identity, command, digest,
     host_identity, installed_identity, managed_cluster, native_location,
     offline_environment, offline_source, require, stage_backup, sync_directory,
 )
@@ -248,6 +248,7 @@ def verify_k3s(node, version):
                 break
         require(time.monotonic() < deadline, "The node did not report Ready on the expected k3s version.")
         time.sleep(3)
+    command("/bin/sh", FULL / "pin-k3s-metrics-server.sh", K3S, KUBECONFIG, "/opt/deplj/bin/kubectl", timeout=150)
     for deployment in ("coredns", "local-path-provisioner", "metrics-server"):
         kubectl("-n", "kube-system", "rollout", "status", f"deployment/{deployment}", "--timeout=180s")
 

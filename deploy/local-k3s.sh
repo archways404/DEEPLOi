@@ -60,7 +60,7 @@ if ! docker_local container inspect "$name" >/dev/null 2>&1; then
     --network "$network" --privileged --restart unless-stopped --stop-timeout 30 \
     --mount "type=volume,source=$name-data,target=/var/lib/rancher/k3s" \
     --mount "type=volume,source=$name-node,target=/etc/rancher/node" \
-    --entrypoint /bin/sh "$image" -ec "$(cat /opt/deplj/bin/project-k3s-start.sh)" -- "$name" >/dev/null
+    --entrypoint /bin/sh "$image" -ec "$(cat /opt/deplj/bin/project-k3s-start.sh)" -- "$name" "$(cat /opt/deplj/bin/pin-k3s-metrics-server.sh)" >/dev/null
 fi
 test "$(docker_local container inspect --format '{{index .Config.Labels "io.deplj.local-k3s"}}' "$name")" = "$identity"
 if [ "$(docker_local container inspect --format '{{.State.Running}}' "$name")" != true ]; then

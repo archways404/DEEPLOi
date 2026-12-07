@@ -21,6 +21,20 @@ Stateful and database components remain one-replica StatefulSets with stable PVC
 - Missing resources and foreign field managers become drift. DEPLj reports the conflict instead of taking ownership.
 - Missing resource metrics disables utilization reporting and automatic-scaling readiness without making fixed replicas or basic cluster health unavailable.
 
+## Managed Metrics Server
+
+DEPLj uses the k3s-packaged Metrics Server RBAC and APIService. Managed startup
+pins the Deployment image to the release-tested multi-platform digest for its
+k3s version. The Full bundle also verifies the pin and resource metrics during
+install acceptance and reapplies it during reviewed maintenance. Existing
+container instances keep their original startup command until recreated.
+External clusters retain the reviewed installation plan and are never modified
+automatically. [K3s packaged components](https://docs.k3s.io/installation/packaged-components)
+
+The [native Full autoscaling gate](../deploy/lab/README.md#native-full-autoscaling)
+checks the pinned image, independent scaling, and DEPLj’s response to the
+resource metrics API going offline and recovering.
+
 ## Acceptance matrix
 
 | Behavior | Evidence |

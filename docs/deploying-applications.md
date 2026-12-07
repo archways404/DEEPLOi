@@ -116,12 +116,32 @@ to the events delivered to the source's [signed GitHub webhook](#connect-github-
   rendered plan. DEPLj creates a disposable namespace after review. Preview
   manifests must pin their images and use internal ports and local-path
   storage. Project, source, and branch variables are excluded from previews.
+- If a review fails, choose **Retry review** from the source’s **Branch previews**
+  list. This queues another review of the same commit while the preview is active.
+- If deployment of the current commit fails, choose **Retry deployment** to
+  apply the same reviewed plan again. Project approval rules still apply. The
+  retry uses the same preview namespace and expiry.
 - Closing the PR, converting it to draft, or reaching the lifetime starts
   cleanup. Cleanup deletes the preview namespace and its local storage. You
   can also choose **Expire preview** or **Retry cleanup** from the source.
 
 Use a separate Local k3s installation for previews when PR authors are
 outside the group you trust to run workloads on that host.
+
+### Publish Kubernetes preview checks to GitHub
+
+Install a repository-scoped GitHub App with **Contents: read** and
+**Checks: read and write**, connect it to the source, and set
+`DEPLJ_GITHUB_PREVIEW_CHECKS=true` on the DEPLj service. Existing GitHub App
+installations may need to approve the new permission in GitHub. Source checkout
+continues to request a separate read-only token.
+
+For each tracked preview commit, **DEPLj Kubernetes preview** reports review
+preparation, approval or deployment wait, rollout, and the final result.
+Check details link to DEPLj. Kubernetes preview services are internal, so the
+check does not publish an application URL. Retries update the same check.
+Delivery is retried separately from the preview job. Review delivery errors in
+the DEPLj worker logs. [GitHub Checks API](https://docs.github.com/en/rest/checks/runs)
 
 ## Kubernetes
 
@@ -224,6 +244,16 @@ invite, change, and remove Viewers and Operators in their own project. The
 installation owner manages administrator roles and administrator invitations.
 Project admins can also review Docker/Compose releases and Kubernetes plans and deploy them once the
 applicable rule is satisfied.
+
+### Freeze an environment
+
+In **Environments**, select **Deployment freeze**, enter a reason, and optionally
+set a duration of 1–720 hours. Leave the duration empty to require the
+installation owner to lift the freeze. Queued Docker and Compose promotions,
+rollbacks, and Kubernetes applies wait until the freeze ends. Builds, Docker
+candidate readiness, Kubernetes review preparation, and review votes can
+continue. Work already running keeps its lease. The worker rechecks deployment
+approvals when it claims released work, so an expired approval still needs review.
 
 ### Require deployment approvals
 

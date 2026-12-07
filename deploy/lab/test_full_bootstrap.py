@@ -48,7 +48,7 @@ class FullRestartTests(unittest.TestCase):
     def test_restart_reuses_managed_registration(self):
         self.assertEqual(self.verify(), 0)
         self.assertEqual(self.commands, [
-            ["restart", "deplj.service"], ["stop", "k3s.service"], ["start", "k3s.service"],
+            ["restart", "deplj.service"], ["stop", "k3s.service"], ["start", "--no-block", "k3s.service"],
         ])
 
     def test_restarts_k3s_when_offline_check_fails(self):
@@ -56,7 +56,7 @@ class FullRestartTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "lost its owner session"):
             self.verify()
         self.assertTrue(self.running)
-        self.assertEqual(self.commands[-1], ["start", "k3s.service"])
+        self.assertEqual(self.commands[-1], ["start", "--no-block", "k3s.service"])
 
     def test_rejects_an_origin_owned_by_a_different_process(self):
         self.listener_pid = 99

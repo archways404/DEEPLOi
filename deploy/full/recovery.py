@@ -223,7 +223,10 @@ def native_location():
             "/etc/systemd/system/deplj-host-helper.service.d",
         )
     ), "Remove custom native service and k3s configuration overrides before using this recovery layout.")
-    require(K3S_UNIT.read_bytes() == (FULL / "k3s.service").read_bytes(),
+    current_unit = (FULL / "k3s.service").read_bytes()
+    legacy_unit = b"".join(line for line in current_unit.splitlines(keepends=True)
+                           if not line.startswith(b"ExecStartPost=-/usr/bin/timeout 150 "))
+    require(K3S_UNIT.read_bytes() in (current_unit, legacy_unit),
             "The source k3s unit differs from the native Full unit.")
     config = K3S_CONFIG.read_text()
     node = config.splitlines()[0].removeprefix('node-name: "').removesuffix('"')

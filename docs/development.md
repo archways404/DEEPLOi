@@ -44,6 +44,32 @@ Run `bash deploy/smoke-public-demo.sh IMAGE` to verify guest access, sample data
 
 The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integration checks. The [2.0.0 release checklist](v2-release.md) records the evidence required for the next candidate.
 
+## Write commit messages for Changerawr
+
+DEPLj uses Changerawr's GitHub integration to draft release changelogs.
+Changerawr reads GitHub commit messages and uses the commit type to categorize
+changes. Its **Content Preferences** control which types appear in the draft.
+[Changerawr commit parsing and filters](https://github.com/Supernova3339/changerawr/blob/6ad2085e10fef07881ca594d69c7b33dd222f384/lib/services/github/client.ts#L489-L650)
+
+Use a Conventional Commit subject for each focused change. Name the behavior
+an operator sees and use the scope to identify the affected area.
+
+```text
+feat(k3s): add encrypted off-host recovery
+fix(previews): show when a new commit needs review
+docs(portainer): clarify first-run environment variables
+```
+
+For a squash merge, check that the final squash commit subject keeps the
+prefix and describes the change. Use the same convention in feature PR titles
+so they can serve as squash subjects. For a merge commit, the individual commit
+subjects still describe the changes. Use `!` or a `BREAKING CHANGE:` footer
+when operators must change an existing setup or workflow.
+
+When preparing a release, review the generated draft against the changes since
+the previous release tag. Keep the release PR's `Release version:` field for the
+DEPLj publishing workflow.
+
 ## Skip CI for a documentation-only commit
 
 For a pull request that changes only `docs/` or the root README, changelog, contributor guide, security policy, or TODO, CI skips the Docker image build and both image smoke tests. Backend and frontend checks still run. A pull request that also changes code, configuration, or workflow files still builds the image.
@@ -59,3 +85,8 @@ On a direct push to `main`, this also skips the Docker image publication for tha
 ## Dependabot updates
 
 Scheduled version-update pull requests are paused for Cargo, npm, GitHub Actions, and Docker by setting `open-pull-requests-limit: 0` in the [Dependabot configuration](../.github/dependabot.yml). The setting takes effect on the default branch. To resume scheduled updates for an ecosystem, set its limit to a positive number. GitHub manages Dependabot security updates separately in the repository's Advanced Security settings. [Dependabot version update settings](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-version-updates)
+
+### Share a changelog entry
+
+Expand an entry in the console and use its **Permalink**. The link opens that
+release's notes directly after sign-in, even after it ages out of the recent list.

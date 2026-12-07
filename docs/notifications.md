@@ -25,6 +25,9 @@ Open **Settings → Deployment and backup notifications**, then select **Send te
 | Scheduled off-host project backups | `backup.offhost.ready` after upload, `backup.offhost.retrying` on the first upload failure for a run, `backup.offhost.failed` if the run fails, and `backup.offhost.missed` if a scheduled run could not start |
 | Control-plane backup | `backup.database.ready` when DEPLj creates a SQLite snapshot for download |
 
+Scheduled restore drill failures emit `backup.restore_drill.failed` and link to
+the project's Backups panel. Overdue drills appear in **Issues**.
+
 Approval events use the same receiver and link to the project’s review section.
 They are recorded for new requests and newly pending Docker releases while
 the receiver is configured. If a request is approved, superseded, or otherwise

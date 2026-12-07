@@ -18,6 +18,7 @@ pub(crate) struct ScheduleInput {
     pub(crate) enabled: bool,
     pub(crate) hour_utc: u8,
     pub(crate) retain: u8,
+    pub(crate) drill_interval_days: Option<u8>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -91,7 +92,7 @@ pub(crate) async fn save_schedule(
     state: &AppState,
     project: &str,
     input: ScheduleInput,
-) -> Result<()> {
+) -> Result<bool> {
     let hour = i64::from(input.hour_utc);
     let next = next_window(Utc::now().timestamp(), hour);
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -106,8 +107,39 @@ pub(crate) async fn save_schedule(
         sqlx::query("UPDATE project_backup_runs SET phase='failed',finished_at=?,error=NULL WHERE project_id=? AND phase='queued'")
             .bind(Utc::now().timestamp()).bind(project).execute(&mut *tx).await?;
     }
+    if let Some(days) = input
+        .drill_interval_days
+        .filter(|days| input.enabled && *days > 0)
+    {
+        sqlx::query(
+            "INSERT INTO project_restore_drills(project_id,interval_days,next_at) VALUES(?,?,?)
+            ON CONFLICT(project_id) DO UPDATE SET interval_days=excluded.interval_days,
+            next_at=CASE WHEN project_restore_drills.interval_days=excluded.interval_days
+            THEN project_restore_drills.next_at ELSE excluded.next_at END",
+        )
+        .bind(project)
+        .bind(days as i64)
+        .bind(Utc::now().timestamp())
+        .execute(&mut *tx)
+        .await?;
+    } else if input.drill_interval_days == Some(0) || !input.enabled {
+        let running: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM project_restore_drills
+            WHERE project_id=? AND operation_id IS NOT NULL)",
+        )
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await?;
+        if running {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM project_restore_drills WHERE project_id=?")
+            .bind(project)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) async fn schedule_view(state: &AppState, project: &str) -> Result<Value> {
@@ -118,8 +150,17 @@ pub(crate) async fn schedule_view(state: &AppState, project: &str) -> Result<Val
     let last_uploaded: Option<i64> = sqlx::query_scalar("SELECT MAX(finished_at) FROM project_backup_runs WHERE project_id=? AND phase='ready' AND destination=?")
         .bind(project).bind(Remote::configured().map(|remote| remote.fingerprint).unwrap_or_default())
         .fetch_one(&state.db).await?;
+    let drill = sqlx::query_as::<_, RestoreDrill>(
+        "SELECT * FROM project_restore_drills WHERE project_id=?",
+    )
+    .bind(project)
+    .fetch_optional(&state.db)
+    .await?;
+    let drill_overdue = drill
+        .as_ref()
+        .is_some_and(|drill| drill.next_at + DAY <= Utc::now().timestamp());
     Ok(
-        json!({"settings":settings,"latest":latest,"last_uploaded":last_uploaded,"remote_configured":remote_configured()}),
+        json!({"settings":settings,"latest":latest,"last_uploaded":last_uploaded,"remote_configured":remote_configured(),"drill":drill,"drill_overdue":drill_overdue}),
     )
 }
 
@@ -149,6 +190,9 @@ pub(crate) fn spawn(state: AppState) {
         loop {
             if let Err(error) = dispatch(&dispatcher).await {
                 tracing::warn!(%error, "project backup dispatcher failed");
+            }
+            if let Err(error) = dispatch_restore_drills(&dispatcher).await {
+                tracing::warn!(%error, "project restore drill dispatcher failed");
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -271,6 +315,98 @@ async fn dispatch(state: &AppState) -> Result<()> {
     Ok(())
 }
 
+#[derive(FromRow, Serialize)]
+struct RestoreDrill {
+    project_id: String,
+    interval_days: i64,
+    next_at: i64,
+    operation_id: Option<String>,
+    backup_id: Option<String>,
+    started_at: Option<i64>,
+    verified_at: Option<i64>,
+    error: Option<String>,
+}
+
+async fn dispatch_restore_drills(state: &AppState) -> Result<()> {
+    let now = Utc::now().timestamp();
+    let drills = sqlx::query_as::<_, RestoreDrill>(
+        "SELECT * FROM project_restore_drills WHERE operation_id IS NOT NULL OR next_at<=?",
+    )
+    .bind(now)
+    .fetch_all(&state.db)
+    .await?;
+    for drill in drills {
+        let cluster = format!("project-k3s-{}", drill.project_id);
+        let _lifecycle = PROJECT_K3S_MUTATIONS.lock().await;
+        if let Some(operation) = &drill.operation_id {
+            if files::busy(&cluster) {
+                continue;
+            }
+            let verified = files::last_drill(&cluster)
+                .await
+                .is_some_and(|result| result["id"].as_str() == Some(operation));
+            let finished = files::operation(&cluster).await.is_some_and(|result| {
+                result["id"].as_str() == Some(operation) && result["status"] == "failed"
+            });
+            if verified || finished || drill.started_at.is_some_and(|at| at + WINDOW <= now) {
+                sqlx::query(
+                    "UPDATE project_restore_drills SET operation_id=NULL,started_at=NULL,
+                    verified_at=CASE WHEN ? THEN ? ELSE verified_at END, error=?,next_at=?
+                    WHERE project_id=? AND operation_id=?",
+                )
+                .bind(verified)
+                .bind(now)
+                .bind(
+                    (!verified)
+                        .then_some("The scheduled restore drill could not verify the backup."),
+                )
+                .bind(now + drill.interval_days * DAY)
+                .bind(&drill.project_id)
+                .bind(operation)
+                .execute(&state.db)
+                .await?;
+            }
+            continue;
+        }
+        let Some(remote) = Remote::configured() else {
+            continue;
+        };
+        if files::busy(&cluster) {
+            continue;
+        }
+        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+        let backup = sqlx::query_scalar::<_, String>("SELECT id FROM project_backup_runs
+            WHERE project_id=? AND destination=? AND phase='ready' ORDER BY finished_at DESC,id DESC LIMIT 1")
+            .bind(&drill.project_id).bind(&remote.fingerprint).fetch_optional(&mut *tx).await?;
+        let Some(backup) = backup else { continue };
+        let Some(item) = files::get(&drill.project_id, &backup).await else {
+            continue;
+        };
+        if files::image_for(&cluster).await.as_deref() != Some(item.image.as_str()) {
+            continue;
+        }
+        let operation = uuid::Uuid::now_v7().to_string();
+        let claimed = sqlx::query(
+            "UPDATE project_restore_drills SET operation_id=?,backup_id=?,started_at=?
+            WHERE project_id=? AND operation_id IS NULL AND next_at=?",
+        )
+        .bind(&operation)
+        .bind(&backup)
+        .bind(now)
+        .bind(&drill.project_id)
+        .bind(drill.next_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            != 0;
+        if claimed {
+            files::queue_operation(&cluster, "drill", &operation, Some(&backup))?;
+        }
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
 async fn fail(state: &AppState, id: &str, reason: &str) -> Result<()> {
     sqlx::query("UPDATE project_backup_runs SET phase='failed',finished_at=?,error=? WHERE id=?")
         .bind(Utc::now().timestamp())
@@ -335,7 +471,9 @@ async fn retain(state: &AppState, remote: &Remote) -> Result<()> {
         SELECT r.id,r.project_id,s.retain,r.try_at,ROW_NUMBER() OVER(PARTITION BY r.project_id ORDER BY r.created_at DESC,r.id DESC) AS position
         FROM project_backup_runs r JOIN project_backup_schedules s ON s.project_id=r.project_id
         WHERE r.phase='ready' AND s.enabled=1 AND r.destination=?
-    ) WHERE position>retain AND try_at<=? LIMIT 5")
+    ) ranked WHERE position>retain AND try_at<=?
+        AND NOT EXISTS(SELECT 1 FROM project_restore_drills d
+            WHERE d.project_id=ranked.project_id AND d.backup_id=ranked.id AND d.operation_id IS NOT NULL) LIMIT 5")
         .bind(&remote.fingerprint).bind(Utc::now().timestamp()).fetch_all(&state.db).await?;
     for row in rows {
         let id: String = row.get("id");
@@ -406,7 +544,7 @@ pub(crate) async fn issues(state: &AppState) -> Result<Vec<Value>> {
         (SELECT r.error FROM project_backup_runs r WHERE r.project_id=s.project_id AND r.phase='ready' AND r.error IS NOT NULL LIMIT 1) AS retention_error
         FROM project_backup_schedules s JOIN project_groups g ON g.id=s.project_id WHERE s.enabled=1")
         .fetch_all(&state.db).await?;
-    Ok(rows.into_iter().filter_map(|row| {
+    let mut items: Vec<Value> = rows.into_iter().filter_map(|row| {
         let project: String = row.get("project_id");
         let name: String = row.get("name");
         let missed: Option<i64> = row.get("missed_at");
@@ -421,7 +559,29 @@ pub(crate) async fn issues(state: &AppState) -> Result<Vec<Value>> {
             "status":"warning","occurred_at":DateTime::<Utc>::from_timestamp(missed.unwrap_or(now),0).map(|time|time.to_rfc3339()),
             "href":format!("/projects/groups/{project}#project-k3s-backups-title")
         }))
-    }).collect())
+    }).collect();
+    let drills = sqlx::query(
+        "SELECT d.project_id,g.name,d.error,d.next_at FROM project_restore_drills d
+        JOIN project_groups g ON g.id=d.project_id WHERE d.error IS NOT NULL OR d.next_at+86400<=?",
+    )
+    .bind(now)
+    .fetch_all(&state.db)
+    .await?;
+    for row in drills {
+        let project: String = row.get("project_id");
+        let name: String = row.get("name");
+        let detail = row.get::<Option<String>, _>("error").unwrap_or_else(|| {
+            "No restore drill completed within a day of its scheduled time.".into()
+        });
+        items.push(json!({
+            "id":format!("restore-drill:{project}"),"kind":"backup","severity":"warning",
+            "title":format!("{name} restore verification needs attention"),"summary":detail,
+            "context":"Project k3s","suggestion":"Check the backup schedule and runtime controller in Backups.",
+            "status":"warning","occurred_at":Utc::now().to_rfc3339(),
+            "href":format!("/projects/groups/{project}#project-k3s-backups-title")
+        }));
+    }
+    Ok(items)
 }
 
 #[cfg(test)]

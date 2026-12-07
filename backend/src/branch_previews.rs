@@ -73,13 +73,24 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
     let previews = sqlx::query(
         "SELECT b.environment_id,b.branch,b.expires_at,b.expires_at<=unixepoch() expiring,j.status cleanup_status,
                 r.id release_id,r.status release_status,s.host_address,s.host_port,
-                b.pull_request_number, a.status application_status,
-                (SELECT j.status FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id
-                 WHERE r.environment_id=b.environment_id AND r.requested_sha=b.preview_sha ORDER BY r.created_at DESC LIMIT 1) review_status
+                b.pull_request_number,b.preview_sha,a.status application_status,applied.resolved_sha application_sha,
+                a.last_error application_error,
+                CASE WHEN a.status='failed' AND apply_job.status='failed' AND apply_job.job_type='cluster.application.apply'
+                     AND applied.requested_sha=b.preview_sha AND applied.resolved_sha=b.preview_sha
+                     THEN a.job_id END failed_application_job_id,
+                review_job.id review_job_id,review_job.status review_status,review_job.error_message review_error
          FROM branch_previews b LEFT JOIN jobs j ON j.id=b.cleanup_job_id
          LEFT JOIN releases r ON r.id=(SELECT l.id FROM releases l WHERE l.environment_id=b.environment_id ORDER BY l.created_at DESC,l.id DESC LIMIT 1)
          LEFT JOIN deployments d ON d.environment_id=b.environment_id AND d.active=1
          LEFT JOIN kubernetes_applications a ON a.environment_id=b.environment_id
+         LEFT JOIN jobs apply_job ON apply_job.id=a.job_id
+         LEFT JOIN kubernetes_branch_reviews applied ON applied.id=a.branch_review_id
+         LEFT JOIN kubernetes_branch_reviews review ON review.id=(
+             SELECT candidate.id FROM kubernetes_branch_reviews candidate
+             WHERE candidate.environment_id=b.environment_id AND candidate.requested_sha=b.preview_sha
+             ORDER BY candidate.created_at DESC,candidate.id DESC LIMIT 1
+         )
+         LEFT JOIN jobs review_job ON review_job.id=review.job_id
          LEFT JOIN deployment_services s ON s.deployment_id=d.id AND s.name='app'
          WHERE b.project_id=? ORDER BY b.branch",
     )
@@ -92,7 +103,13 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
         "expires_at":r.get::<i64,_>("expires_at"),"expiring":r.get::<bool,_>("expiring"),"cleanup_status":r.get::<Option<String>,_>("cleanup_status"),
         "release_id":r.get::<Option<String>,_>("release_id"),"release_status":r.get::<Option<String>,_>("release_status"),
         "pull_request_number":r.get::<Option<i64>,_>("pull_request_number"),"application_status":r.get::<Option<String>,_>("application_status"),
+        "preview_sha":r.get::<Option<String>,_>("preview_sha"),
+        "application_error":r.get::<Option<String>,_>("application_error"),
+        "failed_application_job_id":r.get::<Option<String>,_>("failed_application_job_id"),
+        "application_sha":r.get::<Option<String>,_>("application_sha"),
+        "review_job_id":r.get::<Option<String>,_>("review_job_id"),
         "review_status":r.get::<Option<String>,_>("review_status"),
+        "review_error":r.get::<Option<String>,_>("review_error"),
         "host_address":r.get::<Option<String>,_>("host_address"),"host_port":r.get::<Option<i64>,_>("host_port")
     }))
     .collect::<Vec<_>>();
