@@ -1074,7 +1074,17 @@ test('a Docker context can be connected as a standalone server destination', asy
   await page.getByRole('button', { name: 'Connect server' }).first().click()
   const dialog = page.getByRole('dialog', { name: 'Connect a Docker server' })
   await expect(dialog).toContainText('docker context create')
-  await dialog.getByRole('button', { name: 'Save and test' }).click()
+  const save = dialog.getByRole('button', { name: 'Save and test' })
+  const bindAddress = dialog.getByRole('textbox', { name: 'Container bind address' })
+  const body = dialog.locator('.scroll-cue')
+  for (const viewport of [{ width: 1000, height: 850 }, { width: 320, height: 480 }]) {
+    await page.setViewportSize(viewport)
+    await expect(save).toBeInViewport({ ratio: 1 })
+    await bindAddress.scrollIntoViewIfNeeded()
+    await expect(bindAddress).toBeInViewport({ ratio: 1 })
+    expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+  }
+  await save.click()
   await expect(page.getByText('Edge server', { exact: true })).toBeVisible()
   await expect(page.getByText('29.8.0', { exact: true })).toBeVisible()
 })
