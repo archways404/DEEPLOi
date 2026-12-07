@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{ApiError, ApiResult, AppState, effective_variable_rows, require_auth};
 use crate::{
     domain::{SourceStrategy, image_digest},
-    jobs,
+    jobs, runtime,
 };
 
 const TRIGGER: &str = "environment_promotion";
@@ -51,9 +51,14 @@ struct Plan {
     destination_id: Option<String>,
 }
 
-async fn inspect(connection: &mut SqliteConnection, id: &str, target: &str) -> ApiResult<Plan> {
+async fn inspect(
+    connection: &mut SqliteConnection,
+    id: &str,
+    target: &str,
+    live_image: Option<String>,
+) -> ApiResult<Plan> {
     let source = sqlx::query(
-        "SELECT r.project_id,r.environment_id,e.name,r.commit_sha,r.source_config_version,r.config_snapshot_json,r.secret_names_json,i.image_digest,
+        "SELECT r.project_id,r.environment_id,e.name,r.commit_sha,r.source_config_version,r.config_snapshot_json,r.secret_names_json,i.platform_image_digest,
                 (SELECT smoke.summary_json FROM deployment_smoke_check_results smoke JOIN jobs j ON j.id=smoke.rollout_job_id
                  WHERE smoke.release_id=r.id ORDER BY j.finished_at DESC,j.id DESC LIMIT 1) summary_json
          FROM releases r JOIN projects p ON p.id=r.project_id JOIN environments e ON e.id=r.environment_id
@@ -86,13 +91,16 @@ async fn inspect(connection: &mut SqliteConnection, id: &str, target: &str) -> A
         ));
     }
     let image_id: String = source
-        .get::<Option<String>, _>("image_digest")
+        .get::<Option<String>, _>("platform_image_digest")
+        .or(live_image)
         .filter(|value| {
             value.strip_prefix("sha256:").is_some_and(|digest| {
                 digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
         })
-        .ok_or_else(|| ApiError::conflict("The staging release has no verified Docker image ID"))?;
+        .ok_or_else(|| {
+            ApiError::conflict("Could not verify the platform image of the active source container")
+        })?;
     let destination = sqlx::query(
         "SELECT e.id,e.name,e.updated_at,e.docker_destination_id,d.name destination_name,d.status destination_status
          FROM environments e LEFT JOIN docker_destinations d ON d.id=e.docker_destination_id
@@ -195,6 +203,27 @@ async fn inspect(connection: &mut SqliteConnection, id: &str, target: &str) -> A
     })
 }
 
+async fn legacy_image_identity(state: &AppState, id: &str) -> ApiResult<Option<String>> {
+    // Releases staged before the platform proof was recorded can use their
+    // own active container. Never treat a legacy image index ID as proof.
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT d.runtime_name FROM releases r JOIN deployments d ON d.release_id=r.id AND d.active=1
+         LEFT JOIN release_images i ON i.release_id=r.id AND i.service_name='app'
+         WHERE r.id=? AND r.status='active' AND json_extract(r.config_snapshot_json,'$.kind')='image'
+           AND i.platform_image_digest IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(name) = name else { return Ok(None) };
+    let ctx = runtime::ReleaseContext::load(state, id).await?;
+    runtime::container_image_identity(state, &ctx, &name)
+        .await
+        .map_err(|_| {
+            ApiError::conflict("Could not verify the platform image of the active source container")
+        })
+}
+
 async fn review(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -202,8 +231,9 @@ async fn review(
     Query(target): Query<Target>,
 ) -> ApiResult<Json<Value>> {
     require_auth(&headers, &state, false).await?;
+    let live_image = legacy_image_identity(&state, &id).await?;
     let mut connection = state.db.acquire().await?;
-    let plan = inspect(&mut connection, &id, &target.environment_id).await?;
+    let plan = inspect(&mut connection, &id, &target.environment_id, live_image).await?;
     Ok(Json(
         json!({"review":plan.summary,"confirmation":plan.confirmation}),
     ))
@@ -216,8 +246,9 @@ async fn queue(
     Json(input): Json<Request>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let user = require_auth(&headers, &state, true).await?;
+    let live_image = legacy_image_identity(&state, &id).await?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let plan = inspect(&mut tx, &id, &input.environment_id).await?;
+    let plan = inspect(&mut tx, &id, &input.environment_id, live_image).await?;
     if plan.confirmation != input.confirmation {
         return Err(ApiError::conflict(
             "The release or target changed. Review the current plan again.",
@@ -281,14 +312,18 @@ mod tests {
         sqlx::query("INSERT INTO deployments(id,release_id,environment_id,engine,runtime_name,status,active,created_at,updated_at)
                      VALUES ('d','r','staging','docker','container','active',1,'now','now')")
             .execute(&mut connection).await.unwrap();
-        assert!(inspect(&mut connection, "r", "prod").await.is_err());
-        sqlx::query("INSERT INTO release_images(id,release_id,service_name,image_tag,image_digest,created_at)
+        assert!(inspect(&mut connection, "r", "prod", None).await.is_err());
+        sqlx::query("INSERT INTO release_images(id,release_id,service_name,image_tag,platform_image_digest,created_at)
                      VALUES ('i','r','app','tested',?,'now')")
             .bind(&image_id).execute(&mut connection).await.unwrap();
-        let first = inspect(&mut connection, "r", "prod").await.unwrap();
+        let first = inspect(&mut connection, "r", "prod", None).await.unwrap();
         assert_eq!(first.image_id, image_id);
         assert_eq!(first.revision, digest);
-        assert!(inspect(&mut connection, "r", "staging").await.is_err());
+        assert!(
+            inspect(&mut connection, "r", "staging", None)
+                .await
+                .is_err()
+        );
         sqlx::query(
             "INSERT INTO routes(id,environment_id,domain,path,created_at,updated_at)
                      VALUES ('route','prod','prod.example.test','/','now','now')",
@@ -296,7 +331,7 @@ mod tests {
         .execute(&mut connection)
         .await
         .unwrap();
-        let second = inspect(&mut connection, "r", "prod").await.unwrap();
+        let second = inspect(&mut connection, "r", "prod", None).await.unwrap();
         assert_ne!(first.confirmation, second.confirmation);
     }
 }

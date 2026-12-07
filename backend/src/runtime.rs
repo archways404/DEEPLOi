@@ -491,19 +491,6 @@ pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
             )
             .await?;
             record_image(state, ctx, "app", &ctx.image_tag).await?;
-            let (tested_image, target_image): (Option<String>, Option<String>) = sqlx::query_as(
-                "SELECT r.promoted_image_id,i.image_digest FROM releases r
-                 LEFT JOIN release_images i ON i.release_id=r.id AND i.service_name='app' WHERE r.id=?",
-            )
-            .bind(&ctx.release_id)
-            .fetch_one(&state.db)
-            .await?;
-            if let Some(tested_image) = tested_image {
-                anyhow::ensure!(
-                    target_image.as_deref() == Some(tested_image.as_str()),
-                    "The target resolved a different platform image from the one tested in the source environment"
-                );
-            }
         }
         SourceStrategy::Dockerfile {
             context,
@@ -738,10 +725,14 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
         | SourceStrategy::Command { runtime_port, .. } => {
             let port = lease_for_service(state, ctx, &deployment_id, "app").await?;
             record_service(state, ctx, &deployment_id, "app", *runtime_port, port, None).await?;
+            let oci_image = matches!(ctx.strategy, SourceStrategy::Image { .. });
             if !container_exists(state, job_id, ctx, &runtime_name, &ctx.source_dir).await? {
-                let mut args = vec![
-                    "run".into(),
-                    "-d".into(),
+                let mut args = if oci_image {
+                    vec!["create".into()]
+                } else {
+                    vec!["run".into(), "-d".into()]
+                };
+                args.extend([
                     "--name".into(),
                     runtime_name.clone(),
                     "--label".into(),
@@ -762,7 +753,7 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                     limits.pids.to_string(),
                     "-p".into(),
                     format!("{bind_address}:{port}:{runtime_port}"),
-                ];
+                ]);
                 if let Some((path, _)) = &runtime_secrets {
                     args.extend(["--env-file".into(), path.to_string_lossy().into_owned()]);
                 }
@@ -785,6 +776,29 @@ pub async fn stage(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
                 result?;
             } else {
                 remove_runtime_secret_file(&runtime_secrets).await;
+            }
+            if oci_image {
+                let actual = container_image_identity(state, ctx, &runtime_name).await?;
+                let expected: Option<String> =
+                    sqlx::query_scalar("SELECT promoted_image_id FROM releases WHERE id=?")
+                        .bind(&ctx.release_id)
+                        .fetch_one(&state.db)
+                        .await?;
+                verify_promoted_image(expected.as_deref(), actual.as_deref())?;
+                sqlx::query("UPDATE release_images SET platform_image_digest=? WHERE release_id=? AND service_name='app'")
+                    .bind(actual).bind(&ctx.release_id).execute(&state.db).await?;
+                ensure_not_canceled(state, job_id).await?;
+                run_checked(
+                    state,
+                    job_id,
+                    "docker",
+                    &["start".into(), runtime_name.clone()],
+                    &ctx.source_dir,
+                    &ctx.docker_env(),
+                    &[],
+                    Duration::from_secs(120),
+                )
+                .await?;
             }
         }
         SourceStrategy::Compose {
@@ -1595,6 +1609,73 @@ async fn container_exists(
     Ok(output.success)
 }
 
+pub(crate) async fn container_image_identity(
+    state: &AppState,
+    ctx: &ReleaseContext,
+    name: &str,
+) -> Result<Option<String>> {
+    let output = run_safe(
+        "docker",
+        &[
+            "inspect".into(), "--type".into(), "container".into(), "--format".into(),
+            r#"{{json (index . "ImageManifestDescriptor")}}{{println}}{{.Image}}{{println}}{{index .Config.Labels "deplj.release"}}"#.into(),
+            name.into(),
+        ],
+        &state.config.data_dir,
+        &ctx.docker_env(),
+        Duration::from_secs(15),
+    ).await?;
+    anyhow::ensure!(
+        output.success,
+        "Could not inspect the release container image"
+    );
+    let mut lines = output.stdout.lines();
+    let descriptor: serde_json::Value = serde_json::from_str(lines.next().unwrap_or_default())?;
+    let image_id = lines.next().unwrap_or_default();
+    anyhow::ensure!(
+        lines.next() == Some(ctx.release_id.as_str()),
+        "Docker returned a container outside the release being verified"
+    );
+    Ok(platform_image_identity(
+        &descriptor,
+        image_id,
+        &ctx.commit_sha,
+    ))
+}
+
+fn platform_image_identity(
+    descriptor: &serde_json::Value,
+    image_id: &str,
+    registry_digest: &str,
+) -> Option<String> {
+    let digest = match descriptor["mediaType"].as_str() {
+        Some(
+            "application/vnd.oci.image.manifest.v1+json"
+            | "application/vnd.docker.distribution.manifest.v2+json",
+        ) => descriptor["digest"].as_str()?,
+        // The classic Docker image store reports the config digest as the image ID.
+        // If that ID is the original registry digest, it could be an unresolved index.
+        None if descriptor.is_null()
+            && image_id.strip_prefix("sha256:") != Some(registry_digest) =>
+        {
+            image_id
+        }
+        _ => return None,
+    };
+    digest
+        .strip_prefix("sha256:")
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|_| digest.to_owned())
+}
+
+fn verify_promoted_image(expected: Option<&str>, actual: Option<&str>) -> Result<()> {
+    anyhow::ensure!(
+        expected.is_none() || expected == actual,
+        "The target resolved a different platform image from the one tested in the source environment"
+    );
+    Ok(())
+}
+
 async fn record_image(
     state: &AppState,
     ctx: &ReleaseContext,
@@ -1643,6 +1724,36 @@ async fn record_service(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn promotion_compares_platform_manifests_instead_of_the_shared_index() {
+        let index = "a".repeat(64);
+        let index_id = format!("sha256:{index}");
+        let arm = format!("sha256:{}", "b".repeat(64));
+        let amd = format!("sha256:{}", "c".repeat(64));
+        let manifest = |digest: &str| {
+            json!({
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "digest": digest,
+            })
+        };
+
+        let source = platform_image_identity(&manifest(&arm), &index_id, &index);
+        let other_platform = platform_image_identity(&manifest(&amd), &index_id, &index);
+        assert_eq!(source.as_deref(), Some(arm.as_str()));
+        assert_eq!(other_platform.as_deref(), Some(amd.as_str()));
+        assert!(verify_promoted_image(source.as_deref(), source.as_deref()).is_ok());
+        assert!(verify_promoted_image(source.as_deref(), other_platform.as_deref()).is_err());
+        assert!(verify_promoted_image(source.as_deref(), None).is_err());
+        assert_eq!(
+            platform_image_identity(&json!(null), &index_id, &index),
+            None
+        );
+        assert_eq!(
+            platform_image_identity(&json!(null), &arm, &index),
+            Some(arm)
+        );
+    }
 
     #[test]
     fn workspace_paths_cannot_escape_the_release_checkout() {

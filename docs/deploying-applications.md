@@ -123,9 +123,10 @@ Docker environment for the same source. Review the image digest, source smoke
 check, target runtime, variables, and routes, then queue a candidate. If the
 source recorded a smoke check, it must have passed.
 
-DEPLj pulls the recorded digest on the target and checks that Docker selected the
-same platform image ID before starting the candidate. The target uses its own
-variables and readiness checks. Once ready, follow the target's approval rules
+DEPLj pulls the recorded digest and checks the target container’s resolved
+platform image before starting it. Both environments must resolve the same
+platform image, even when the registry digest lists multiple architectures.
+The target uses its own variables and readiness checks. Once ready, follow the target's approval rules
 and promote manually. Repository builds and Compose releases continue to use
 their own release flow.
 
