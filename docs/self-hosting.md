@@ -156,6 +156,8 @@ the last entry you saw for your account. Full notes load when you expand an entr
 
 ## Backup, upgrade, and restore
 
+For a scheduled, encrypted export of the database, matching key, and stack configuration, follow the [control-plane recovery guide](control-plane-recovery.md).
+
 Keep a consistent SQLite backup, the matching master key, and the stack configuration. In **Settings → Readiness and recovery**, download a consistent SQLite snapshot. Store it as sensitive data and keep the key separately. You can also copy the complete data volume while DEPLj is stopped.
 
 If you use remote Docker, separately back up the secret-bearing Docker configuration and any transport credentials. Back up application data and workload volumes through their own storage and database procedures.

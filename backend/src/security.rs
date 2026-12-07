@@ -21,6 +21,13 @@ pub struct SecretVault {
 }
 
 impl SecretVault {
+    pub fn from_key_file(path: &Path) -> Result<Self> {
+        let key = Zeroizing::new(parse_key_file(path)?);
+        let cipher = XChaCha20Poly1305::new_from_slice(&key)
+            .map_err(|_| anyhow::anyhow!("master key must decode to exactly 32 bytes"))?;
+        Ok(Self { cipher })
+    }
+
     pub fn ephemeral() -> Self {
         Self {
             cipher: XChaCha20Poly1305::new(&XChaCha20Poly1305::generate_key(&mut OsRng)),
