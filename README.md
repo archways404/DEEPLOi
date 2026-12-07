@@ -7,6 +7,7 @@
   <p>
     <a href="#quick-start"><img src="https://img.shields.io/badge/Quick%20start-2563EB?style=for-the-badge" alt="Quick start"></a>
     <a href="https://deplj-demo.k14net.org"><img src="https://img.shields.io/badge/Live%20demo-334155?style=for-the-badge" alt="Live demo"></a>
+    <a href="https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv"><img src="https://img.shields.io/badge/Changelog-334155?style=for-the-badge" alt="Changelog"></a>
     <a href="#screenshots"><img src="https://img.shields.io/badge/Screenshots-334155?style=for-the-badge" alt="Screenshots"></a>
     <a href="#documentation"><img src="https://img.shields.io/badge/Documentation-334155?style=for-the-badge" alt="Documentation"></a>
   </p>

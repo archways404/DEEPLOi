@@ -48,6 +48,7 @@ use crate::{
 };
 
 mod approval_flags;
+mod changelog;
 mod checkgate;
 mod deployment_approvals;
 mod deployment_smoke;
@@ -134,6 +135,8 @@ pub fn router(state: AppState) -> Router {
             "/project-groups/{id}/bundled-k3s/namespaces",
             post(prepare_project_k3s_namespace),
         )
+        .route("/changelog", get(changelog::releases))
+        .route("/changelog/{id}", get(changelog::entry))
         .route("/updates", get(deplj_update_status))
         .route("/updates/check", post(check_deplj_update))
         .route("/updates/apply", post(apply_deplj_update))
