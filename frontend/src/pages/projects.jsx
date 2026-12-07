@@ -141,9 +141,11 @@ const strategyOptions = [
 ];
 
 export function ImportProjectPage() {
-  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
+  const { bootstrap } = useAuth();
+  const publicDemo = Boolean(bootstrap?.public_demo);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const guided = !publicDemo && searchParams.get("guide") === "true";
   const requestedStrategy = searchParams.get("strategy");
   const groupId = searchParams.get("group");
   const group = useQuery({ queryKey: ["project-groups", groupId], queryFn: () => queries.projectGroup(groupId), enabled: Boolean(groupId) });
@@ -192,6 +194,14 @@ export function ImportProjectPage() {
   const validNamespace = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace)
     && !namespace.startsWith("kube-") && !["default", "deplj-system", "deplj-system-acceptance"].includes(namespace);
   const placementReady = Boolean(cluster && validNamespace && (cluster.ownership_class !== "managed" || grantedTarget === grantKey));
+  const localTarget = guided && bootstrap?.local_k3s && /^deplj-k3s-[0-9a-f]{32}$/.test(cluster?.id || "");
+  const prepareNamespace = useMutation({
+    mutationFn: ({ clusterId, namespace }) => api(`/clusters/${encodeURIComponent(clusterId)}/local-namespace`, {
+      method: "POST",
+      body: { name: namespace },
+    }),
+  });
+
   function sourceSlug(name) {
     const part = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const prefix = groupId ? part(group.data?.project.name || "").slice(0, 24).replace(/-$/, "") || `project-${groupId.slice(-8)}` : "";
@@ -296,7 +306,9 @@ export function ImportProjectPage() {
       void client.invalidateQueries({ queryKey: ["project-groups"] });
       void client.invalidateQueries({ queryKey: ["dashboard"] });
       void client.invalidateQueries({ queryKey: ["environments"] });
-      if (kubernetes) {
+      if (guided && project.initial_environment_id) {
+        navigate(firstDeploymentPath(project.id, "environments", project.initial_environment_id));
+      } else if (kubernetes) {
         navigate(`/clusters?plan=true&environment=${encodeURIComponent(project.initial_environment_id)}`);
       } else {
         navigate(groupId ? `/projects/${project.id}/environments` : `/projects/${project.id}`);
@@ -342,7 +354,7 @@ export function ImportProjectPage() {
       <div className="grid gap-8 lg:grid-cols-[15rem_1fr]">
         <aside>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight">
-            {groupId ? "Add source" : "Import source"}
+            {guided ? "Deploy your first app" : groupId ? "Add source" : "Import source"}
           </h1>
           <ol className="mt-7 grid gap-2">
             {["Source", "Runtime strategy", "Environment", "Review"].map(
@@ -563,6 +575,14 @@ export function ImportProjectPage() {
                   options={connected.map((item) => ({ value: item.id, label: item.name }))} />
                 <Input label="Dedicated namespace" value={namespace} onChange={(event) => update("kubernetes_namespace", event.target.value)}
                   maxLength={63} hint={cluster?.ownership_class === "managed" ? "Review the managed grant below." : "Use an existing namespace dedicated to this environment."} />
+                {localTarget && <div className="space-y-2 sm:col-span-2">
+                  <Button variant="secondary" disabled={!validNamespace} loading={prepareNamespace.isPending}
+                    onClick={() => prepareNamespace.mutate({ clusterId, namespace })}>Prepare namespace on Local k3s</Button>
+                  {prepareNamespace.data?.name === namespace && prepareNamespace.variables?.clusterId === clusterId &&
+                    <p className="text-sm text-success" role="status">Namespace {namespace} is ready.</p>}
+                  {prepareNamespace.error && <ErrorState error={prepareNamespace.error} />}
+                </div>}
+
                 {clusterQuery.error && <ErrorState error={clusterQuery.error} retry={clusterQuery.refetch} />}
                 {!clusterQuery.isPending && !connected.length && <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
                   <Link to="/clusters?connect=true" target="_blank" rel="noopener" className="inline-flex min-h-9 items-center text-sm font-semibold text-accent">Connect or test a cluster</Link>
@@ -887,6 +907,27 @@ function RepositoryWebhook({ projectId }) {
   </Card>;
 }
 
+function firstDeploymentPath(projectId, page, environmentId) {
+  return `/projects/${projectId}/${page}?${new URLSearchParams({ guide: "true", environment: environmentId })}`;
+}
+
+function firstDeploymentNext(project, environment) {
+  if (environment.runtime_engine === "kubernetes") {
+    return `/clusters?${new URLSearchParams({ plan: "true", environment: environment.id })}`;
+  }
+  return firstDeploymentPath(project.id, "releases", environment.id);
+}
+
+function FirstDeploymentStep({ title, children, actions }) {
+  return <section className="mb-5 space-y-3 rounded-[var(--radius-md)] border border-accent/30 bg-accent-soft p-4">
+    <h2 className="font-semibold">{title}</h2>
+    <p className="text-sm leading-6 text-muted">{children}</p>
+    {actions && <div className="flex flex-wrap items-center gap-3">{actions}</div>}
+  </section>;
+}
+
+const guideLink = "inline-flex min-h-10 items-center rounded-[var(--radius-sm)] border bg-surface px-3 text-sm font-semibold hover:border-accent";
+
 export function EnvironmentsPage() {
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const { project } = useOutletContext();
@@ -988,6 +1029,8 @@ export function EnvironmentsPage() {
   if (query.error || destinations.error || clusters.error)
     return <ErrorState error={query.error || destinations.error || clusters.error} />;
   const editing = query.data.items.find((item) => item.id === editedId);
+  const guidedEnvironment = !publicDemo && params.get("guide") === "true"
+    && query.data.items.find((item) => item.id === params.get("environment"));
   const connectedClusters = (clusters.data.items || []).filter((cluster) => cluster.status === "connected" && (!cluster.project_group_id || cluster.project_group_id === project.group_id));
   const formCluster = connectedClusters.find((cluster) => cluster.id === form.cluster_id);
   const createNeedsGrant = form.runtime_engine === "kubernetes" && formCluster?.ownership_class === "managed";
@@ -1008,6 +1051,18 @@ export function EnvironmentsPage() {
   }
   return (
     <div>
+      {guidedEnvironment && <FirstDeploymentStep title={`Configure ${guidedEnvironment.name}`} actions={<>
+        <Link className={guideLink} to={firstDeploymentPath(project.id, "secrets", guidedEnvironment.id)}>Set variables</Link>
+        {guidedEnvironment.runtime_engine !== "kubernetes" && <>
+          <Button variant="secondary" onClick={() => openPlacement(guidedEnvironment)}>Choose Docker host</Button>
+          <Button variant="secondary" onClick={() => setReadinessEnvironment(guidedEnvironment)}>Edit readiness check</Button>
+        </>}
+        <Link className={guideLink} to={firstDeploymentNext(project, guidedEnvironment)}>{guidedEnvironment.runtime_engine === "kubernetes" ? "Plan application" : "Continue to release"}</Link>
+      </>}>
+        {guidedEnvironment.runtime_engine === "kubernetes"
+          ? "Select an existing namespace your cluster credentials can deploy to. Review inherited variables and the repository manifest in the planner before applying."
+          : "Add any variables the app needs and verify the readiness path. It must return a successful HTTP response when the app is ready."}
+      </FirstDeploymentStep>}
       <div className="mb-5 flex items-center justify-between">
         <div>
           <h2 className="text-xl font-semibold">Environments</h2>
@@ -1259,6 +1314,8 @@ export function ReleasesPage() {
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const { project } = useOutletContext();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const guided = !publicDemo && params.get("guide") === "true";
   const imageDigest = project.source_strategy?.kind === "image"
     ? project.source_strategy.image.split("@sha256:")[1] || ""
     : "";
@@ -1283,7 +1340,13 @@ export function ReleasesPage() {
     onSuccess: ({ id }) => {
       client.invalidateQueries({ queryKey: ["releases", project.id] });
       setOpen(false);
-      void navigate(`/projects/${project.id}/releases/${encodeURIComponent(id)}`);
+      void navigate(`/projects/${project.id}/releases/${encodeURIComponent(id)}${guided ? "?guide=true" : ""}`);
+    },
+  });
+  const resolveBranch = useMutation({
+    mutationFn: (id) => api(`/environments/${encodeURIComponent(id)}/branch-head`, { method: "POST" }),
+    onSuccess: ({ commit_sha }, id) => {
+      setForm((current) => current.environment_id === id ? { ...current, commit_sha } : current);
     },
   });
   if (query.isLoading || envs.isLoading) return <LoadingState />;
@@ -1294,6 +1357,10 @@ export function ReleasesPage() {
   const validRevision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(form.commit_sha.trim());
   return (
     <div>
+      {guided && dockerEnvironments.some((environment) => environment.id === params.get("environment")) &&
+        <FirstDeploymentStep title="Review and queue the first release">
+          Queue the pinned image or select the configured branch head. Once the candidate passes readiness checks, the release page shows whether it needs approval before promotion.
+        </FirstDeploymentStep>}
       <div className="mb-5 flex items-center justify-between">
         <div>
           <h2 className="text-xl font-semibold">Immutable releases</h2>
@@ -1307,7 +1374,9 @@ export function ReleasesPage() {
           disabled={!dockerEnvironments.length}
           onClick={() => {
             mutation.reset();
-            setForm({ environment_id: dockerEnvironments[0]?.id || "", commit_sha: imageDigest });
+            resolveBranch.reset();
+            const guidedId = guided && dockerEnvironments.find((environment) => environment.id === params.get("environment"))?.id;
+            setForm({ environment_id: guidedId || dockerEnvironments[0]?.id || "", commit_sha: imageDigest });
             setOpen(true);
           }}
         >
@@ -1394,7 +1463,7 @@ export function ReleasesPage() {
             </Button>
             <Button
               loading={mutation.isPending}
-              disabled={!selectedEnvironment || !validRevision}
+              disabled={!selectedEnvironment || !validRevision || resolveBranch.isPending}
               onClick={() => mutation.mutate()}
             >
               Queue release
@@ -1412,7 +1481,7 @@ export function ReleasesPage() {
                   className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-[var(--radius-sm)] border px-3 text-sm ${form.environment_id === e.id ? "border-accent bg-accent-soft" : "bg-surface"}`}
                 >
                   <input type="radio" name="release-environment" checked={form.environment_id === e.id}
-                    onChange={() => setForm({ ...form, environment_id: e.id })} disabled={mutation.isPending} />
+                    onChange={() => setForm({ ...form, environment_id: e.id })} disabled={mutation.isPending || resolveBranch.isPending} />
                   {e.name}
                 </label>
               ))}
@@ -1424,9 +1493,15 @@ export function ReleasesPage() {
             className="font-mono"
             value={form.commit_sha}
             onChange={(e) => setForm({ ...form, commit_sha: e.target.value })}
-            readOnly={Boolean(imageDigest)}
+            readOnly={Boolean(imageDigest) || resolveBranch.isPending}
             hint={imageDigest ? "This digest is pinned by the project's source configuration." : "Use the full 40- or 64-character hexadecimal commit SHA."}
           />
+          {guided && !imageDigest && selectedEnvironment && <div>
+            <Button variant="secondary" loading={resolveBranch.isPending} disabled={mutation.isPending} onClick={() => resolveBranch.mutate(selectedEnvironment.id)}>
+              Use branch head ({selectedEnvironment.branch_pattern})
+            </Button>
+            {resolveBranch.error && <ErrorState error={resolveBranch.error} />}
+          </div>}
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>
       </Dialog>
@@ -1460,6 +1535,8 @@ function ReleaseEnvironmentReview({ environment, projectId }) {
 
 export function ReleaseDetailPage() {
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
+  const { project } = useOutletContext();
+  const [params] = useSearchParams();
   const { releaseId } = useParams();
   const client = useQueryClient();
   const [selectedStage, setSelectedStage] = useState("all");
@@ -1510,6 +1587,9 @@ export function ReleaseDetailPage() {
         <ArrowLeft className="size-4" />
         Releases
       </Link>
+      {!publicDemo && params.get("guide") === "true" && <FirstDeploymentStep title="Follow the deployment" actions={<Link className={guideLink} to={`/projects/${project.id}/logs`}>Open deployments and logs</Link>}>
+        Follow the pipeline below. If approval is required, review the candidate and promote it when ready. Open deployments and logs to find the running app and its address.
+      </FirstDeploymentStep>}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-accent">
@@ -1755,12 +1835,19 @@ export function ProjectSecretsPage() {
   if (environments.error) return <ErrorState error={environments.error} retry={environments.refetch} />;
   const items = environments.data.items;
   const selected = items.find((item) => item.id === params.get("environment")) || items[0];
+  const guided = params.get("guide") === "true";
   return <section className="space-y-4">
+    {guided && selected && <FirstDeploymentStep title={`Set variables for ${selected.name}`} actions={<>
+      <Link className={guideLink} to={firstDeploymentPath(project.id, "environments", selected.id)}>Back to environment</Link>
+      <Link className={guideLink} to={firstDeploymentNext(project, selected)}>Continue to deployment</Link>
+    </>}>
+      Save the variables your app needs for this environment. If the app runs with its defaults, continue to deployment.
+    </FirstDeploymentStep>}
     <div className="flex flex-wrap items-end justify-between gap-3">
       <h2 className="text-xl font-semibold">Environment variables</h2>
       {selected && <div className="w-full sm:max-w-72"><SelectField label="Environment" value={selected.id}
         options={items.map((item) => ({ value: item.id, label: item.name }))}
-        onChange={(id) => setParams({ environment: id }, { replace: true })} /></div>}
+        onChange={(id) => setParams({ environment: id, ...(guided ? { guide: "true" } : {}) }, { replace: true })} /></div>}
     </div>
     <Button variant="secondary" size="sm" aria-expanded={showScopes} onClick={() => setShowScopes(!showScopes)}>Source and branch variables</Button>
     {showScopes && <ScopedVariables scope="project" ownerId={project.id} title="Source and branch variables" initialRuntime={selected?.runtime_engine === "kubernetes" ? "kubernetes" : "docker"} />}

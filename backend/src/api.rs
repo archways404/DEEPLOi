@@ -150,6 +150,10 @@ pub fn router(state: AppState) -> Router {
             delete(delete_docker_destination),
         )
         .route("/clusters", get(list_clusters).post(upsert_cluster))
+        .route(
+            "/clusters/{id}/local-namespace",
+            post(prepare_local_k3s_namespace),
+        )
         .route("/managed-host/status", get(managed_host_status))
         .route("/managed-host/preflight", get(managed_host_preflight))
         .route("/managed-host/plan", post(managed_host_plan))
@@ -239,6 +243,10 @@ pub fn router(state: AppState) -> Router {
         .route("/environments/{id}", put(update_environment))
         .route("/environments/{id}/branch", put(update_environment_branch))
         .route("/environments/{id}/readiness", put(update_docker_readiness))
+        .route(
+            "/environments/{id}/branch-head",
+            post(resolve_docker_branch_head),
+        )
         .route(
             "/environments/{id}/branch-reviews",
             get(list_branch_reviews).post(prepare_branch_review),
@@ -3544,9 +3552,70 @@ async fn prepare_project_k3s_namespace(
             "Connect the project’s k3s cluster first",
         ));
     }
+    let created = prepare_k3s_namespace(&state, &cluster, name).await?;
+    drop(lifecycle);
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.project_k3s.namespace.prepare",
+        "project_group",
+        Some(&id),
+        "success",
+        json!({"namespace":name,"created":created}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"name":name,"created":created})))
+}
+
+async fn prepare_local_k3s_namespace(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<ProjectNamespaceInput>,
+) -> ApiResult<axum::Json<Value>> {
+    let user = require_auth(&headers, &state, true).await?;
+    let local_id = id
+        .strip_prefix("deplj-k3s-")
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit()));
+    if !state.config.local_k3s || state.config.demo_mode || !local_id {
+        return Err(ApiError::not_found("Local k3s cluster not found"));
+    }
+    let connected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM clusters WHERE id=? AND server_url=? AND status='connected')",
+    )
+    .bind(&id)
+    .bind(format!("https://{id}:6443"))
+    .fetch_one(&state.db)
+    .await?;
+    if !connected {
+        return Err(ApiError::conflict("Wait for Local k3s to be ready"));
+    }
+    let name = input.name.trim();
+    if name.len() > 63 || !validate_slug(name) || is_system_namespace(name) {
+        return Err(ApiError::bad_request(
+            "Use a non-system namespace of up to 63 lowercase letters, digits, or hyphens",
+        ));
+    }
+    let created = prepare_k3s_namespace(&state, &id, name).await?;
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.local_k3s.namespace.prepare",
+        "cluster",
+        Some(&id),
+        "success",
+        json!({"namespace":name,"created":created}),
+    )
+    .await?;
+    Ok(axum::Json(json!({"name":name,"created":created})))
+}
+
+async fn prepare_k3s_namespace(state: &AppState, cluster: &str, name: &str) -> ApiResult<bool> {
     let created = kubernetes::run_kubectl(
-        &state,
-        &cluster,
+        state,
+        cluster,
         &[
             "create".into(),
             "namespace".into(),
@@ -3559,8 +3628,8 @@ async fn prepare_project_k3s_namespace(
     .success;
     if !created {
         let output = kubernetes::run_kubectl(
-            &state,
-            &cluster,
+            state,
+            cluster,
             &[
                 "get".into(),
                 "namespace".into(),
@@ -3578,19 +3647,7 @@ async fn prepare_project_k3s_namespace(
             ));
         }
     }
-    drop(lifecycle);
-    audit(
-        &state.db,
-        "user",
-        Some(&user.user_id),
-        "runtime.project_k3s.namespace.prepare",
-        "project_group",
-        Some(&id),
-        "success",
-        json!({"namespace":name,"created":created}),
-    )
-    .await?;
-    Ok(axum::Json(json!({"name":name,"created":created})))
+    Ok(created)
 }
 
 fn ensure_project_k3s_not_deleting(cluster_id: &str) -> ApiResult<()> {
@@ -7543,6 +7600,96 @@ fn validate_docker_readiness(health_path: &str, timeout: i64) -> ApiResult<()> {
 struct DockerReadinessInput {
     health_path: String,
     readiness_timeout_seconds: i64,
+}
+
+async fn resolve_docker_branch_head(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, true).await?;
+    if state.config.demo_mode {
+        return Err(ApiError::forbidden(
+            "Branch lookup requires a real workspace",
+        ));
+    }
+    let (branch, clone_url, integration): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT e.branch_pattern,r.clone_url,r.integration_id FROM environments e
+         JOIN projects p ON p.id=e.project_id JOIN repositories r ON r.id=p.repository_id
+         WHERE e.id=? AND e.runtime_engine='docker' AND p.status!='pending_deletion'
+         AND r.provider='github'",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("GitHub Docker environment not found"))?;
+    let url =
+        url::Url::parse(&clone_url).map_err(|_| ApiError::bad_request("Invalid repository URL"))?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ApiError::bad_request(
+            "Branch lookup requires a GitHub HTTPS repository",
+        ));
+    }
+    let branch = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
+    if branch.is_empty()
+        || branch
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '*' | '?' | '[' | ' '))
+    {
+        return Err(ApiError::bad_request(
+            "Set an exact branch name on the environment",
+        ));
+    }
+    let reference = format!("refs/heads/{branch}");
+    let lookup_error = || {
+        ApiError::conflict(
+            "Could not find the configured branch. Check the branch name and GitHub connection.",
+        )
+    };
+    let (mut env, _redactions) =
+        crate::runtime::git_auth_for_integration(&state, integration.as_deref())
+            .await
+            .map_err(|_| lookup_error())?;
+    env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+    let args = [
+        "-c",
+        "http.followRedirects=false",
+        "ls-remote",
+        "--refs",
+        "--exit-code",
+        "--",
+        &clone_url,
+        &reference,
+    ]
+    .map(str::to_owned);
+    let output = crate::adapters::run_safe(
+        "git",
+        &args,
+        &state.config.data_dir,
+        &env,
+        std::time::Duration::from_secs(15),
+    )
+    .await
+    .map_err(|_| lookup_error())?;
+    let sha = output
+        .success
+        .then(|| output.stdout.trim_end().split_once('\t'))
+        .flatten()
+        .filter(|(sha, observed_ref)| {
+            *observed_ref == reference
+                && matches!(sha.len(), 40 | 64)
+                && sha.bytes().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|(sha, _)| sha)
+        .ok_or_else(lookup_error)?;
+    Ok(axum::Json(json!({"commit_sha":sha})))
 }
 
 async fn update_docker_readiness(

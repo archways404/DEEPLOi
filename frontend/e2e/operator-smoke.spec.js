@@ -29,6 +29,52 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
+test('a fresh workspace offers guided deployment', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/dashboard', (route) => route.fulfill({ json: {
+    counts: { projects: 0, active_deployments: 0, failed_jobs: 0, connected_clusters: 0 },
+    recent_releases: [],
+  } }))
+  await page.goto('/dashboard')
+  await page.getByRole('link', { name: 'Start deployment' }).click()
+  await expect(page.getByRole('heading', { name: 'Deploy your first app' })).toBeVisible()
+})
+
+test('the deployment guide pins the branch of the chosen environment', async ({ page }) => {
+  await mockDashboard(page)
+  const commit = 'a'.repeat(40)
+  const project = { id: 'guided', name: 'Guide', slug: 'guide', repository: { provider: 'github', owner: 'demo', name: 'repo' }, source_strategy: { kind: 'dockerfile' } }
+  await page.route('**/api/projects/guided', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/projects/guided/environments', (route) => route.fulfill({ json: { items: [
+    { id: 'dev-env', name: 'Development', auto_deploy: true, branch_pattern: 'dev' },
+    { id: 'prod-env', name: 'Production', approval_required: true, branch_pattern: 'main' },
+  ] } }))
+  await page.route('**/api/environments/prod-env/effective-variables', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/environments/prod-env/branch-head', (route) => route.fulfill({ json: { commit_sha: commit } }))
+  await page.route('**/api/projects/guided/releases', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: [] } })
+    expect(route.request().postDataJSON()).toMatchObject({ environment_id: 'prod-env', commit_sha: commit })
+    return route.fulfill({ status: 202, json: { id: 'release-1' } })
+  })
+  await page.route('**/api/releases/release-1', (route) => route.fulfill({ json: {
+    release: { id: 'release-1', commit_sha: commit, status: 'queued', trigger_kind: 'manual', environment_name: 'Production' },
+    events: [], jobs: [], job_events: [],
+  } }))
+
+  await page.goto('/projects/guided/environments?guide=true&environment=prod-env')
+  await expect(page.getByRole('heading', { name: 'Configure Production' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Set variables' })).toHaveAttribute('href', '/projects/guided/secrets?guide=true&environment=prod-env')
+  await page.getByRole('link', { name: 'Continue to release' }).click()
+  await page.getByRole('button', { name: 'Queue release' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Queue an immutable release' })
+  await expect(dialog.getByRole('radio', { name: 'Production' })).toBeChecked()
+  await dialog.getByRole('button', { name: 'Use branch head (main)' }).click()
+  await expect(dialog.getByRole('textbox', { name: 'Full commit SHA' })).toHaveValue(commit)
+  await dialog.getByRole('button', { name: 'Queue release' }).click()
+  await expect(page.getByRole('link', { name: 'Open deployments and logs' })).toHaveAttribute('href', '/projects/guided/logs')
+})
+
 test('the create-project dialog closes from the backdrop and returns focus', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects', (route) => route.fulfill({ json: { items: [] } }))

@@ -2,6 +2,13 @@
 
 Use a public, digest-pinned Nginx image to verify that DEPLj can start a container, check its readiness, and promote it. The example uses Docker and works without a GitHub connection or registry credentials.
 
+Open **Overview → Deploy your first app** when you're starting from a workspace
+with no active deployments. The guide opens the source import, then keeps your
+chosen environment selected while you configure variables and readiness.
+For a GitHub Docker source, use **Use branch head** when reviewing the release
+to fill in the commit SHA. Review the SHA before queueing. For Kubernetes,
+continue to the application planner with the assigned cluster and namespace.
+
 ## Check the destination
 
 Sign in after [installing DEPLj](self-hosting.md). Open **Destinations** and check that Docker is available. If you installed the bundled stack, start **Local Docker Engine** if it is stopped. For a remote Docker host, test the connection before deploying. [Runtime placement](runtime-placement.md)
