@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import { createContext, lazy, Suspense, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ExternalLink, Newspaper } from 'lucide-react'
 import { useAuth } from '../app/providers'
@@ -123,6 +123,16 @@ export function ChangelogButton({ iconOnly = false }) {
 }
 
 function ChangelogDialog({ releases, unreadIds, onSetRead, onClose }) {
+  const [unreadOnly, setUnreadOnly] = useState(false)
+  const unreadFilter = useRef(null)
+  const entries = releases.data ?? []
+  const visibleEntries = unreadOnly ? entries.filter((release) => unreadIds.has(release.id)) : entries
+
+  function setEntryRead(id, read) {
+    if (unreadOnly && read) unreadFilter.current?.focus({ preventScroll: true })
+    onSetRead([id], read)
+  }
+
   return <Dialog open title="Changelog" size="lg" onClose={onClose} actions={<>
     <a href={changelogUrl} target="_blank" rel="noreferrer"
       className="inline-flex min-h-9 items-center gap-2 px-2 text-sm font-medium text-accent-strong hover:underline">
@@ -134,27 +144,37 @@ function ChangelogDialog({ releases, unreadIds, onSetRead, onClose }) {
   </>}>
     {releases.isPending ? <LoadingState label="Loading the changelog" />
       : releases.error ? <ErrorState error={releases.error} retry={releases.refetch} />
-      : releases.data.length ? <ul className="divide-y">
-        {releases.data.map((release) => {
-          const unread = unreadIds.has(release.id)
-          const action = unread ? 'Mark as read' : 'Mark as unread'
-          return <li key={release.id} className="py-4 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <div className="min-w-0">
-                <h3 className="break-words font-semibold">{release.title}</h3>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-                  <time className="text-muted" dateTime={release.publishedAt}>{releaseDate.format(new Date(release.publishedAt))}</time>
-                  {unread && <span className="rounded-full bg-accent-soft px-2 py-0.5 font-medium text-accent-strong">Unread</span>}
+      : entries.length ? <>
+        <div role="group" aria-label="Filter changelog" className="mb-4 flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant={unreadOnly ? 'ghost' : 'secondary'}
+            aria-pressed={!unreadOnly} onClick={() => setUnreadOnly(false)}>All entries</Button>
+          <Button ref={unreadFilter} type="button" size="sm" variant={unreadOnly ? 'secondary' : 'ghost'}
+            aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>
+            Unread <span className="font-mono tabular-nums">{unreadIds.size}</span>
+          </Button>
+        </div>
+        {visibleEntries.length ? <ul className="divide-y">
+          {visibleEntries.map((release) => {
+            const unread = unreadIds.has(release.id)
+            const action = unread ? 'Mark as read' : 'Mark as unread'
+            return <li key={release.id} className="py-4 first:pt-0 last:pb-0">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div className="min-w-0">
+                  <h3 className="break-words font-semibold">{release.title}</h3>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                    <time className="text-muted" dateTime={release.publishedAt}>{releaseDate.format(new Date(release.publishedAt))}</time>
+                    {unread && <span className="rounded-full bg-accent-soft px-2 py-0.5 font-medium text-accent-strong">Unread</span>}
+                  </div>
                 </div>
+                <Button size="sm" variant="secondary" aria-label={`${action} — ${release.title}`}
+                  onClick={() => setEntryRead(release.id, unread)}>{action}</Button>
               </div>
-              <Button size="sm" variant="secondary" aria-label={`${action} — ${release.title}`}
-                onClick={() => onSetRead([release.id], unread)}>{action}</Button>
-            </div>
-            {release.excerpt && <p className="mt-2 text-sm leading-6 text-muted">{release.excerpt}</p>}
-            <ReleaseNotes release={release} />
-          </li>
-        })}
-      </ul> : <p className="text-sm text-muted">No releases have been published yet.</p>}
+              {release.excerpt && <p className="mt-2 text-sm leading-6 text-muted">{release.excerpt}</p>}
+              <ReleaseNotes release={release} />
+            </li>
+          })}
+        </ul> : <p role="status" className="py-4 text-sm text-muted">You’re all caught up. There are no unread entries.</p>}
+      </> : <p className="text-sm text-muted">No releases have been published yet.</p>}
   </Dialog>
 }
 
