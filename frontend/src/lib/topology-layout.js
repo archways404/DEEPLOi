@@ -24,3 +24,30 @@ export function buildTopologyLayout(nodes, grouping = 'flow') {
   })
   return { nodes: positioned, groups: groupBoxes, width: Math.max(760, startX * 2 + groups.length * columnWidth), height: Math.max(580, startY + maxRows * rowHeight + 36) }
 }
+
+export function traceIngress(topology, ingressId) {
+  const nodes = new Map((topology?.nodes || []).map((node) => [node.id, node]))
+  const ingress = nodes.get(ingressId)
+  if (ingress?.kind !== 'Ingress') return []
+  const downstream = new Map()
+  for (const { source, target, relationship } of topology.edges || []) {
+    const from = nodes.get(source)
+    const to = nodes.get(target)
+    if (!from || !to || from.namespace !== ingress.namespace || to.namespace !== ingress.namespace) continue
+    const routes = relationship === 'routes' && (
+      (from.kind === 'Ingress' && to.kind === 'Service') ||
+      (from.kind === 'Service' && (to.lane === 'workload' || to.kind === 'Pod'))
+    )
+    const owns = relationship === 'owns' && from.lane === 'workload' && to.kind === 'Pod'
+    if (routes || owns) {
+      if (!downstream.has(source)) downstream.set(source, new Set())
+      downstream.get(source).add(target)
+    }
+  }
+  function paths(id) {
+    const targets = downstream.get(id)
+    return targets?.size ? [...targets].flatMap((target) => paths(target).map((path) => [nodes.get(id), ...path])) : [[nodes.get(id)]]
+  }
+  const attention = (path) => path.filter((node) => node.status !== 'healthy').length
+  return paths(ingressId).sort((a, b) => attention(b) - attention(a))
+}
