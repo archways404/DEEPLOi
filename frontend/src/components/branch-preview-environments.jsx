@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { useAuth } from '../app/providers'
 import { api } from '../lib/api'
-import { formatTime } from '../lib/utils'
+import { formatTime, shortSha } from '../lib/utils'
 import { Button, Card, Dialog, ErrorState, Input, LoadingState, SelectField, Status } from './ui'
 
 export function BranchPreviewEnvironments({ project, environments }) {
@@ -50,8 +50,21 @@ export function BranchPreviewEnvironments({ project, environments }) {
                       <span className="min-w-0 break-all font-mono text-sm">{item.pull_request_number ? `PR #${item.pull_request_number} / ` : ''}{item.branch}</span>
                       {cleanupFailed ? <span className="text-xs font-medium text-danger">Cleanup failed</span>
                         : expiring ? <span className="text-xs font-medium text-muted">Expiring</span>
-                        : <Status value={item.application_status || (item.review_status === 'succeeded' ? 'ready' : item.review_status) || item.release_status || 'queued'} />}
+                        : !item.pull_request_number && <Status value={item.release_status || 'queued'} />}
                     </div>
+                    {item.pull_request_number && !expiring && <div className="grid gap-2 text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-muted">Commit review</span>
+                        {item.preview_sha && <code title={item.preview_sha}>{shortSha(item.preview_sha)}</code>}
+                        <Status value={item.review_status === 'succeeded' ? 'ready' : item.review_status || 'queued'} />
+                      </div>
+                      {item.review_status === 'failed' && item.review_error && <p className="break-words text-xs text-danger">{item.review_error}</p>}
+                      {item.application_status && <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-muted">Deployment</span>
+                        {item.application_sha && <code title={item.application_sha}>{shortSha(item.application_sha)}</code>}
+                        <Status value={item.application_status} />
+                      </div>}
+                    </div>}
                     <p className="text-xs tabular-nums text-muted">Expires {formatTime(item.expires_at * 1000)}</p>
                     <div className="flex flex-wrap items-center gap-3">
                       {!expiring && item.host_address && item.host_port && <a className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" href={`http://${item.host_address}:${item.host_port}`} target="_blank" rel="noopener noreferrer">Open preview</a>}
