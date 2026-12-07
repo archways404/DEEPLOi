@@ -178,6 +178,7 @@ async fn prepare(db: &mut SqliteConnection, event: &Event<'_>) -> Result<Option<
     let source = kubernetes_source::current_source(db, &environment)
         .await?
         .context("Preview source disappeared")?;
+    crate::github_preview_checks::track(db, event.project, &sha, &source).await?;
     let (_, job, queued) = kubernetes_source::queue(db, source, Some(&sha)).await?;
     sqlx::query("UPDATE webhook_deliveries SET result='queued_preview_review' WHERE provider='github' AND delivery_id=?")
         .bind(event.delivery).execute(&mut *db).await?;

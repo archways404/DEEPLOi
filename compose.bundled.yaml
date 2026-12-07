@@ -5,6 +5,7 @@ services:
     image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
     restart: unless-stopped
     environment:
+      DEPLJ_GITHUB_PREVIEW_CHECKS: "${DEPLJ_GITHUB_PREVIEW_CHECKS:-false}"
       DEPLJ_GITHUB_DEVICE_CLIENT_ID: "${DEPLJ_GITHUB_DEVICE_CLIENT_ID:-}"
       DEPLJ_GITHUB_OAUTH_CLIENT_ID: "${DEPLJ_GITHUB_OAUTH_CLIENT_ID:-}"
       DEPLJ_GITHUB_OAUTH_CLIENT_SECRET: "${DEPLJ_GITHUB_OAUTH_CLIENT_SECRET:-}"

@@ -8,6 +8,7 @@ pub mod db;
 mod deplj_updates;
 mod deployment_smoke;
 pub mod domain;
+mod github_preview_checks;
 pub mod host_acceptance;
 pub mod host_artifact;
 pub mod host_client;
