@@ -242,9 +242,21 @@ was still running. Once its agent stopped and its heartbeat was stale, the
 CLI deleted the reviewed Node and retired the enrollment record. The
 replacement workload remained running.
 
+## Native autoscaling acceptance
+
+On a fresh Debian 13 AMD64 QEMU guest, the Full bundle from `80c61f5` passed
+bootstrap, verified resource metrics, and registered the managed destination.
+k3s `v1.37.2+k3s1` ran Metrics Server `v0.9.0` pinned to manifest digest
+`sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0`.
+
+The [native gate](../deploy/lab/README.md#native-full-autoscaling) drove the
+target Deployment from one Ready replica to three and back to one. The control
+Deployment stayed at one. DEPLj reported metrics as unavailable while Metrics
+Server was scaled to zero and available again after its replicas were restored.
+
 ## Remaining acceptance
 
 The installer, guided bootstrap, service restart gate, offline recovery,
-native maintenance, credential rotation, repair, and uninstall have been
-verified on Debian 13 AMD64. Live autoscaling on native Full, worker-aware
-maintenance and recovery, and control-plane HA are tracked in [TODO.md](../TODO.md).
+native maintenance, credential rotation, repair, uninstall, and autoscaling
+have been verified on Debian 13 AMD64. Worker-aware maintenance and recovery
+and control-plane HA are tracked in [TODO.md](../TODO.md).

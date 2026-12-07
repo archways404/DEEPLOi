@@ -57,8 +57,7 @@ evidence are present in the same revision.
   on disposable k3s. The target scaled from one to three ready replicas and
   returned to one. The control stayed at one. Verified degraded capability
   reporting after Metrics Server stopped and restored metrics afterward.
-- [ ] Run the same workload proof against the native Full installation and
-  record the k3s version and Metrics Server lifecycle evidence.
+- [x] Run the [native Full autoscaling gate](docs/deplj-full.md#native-autoscaling-acceptance) and record the k3s version and Metrics Server lifecycle evidence.
 
 ### 4. Ship a complete managed-k3s installation mode
 
@@ -159,7 +158,7 @@ evidence are present in the same revision.
   a replacement AMD64 VM using the supported restore. Verify the original
   owner, scoped cluster connection, and marker read by a newly started Pod.
   [Cold recovery drill](docs/deplj-full.md#cold-recovery-drill)
-- [ ] Exercise the live per-component scaling gate on a native Full host.
+- [x] Exercise the [live per-component scaling gate on a native Full host](docs/deplj-full.md#native-autoscaling-acceptance).
 - [ ] Add failure gates for unsupported hosts, occupied ports, interrupted
   installation, k3s API loss, missing metrics, exhausted capacity, failed HPA
   reconciliation, credential rotation, and partially completed upgrades.
