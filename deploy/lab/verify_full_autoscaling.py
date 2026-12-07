@@ -53,7 +53,7 @@ def verify(plane, cluster_id):
 
     server = json.loads(kubectl("version", "-o", "json"))["serverVersion"]["gitVersion"]
     metrics_path = ("-n", "kube-system", "deployment/metrics-server")
-    deployment = json.loads(kubectl("get", *metrics_path))
+    deployment = json.loads(kubectl("get", *metrics_path, "-o", "json"))
     image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
     expected = {
         "v1.37.2+k3s1": "v0.9.0@sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0",
