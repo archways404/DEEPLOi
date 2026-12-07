@@ -116,6 +116,19 @@ A newly queued revision renews the lifetime. Redelivery of an existing release k
 
 Open the project’s **Environments** page and select **Readiness settings** on the Docker environment. Enter an HTTP path served by your application, such as `/ready`, and a timeout from 1 to 900 seconds. DEPLj uses the saved settings when it starts a candidate and checks that the application is ready.
 
+### Promote a tested OCI image to another environment
+
+Open an active OCI image release and choose **Promote to environment**. Pick a
+Docker environment for the same source. Review the image digest, source smoke
+check, target runtime, variables, and routes, then queue a candidate. If the
+source recorded a smoke check, it must have passed.
+
+DEPLj pulls the recorded digest on the target and checks that Docker selected the
+same platform image ID before starting the candidate. The target uses its own
+variables and readiness checks. Once ready, follow the target's approval rules
+and promote manually. Repository builds and Compose releases continue to use
+their own release flow.
+
 ### Preview a Kubernetes pull request
 
 On a GitHub source with a Kubernetes environment assigned to **Local k3s**,

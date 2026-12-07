@@ -1027,6 +1027,44 @@ test('a Docker release reviews the selected environment before queueing', async 
   expect(queued).toMatchObject({ environment_id: 'prod-env', commit_sha: commit })
 })
 
+test('an active OCI release can be reviewed and staged in another environment', async ({ page }) => {
+  await mockDashboard(page)
+  const sha = 'a'.repeat(64)
+  const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', repository: { provider: 'registry', owner: 'example', name: 'app' }, source_strategy: { kind: 'image' } }
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: project }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [
+    { id: 'stage', name: 'Staging', runtime_engine: 'docker' },
+    { id: 'prod', name: 'Production', runtime_engine: 'docker' },
+  ] } }))
+  for (const id of ['source-release', 'target-release']) {
+    await page.route(`**/api/releases/${id}`, (route) => route.fulfill({ json: {
+      release: { id, commit_sha: sha, status: id === 'source-release' ? 'active' : 'queued',
+        actor: 'owner', trigger_kind: 'manual', image_source: true, environment_id: 'stage', environment_name: 'Staging' },
+      events: [], jobs: [], job_events: [],
+    } }))
+  }
+  await page.route('**/api/releases/source-release/environment-promotion**', async (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ environment_id: 'prod', confirmation: 'reviewed' })
+      return route.fulfill({ status: 202, json: { id: 'target-release' } })
+    }
+    return route.fulfill({ json: { confirmation: 'reviewed', review: {
+      source_environment: 'Staging', target_environment: 'Production', target_destination: 'Edge Docker',
+      runtime_port: 8080, image: `example/app@sha256:${sha}`, source_smoke_check: { status: 'passed', http_status: 200 },
+      variables: { PRODUCTION_TOKEN: { change: 'added', origin: 'environment' } }, routes: [['prod.example.test', '/', 'existing']],
+    } } })
+  })
+  await page.goto('/projects/project-1/releases/source-release')
+  await page.getByRole('button', { name: 'Promote to environment' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Promote image to another environment' })
+  await dialog.getByRole('button', { name: /Target environment/ }).click()
+  await dialog.getByRole('option', { name: 'Production' }).getByRole('button').click()
+  await expect(dialog.getByText('PRODUCTION_TOKEN')).toBeVisible()
+  await expect(dialog.getByText('Source smoke check: passed (HTTP 200)')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Queue target candidate' }).click()
+  await expect(page).toHaveURL(/\/releases\/target-release$/)
+})
+
 test('a failed release exposes its stage, diagnosis, and syntax-aware build log', async ({ page }) => {
   await mockDashboard(page)
   const project = { id: 'project-1', name: 'Studio', slug: 'studio', status: 'active', source_strategy_version: 1, repository: { provider: 'github', owner: 'northstar', name: 'studio', default_branch: 'main', private: true }, source_strategy: { kind: 'dockerfile' } }

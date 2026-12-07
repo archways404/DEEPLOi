@@ -1,3 +1,4 @@
+import { EnvironmentPromotion } from '../components/environment-promotion'
 import { DeploymentFreezeDialog } from "../components/deployment-freeze";
 import { ReleaseComparison } from "../components/release-comparison";
 import { BranchPreviewEnvironments } from "../components/branch-preview-environments";
@@ -1543,7 +1544,9 @@ function ReleaseEnvironmentReview({ environment, projectId }) {
 }
 
 export function ReleaseDetailPage() {
-  const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
+  const { bootstrap, user } = useAuth();
+  const publicDemo = Boolean(bootstrap?.public_demo);
+  const [promotionOpen, setPromotionOpen] = useState(false);
   const { project } = useOutletContext();
   const [params] = useSearchParams();
   const { releaseId } = useParams();
@@ -1612,7 +1615,11 @@ export function ReleaseDetailPage() {
           </p>
           <CheckGateLink connection={release.checkgate} />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!publicDemo && user?.role === "owner" && release.image_source && !release.branch_preview && release.status === "active" &&
+            <Button variant="secondary" onClick={() => setPromotionOpen(true)}>Promote to environment</Button>}
+          {promotionOpen && <EnvironmentPromotion projectId={project.id} release={release}
+            onClose={() => setPromotionOpen(false)} />}
           <Status value={pipeline.status || release.status} />
           {!publicDemo && !release.branch_preview && release.status === "ready" && (
             <Button

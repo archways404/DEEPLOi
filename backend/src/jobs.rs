@@ -947,9 +947,10 @@ async fn run_release_pipeline(state: &AppState, job_id: &str, payload: &Value) -
                 .await?;
             }
             ReleaseStatus::Ready => {
-                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required,e.required_reviewers FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
+                let policy = sqlx::query("SELECT e.auto_deploy,e.approval_required,e.required_reviewers,r.trigger_kind FROM environments e JOIN releases r ON r.environment_id=e.id WHERE r.id=?")
                     .bind(release_id).fetch_one(&state.db).await?;
-                if policy.get::<i64, _>("auto_deploy") != 0
+                if policy.get::<&str, _>("trigger_kind") != "environment_promotion"
+                    && policy.get::<i64, _>("auto_deploy") != 0
                     && policy.get::<i64, _>("approval_required") == 0
                     && policy.get::<i64, _>("required_reviewers") == 0
                 {
