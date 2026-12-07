@@ -135,8 +135,8 @@ evidence are present in the same revision.
 
 - [x] Add [reviewed native k3s worker enrollment](deploy/full/README.md#enroll-a-native-k3s-worker)
   with short-lived agent tickets delivered through private root-owned files.
-- [ ] Extend native recovery and maintenance to include worker-local volumes
-  and coordinate changes across the server and enrolled workers.
+- [x] Add [cold worker-local volume recovery](deploy/full/README.md#recover-worker-local-volumes) on the original enrolled worker.
+- [ ] Coordinate server recovery and version transitions across enrolled workers and verify a multi-host drill.
 - [x] Explain in the UI that multiple replicas on one physical node improve
   rollout/process resilience and throughput but do not survive host failure.
 - [x] When multiple schedulable nodes exist, support topology-spread or

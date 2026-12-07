@@ -513,3 +513,44 @@ The target artifact is pinned in source:
 - SHA-256 `265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda`
 
 Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Use **DEPLj Connect** for Docker and external Kubernetes.
+
+## Recover worker-local volumes
+
+Use this cold procedure to back up and restore default local-path storage on
+an enrolled worker that still has its DEPLj enrollment and original k3s pin.
+The server must retain the PersistentVolume records and node identity. Back up
+any external storage separately. Server-wide recovery and version transitions
+still require the single-node maintenance procedure.
+
+Schedule downtime for workloads on that worker. Stop and disable
+`k3s-agent.service`, then reboot the worker with the unit disabled. The tool
+checks that the agent is cold and refuses custom k3s configuration, nested
+mounts, and storage outside the default layout. Use the Full bundle matching
+the worker pin. Use a protected `/var/lib` filesystem for temporary recovery
+files.
+
+Create a recipients file with the public key for your recovery identity. Back up
+each enrolled worker separately and keep the archive, reported checksum, and
+private age identity off the host.
+
+```sh
+sudo python3 -B deploy/full/worker-storage.py backup \
+  --archive /secure/worker-one.tar.age --recipients /secure/recovery.recipients
+```
+
+For recovery, compare the archive checksum, and keep the agent disabled.
+Move the existing `/var/lib/rancher/k3s/storage` directory aside and preserve
+it. Review the archive against the worker's enrollment, node, server, and k3s
+binary before applying it.
+
+```sh
+sudo python3 -B deploy/full/worker-storage.py restore \
+  --archive /secure/worker-one.tar.age --identity /secure/recovery.agekey
+sudo python3 -B deploy/full/worker-storage.py restore \
+  --archive /secure/worker-one.tar.age --identity /secure/recovery.agekey \
+  --confirm 'restore-worker-storage:<reviewed-sha256>'
+```
+
+Enable and start the agent after the restore. Verify the node reaches Ready
+and that an existing workload can read a known record or file from a restored
+volume before discarding the displaced copy.

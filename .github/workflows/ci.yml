@@ -45,6 +45,7 @@ jobs:
           python3 -B deploy/lab/test_full_lifecycle.py
           python3 -B deploy/lab/test_full_enrollment.py
           python3 -B deploy/lab/test_full_worker_removal.py
+          python3 -B deploy/lab/test_full_worker_storage.py
 
   frontend:
     runs-on: ubuntu-latest
