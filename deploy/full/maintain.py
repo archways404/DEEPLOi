@@ -248,7 +248,7 @@ def verify_k3s(node, version):
                 break
         require(time.monotonic() < deadline, "The node did not report Ready on the expected k3s version.")
         time.sleep(3)
-    command("/bin/sh", FULL / "pin-k3s-metrics-server.sh", K3S, timeout=150)
+    command("/bin/sh", FULL / "pin-k3s-metrics-server.sh", K3S, KUBECONFIG, "/opt/deplj/bin/kubectl", timeout=150)
     for deployment in ("coredns", "local-path-provisioner", "metrics-server"):
         kubectl("-n", "kube-system", "rollout", "status", f"deployment/{deployment}", "--timeout=180s")
 

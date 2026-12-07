@@ -11,13 +11,13 @@ import uuid
 
 from verify_full_bootstrap import FullControlPlane, wait_until
 
-K3S = "/usr/local/bin/k3s"
+KUBECTL = "/opt/deplj/bin/kubectl"
 IMAGE = "docker.io/nginxinc/nginx-unprivileged@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e"
 
 
 def kubectl(*args, manifest=None):
     return subprocess.run(
-        [K3S, "kubectl", "--kubeconfig=/etc/rancher/k3s/k3s.yaml", "--request-timeout=20s", *args],
+        [KUBECTL, "--kubeconfig=/etc/rancher/k3s/k3s.yaml", "--request-timeout=20s", *args],
         input=json.dumps(manifest) if manifest else None,
         capture_output=True, check=True, text=True, timeout=30,
     ).stdout

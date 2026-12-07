@@ -5,6 +5,7 @@ set -eu
 
 k3s_bin=${1:-k3s}
 kubeconfig=${2:-/etc/rancher/k3s/k3s.yaml}
+kubectl_bin=${3:-kubectl}
 version=$("$k3s_bin" --version | awk 'NR == 1 {print $3}')
 case "$version" in
   v1.37.2+k3s1)
@@ -22,17 +23,17 @@ case "$version" in
 esac
 image="docker.io/rancher/mirrored-metrics-server:$tag@$digest"
 
-kubectl() {
-  "$k3s_bin" kubectl --kubeconfig "${kubeconfig:-/etc/rancher/k3s/k3s.yaml}" --request-timeout=5s -n kube-system "$@"
+query() {
+  "$kubectl_bin" --kubeconfig "${kubeconfig:-/etc/rancher/k3s/k3s.yaml}" --request-timeout=5s -n kube-system "$@"
 }
 
 attempt=0
 while [ "$attempt" -lt 60 ]; do
-  current=$(kubectl get deployment metrics-server -o 'jsonpath={.spec.template.spec.containers[?(@.name=="metrics-server")].image}' 2>/dev/null || true)
+  current=$(query get deployment metrics-server -o 'jsonpath={.spec.template.spec.containers[?(@.name=="metrics-server")].image}' 2>/dev/null || true)
   case "$current" in
     "$image") exit 0 ;;
     "rancher/mirrored-metrics-server:$tag"|"docker.io/rancher/mirrored-metrics-server:$tag")
-      if kubectl set image deployment/metrics-server "metrics-server=$image" >/dev/null; then
+      if query set image deployment/metrics-server "metrics-server=$image" >/dev/null; then
         exit 0
       fi
       ;;
