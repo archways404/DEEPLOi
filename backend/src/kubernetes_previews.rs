@@ -366,5 +366,53 @@ mod tests {
             )
         );
         assert_eq!(sha, "a".repeat(40));
+
+        let source = kubernetes_source::current_source(&mut connection, &environment)
+            .await
+            .unwrap()
+            .unwrap();
+        let deployed_sha = "b".repeat(40);
+        let (deployed_review, _, _) =
+            kubernetes_source::queue(&mut connection, source, Some(&deployed_sha))
+                .await
+                .unwrap();
+        sqlx::query(
+            "UPDATE kubernetes_branch_reviews SET resolved_sha=?,manifest_yaml=? WHERE id=?",
+        )
+        .bind(&deployed_sha)
+        .bind("{}")
+        .bind(&deployed_review)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO kubernetes_applications(id,cluster_id,environment_id,application,namespace,
+             manifest_yaml,manifest_hash,status,created_at,updated_at,branch_review_id)
+             SELECT 'app',cluster_id,environment_id,application,namespace,'{}','hash','ready','now','now',id
+             FROM kubernetes_branch_reviews WHERE id=?",
+        )
+        .bind(deployed_review)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE jobs SET status='failed',error_message='Invalid preview manifest'
+             WHERE id=(SELECT job_id FROM kubernetes_branch_reviews WHERE environment_id=? AND requested_sha=?)",
+        )
+        .bind(environment)
+        .bind(&sha)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        drop(connection);
+        let overview = crate::branch_previews::overview(&db, "source")
+            .await
+            .unwrap();
+        let preview = &overview["items"][0];
+        assert_eq!(preview["preview_sha"], sha);
+        assert_eq!(preview["review_status"], "failed");
+        assert_eq!(preview["review_error"], "Invalid preview manifest");
+        assert_eq!(preview["application_sha"], deployed_sha);
+        assert_eq!(preview["application_status"], "ready");
     }
 }

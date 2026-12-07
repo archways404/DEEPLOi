@@ -729,6 +729,34 @@ test('a source configures signed branch previews and requests cleanup', async ({
   await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveCount(0)
 })
 
+test('a running Kubernetes preview keeps the latest commit review visible', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
+    id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
+  } }))
+  await page.route('**/api/projects/project-1/environments', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  const sha = 'a'.repeat(40)
+  const deployed = 'b'.repeat(40)
+  await page.route('**/api/projects/project-1/branch-previews', (route) => route.fulfill({ json: {
+    items: [{
+      id: 'preview-id', branch: 'preview/card', pull_request_number: 14, expires_at: 1893456000,
+      preview_sha: sha, application_sha: deployed, application_status: 'ready',
+      review_status: 'failed', review_error: 'Add a regular deplj.yaml file at the repository root',
+    }],
+  } }))
+  await page.goto('/projects/project-1/environments')
+  await page.getByText('Branch previews', { exact: true }).click()
+  const preview = page.getByRole('listitem').filter({ hasText: 'PR #14' })
+  await expect(preview.getByText('Commit review')).toBeVisible()
+  await expect(preview.locator(`code[title="${sha}"]`)).toBeVisible()
+  await expect(preview.getByText('Failed', { exact: true })).toBeVisible()
+  await expect(preview.getByText('Add a regular deplj.yaml file at the repository root')).toBeVisible()
+  await expect(preview.getByText('Deployment', { exact: true })).toBeVisible()
+  await expect(preview.locator(`code[title="${deployed}"]`)).toBeVisible()
+  await expect(preview.getByText('Ready', { exact: true })).toBeVisible()
+})
+
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: { id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' } } }))
