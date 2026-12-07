@@ -116,6 +116,8 @@ to the events delivered to the source's [signed GitHub webhook](#connect-github-
   rendered plan. DEPLj creates a disposable namespace after review. Preview
   manifests must pin their images and use internal ports and local-path
   storage. Project, source, and branch variables are excluded from previews.
+- If a review fails, choose **Retry review** from the source’s **Branch previews**
+  list. This queues another review of the same commit while the preview is active.
 - Closing the PR, converting it to draft, or reaching the lifetime starts
   cleanup. Cleanup deletes the preview namespace and its local storage. You
   can also choose **Expire preview** or **Retry cleanup** from the source.

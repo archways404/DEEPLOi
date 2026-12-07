@@ -74,7 +74,7 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
         "SELECT b.environment_id,b.branch,b.expires_at,b.expires_at<=unixepoch() expiring,j.status cleanup_status,
                 r.id release_id,r.status release_status,s.host_address,s.host_port,
                 b.pull_request_number,b.preview_sha,a.status application_status,applied.resolved_sha application_sha,
-                review_job.status review_status,review_job.error_message review_error
+                review_job.id review_job_id,review_job.status review_status,review_job.error_message review_error
          FROM branch_previews b LEFT JOIN jobs j ON j.id=b.cleanup_job_id
          LEFT JOIN releases r ON r.id=(SELECT l.id FROM releases l WHERE l.environment_id=b.environment_id ORDER BY l.created_at DESC,l.id DESC LIMIT 1)
          LEFT JOIN deployments d ON d.environment_id=b.environment_id AND d.active=1
@@ -100,6 +100,7 @@ pub(crate) async fn overview(db: &SqlitePool, project: &str) -> Result<Value> {
         "pull_request_number":r.get::<Option<i64>,_>("pull_request_number"),"application_status":r.get::<Option<String>,_>("application_status"),
         "preview_sha":r.get::<Option<String>,_>("preview_sha"),
         "application_sha":r.get::<Option<String>,_>("application_sha"),
+        "review_job_id":r.get::<Option<String>,_>("review_job_id"),
         "review_status":r.get::<Option<String>,_>("review_status"),
         "review_error":r.get::<Option<String>,_>("review_error"),
         "host_address":r.get::<Option<String>,_>("host_address"),"host_port":r.get::<Option<i64>,_>("host_port")
