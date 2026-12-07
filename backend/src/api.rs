@@ -355,6 +355,10 @@ pub fn router(state: AppState) -> Router {
             "/projects/{id}/branch-previews/{environment}",
             delete(expire_branch_preview),
         )
+        .route(
+            "/projects/{id}/branch-previews/{environment}/reviews/{job_id}/retry",
+            post(retry_kubernetes_preview_review),
+        )
         .route("/webhooks/github/{project_id}", post(github_webhook))
         .with_state(state)
 }
@@ -10826,6 +10830,34 @@ async fn configure_branch_previews(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn retry_kubernetes_preview_review(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((project, environment, failed_job)): Path<(String, String, String)>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let job = crate::kubernetes_previews::retry_review(
+        &mut transaction, &project, &environment, &failed_job,
+    )
+    .await?
+    .ok_or_else(|| ApiError::conflict("This preview review is no longer eligible for retry. Refresh the preview and check its status."))?;
+    audit(
+        &mut *transaction,
+        "user",
+        Some(&user.user_id),
+        "preview.review.retry",
+        "environment",
+        Some(&environment),
+        "success",
+        json!({"failed_job_id":failed_job,"job_id":job}),
+    )
+    .await?;
+    transaction.commit().await?;
+    jobs::announce_queued(&state, &job);
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn expire_branch_preview(

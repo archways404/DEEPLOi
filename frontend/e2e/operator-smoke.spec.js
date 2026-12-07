@@ -729,7 +729,7 @@ test('a source configures signed branch previews and requests cleanup', async ({
   await expect(previews.getByRole('link', { name: 'Open preview' })).toHaveCount(0)
 })
 
-test('a running Kubernetes preview keeps the latest commit review visible', async ({ page }) => {
+test('a running Kubernetes preview can retry its latest failed commit review', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/projects/project-1', (route) => route.fulfill({ json: {
     id: 'project-1', name: 'Studio', slug: 'studio', repository: { provider: 'github', owner: 'northstar', name: 'studio' },
@@ -738,11 +738,17 @@ test('a running Kubernetes preview keeps the latest commit review visible', asyn
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
   const sha = 'a'.repeat(40)
   const deployed = 'b'.repeat(40)
+  let retried = false
+  await page.route('**/api/projects/project-1/branch-previews/preview-id/reviews/failed-job/retry', (route) => {
+    expect(route.request().method()).toBe('POST')
+    retried = true
+    return route.fulfill({ status: 202 })
+  })
   await page.route('**/api/projects/project-1/branch-previews', (route) => route.fulfill({ json: {
     items: [{
       id: 'preview-id', branch: 'preview/card', pull_request_number: 14, expires_at: 1893456000,
       preview_sha: sha, application_sha: deployed, application_status: 'ready',
-      review_status: 'failed', review_error: 'Add a regular deplj.yaml file at the repository root',
+      review_job_id: retried ? 'next-job' : 'failed-job', review_status: retried ? 'queued' : 'failed', review_error: 'Add a regular deplj.yaml file at the repository root',
     }],
   } }))
   await page.goto('/projects/project-1/environments')
@@ -755,6 +761,11 @@ test('a running Kubernetes preview keeps the latest commit review visible', asyn
   await expect(preview.getByText('Deployment', { exact: true })).toBeVisible()
   await expect(preview.locator(`code[title="${deployed}"]`)).toBeVisible()
   await expect(preview.getByText('Ready', { exact: true })).toBeVisible()
+  await preview.getByRole('button', { name: 'Retry review' }).click()
+  await expect(preview.getByText('Queued', { exact: true })).toBeVisible()
+  await expect(preview.getByRole('button', { name: 'Retry review' })).toHaveCount(0)
+  await expect(preview.locator(`code[title="${sha}"]`)).toBeVisible()
+  await expect(preview.locator(`code[title="${deployed}"]`)).toBeVisible()
 })
 
 test('a Docker environment can preview and import multiple variable names', async ({ page }) => {

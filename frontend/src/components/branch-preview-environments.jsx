@@ -19,6 +19,17 @@ export function BranchPreviewEnvironments({ project, environments }) {
     mutationFn: (id) => api(`${path}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: key }); setClosing(null) },
   })
+  const retryReview = useMutation({
+    mutationFn: ({ id, review_job_id }) => api(
+      `${path}/${encodeURIComponent(id)}/reviews/${encodeURIComponent(review_job_id)}/retry`, { method: 'POST' },
+    ),
+    onSettled: async (_data, _error, { id }) => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: key }),
+        client.invalidateQueries({ queryKey: ['branch-reviews', id] }),
+      ])
+    },
+  })
   const github = project.repository?.provider === 'github'
   const dockerEligible = ['dockerfile', 'command'].includes(project.source_strategy?.kind)
   const templates = github ? environments.filter((item) => item.runtime_engine === 'kubernetes'
@@ -70,9 +81,14 @@ export function BranchPreviewEnvironments({ project, environments }) {
                       {!expiring && item.host_address && item.host_port && <a className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" href={`http://${item.host_address}:${item.host_port}`} target="_blank" rel="noopener noreferrer">Open preview</a>}
                       {!expiring && item.pull_request_number && <Link className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline"
                         to={`/clusters?plan=true&preview=${encodeURIComponent(item.id)}`}>Review Kubernetes preview</Link>}
+                      {!expiring && item.pull_request_number && item.review_status === 'failed' && item.review_job_id &&
+                        <Button size="sm" variant="secondary" disabled={retryReview.isPending}
+                          loading={retryReview.isPending && retryReview.variables?.id === item.id}
+                          onClick={() => retryReview.mutate(item)}>Retry review</Button>}
                       {item.release_id && <Link className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" to={`/projects/${project.id}/releases/${item.release_id}`}>Open release</Link>}
                       {(!expiring || cleanupFailed) && <Button size="sm" variant="secondary" onClick={() => { expire.reset(); setClosing(item) }}>{cleanupFailed ? 'Retry cleanup' : 'Expire preview'}</Button>}
                     </div>
+                    {retryReview.error && retryReview.variables?.id === item.id && <ErrorState error={retryReview.error} />}
                   </li>
                 })}
               </ul>}

@@ -184,6 +184,55 @@ async fn prepare(db: &mut SqliteConnection, event: &Event<'_>) -> Result<Option<
     Ok(queued.then_some(job))
 }
 
+pub(crate) async fn retry_review(
+    connection: &mut SqliteConnection,
+    project: &str,
+    environment: &str,
+    failed_job: &str,
+) -> Result<Option<String>> {
+    let Some(source) = kubernetes_source::current_source(connection, environment).await? else {
+        return Ok(None);
+    };
+    let review_id: Option<String> = sqlx::query_scalar(
+        "SELECT r.id FROM branch_previews b
+         JOIN kubernetes_branch_reviews r ON r.environment_id=b.environment_id AND r.requested_sha=b.preview_sha
+         JOIN jobs j ON j.id=r.job_id
+         WHERE b.project_id=? AND b.environment_id=? AND b.pull_request_number IS NOT NULL
+           AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL
+           AND j.id=? AND j.job_type=? AND j.status='failed'
+           AND r.branch=? AND r.cluster_id=? AND r.namespace=? AND r.application=? AND r.clone_url=?",
+    )
+    .bind(project)
+    .bind(environment)
+    .bind(failed_job)
+    .bind(kubernetes_source::JOB_TYPE)
+    .bind(source.branch)
+    .bind(source.cluster_id)
+    .bind(source.namespace)
+    .bind(source.application)
+    .bind(source.clone_url)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(review_id) = review_id else {
+        return Ok(None);
+    };
+    let job = jobs::enqueue_on(
+        connection,
+        kubernetes_source::JOB_TYPE,
+        json!({"review_id":review_id}),
+        &format!(
+            "{}:{review_id}:retry:{failed_job}",
+            kubernetes_source::JOB_TYPE
+        ),
+    )
+    .await?;
+    sqlx::query("UPDATE kubernetes_branch_reviews SET job_id=?,integration_id=?,resolved_sha=NULL,manifest_yaml=NULL,
+                scoped_variables_json='{}' WHERE id=? AND job_id=?")
+        .bind(&job).bind(source.integration_id).bind(review_id).bind(failed_job)
+        .execute(connection).await?;
+    Ok(Some(job))
+}
+
 pub(crate) async fn namespace_record(
     state: &AppState,
     cluster: &str,
@@ -399,7 +448,7 @@ mod tests {
             "UPDATE jobs SET status='failed',error_message='Invalid preview manifest'
              WHERE id=(SELECT job_id FROM kubernetes_branch_reviews WHERE environment_id=? AND requested_sha=?)",
         )
-        .bind(environment)
+        .bind(&environment)
         .bind(&sha)
         .execute(&mut *connection)
         .await
@@ -412,6 +461,67 @@ mod tests {
         assert_eq!(preview["preview_sha"], sha);
         assert_eq!(preview["review_status"], "failed");
         assert_eq!(preview["review_error"], "Invalid preview manifest");
+        assert_eq!(preview["application_sha"], deployed_sha);
+        assert_eq!(preview["application_status"], "ready");
+        let failed_job = preview["review_job_id"].as_str().unwrap();
+        let mut connection = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert!(
+            retry_review(&mut connection, "other-project", &environment, failed_job)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("UPDATE branch_previews SET expires_at=unixepoch()-1 WHERE environment_id=?")
+            .bind(&environment)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            retry_review(&mut connection, "source", &environment, failed_job)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("UPDATE branch_previews SET expires_at=unixepoch()+3600,preview_sha=? WHERE environment_id=?")
+            .bind(&deployed_sha).bind(&environment).execute(&mut *connection).await.unwrap();
+        assert!(
+            retry_review(&mut connection, "source", &environment, failed_job)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("UPDATE branch_previews SET preview_sha=? WHERE environment_id=?")
+            .bind(&sha)
+            .bind(&environment)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let job = retry_review(&mut connection, "source", &environment, failed_job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(job, failed_job);
+        assert!(
+            retry_review(&mut connection, "source", &environment, failed_job)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let previous_status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id=?")
+            .bind(failed_job)
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(previous_status, "failed");
+        connection.commit().await.unwrap();
+
+        let overview = crate::branch_previews::overview(&db, "source")
+            .await
+            .unwrap();
+        let preview = &overview["items"][0];
+        assert_eq!(preview["preview_sha"], sha);
+        assert_eq!(preview["review_status"], "queued");
+        assert_eq!(preview["review_job_id"], job);
         assert_eq!(preview["application_sha"], deployed_sha);
         assert_eq!(preview["application_status"], "ready");
     }
