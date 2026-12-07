@@ -114,7 +114,12 @@ def offline_source(extra_paths=(), *, allow_missing_k3s=False):
     require(not any(NATIVE_ENROLLMENTS.glob("*.json")),
             "Native cold maintenance requires a single node. Resolve pending worker enrollments "
             "or follow the documented worker removal procedure first.")
-    for unit in UNITS:
+    missing_unit = K3S_UNIT.name if allow_missing_k3s and not os.path.lexists(K3S_UNIT) else None
+    require_cold_host(UNITS, (*DATA.values(), *extra_paths), missing_unit=missing_unit)
+
+
+def require_cold_host(units, watched_paths, *, missing_unit=None):
+    for unit in units:
         state = command("systemctl", "show", "-p", "ActiveState", "--value", unit,
                         capture_output=True, text=True).stdout.strip()
         require(state == "inactive", f"Stop and disable {unit}, then reboot before backup.")
@@ -125,17 +130,17 @@ def offline_source(extra_paths=(), *, allow_missing_k3s=False):
             continue
         require(not executable.startswith("/var/lib/rancher/k3s/data/") and
                 executable != str(K3S), "k3s workloads still exist. Reboot with all Full services disabled.")
-    for unit in UNITS:
+    for unit in units:
         enabled = command("systemctl", "show", "-p", "UnitFileState", "--value", unit,
                           capture_output=True, text=True).stdout.strip()
-        missing_k3s = allow_missing_k3s and unit == K3S_UNIT.name and not os.path.lexists(K3S_UNIT)
-        require(enabled == "disabled" or (missing_k3s and enabled in ("", "not-found")),
+        missing = unit == missing_unit
+        require(enabled == "disabled" or (missing and enabled in ("", "not-found")),
                 f"Disable {unit} before native maintenance.")
     # A nested mount may hold data outside the native layout or still be used by a workload.
     for mount in Path("/proc/self/mountinfo").read_text().splitlines():
         # mountinfo encodes whitespace and backslash as octal sequences.
         mountpoint = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), mount.split()[4]))
-        require(not any(path == mountpoint or path in mountpoint.parents for path in (*DATA.values(), *extra_paths)),
+        require(not any(path == mountpoint or path in mountpoint.parents for path in watched_paths),
                 "Unmount filesystems within the native backup paths before retrying.")
 
 
