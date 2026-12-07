@@ -408,7 +408,7 @@ function ConnectClusterDialog({ open, onClose, method, setMethod, form, setForm,
   const dismiss = () => { if (!save.isPending) onClose() }
   return <Dialog open={open} onClose={dismiss} title="Connect a Kubernetes control plane" description="Connect a running cluster using its kubeconfig. DEPLj encrypts the connection credential." size="lg" actions={<><Button type="button" variant="secondary" onClick={dismiss} disabled={save.isPending}>Cancel</Button><Button type="submit" form={formId} loading={save.isPending} disabled={!canConnect}>Validate and connect</Button></>}>
     <form id={formId} onSubmit={(event) => { event.preventDefault(); if (canConnect) save.mutate() }}>
-      <fieldset disabled={save.isPending} className="grid min-w-0 gap-4">
+      <fieldset disabled={save.isPending} className="grid min-w-0 grid-cols-1 gap-4">
         <fieldset className="grid min-w-0 grid-cols-2 gap-2">
           <legend className="sr-only">Cluster connection method</legend>
           {[['k3s', 'Connect k3s'], ['generic', 'Existing cluster']].map(([value, label]) => (
@@ -446,5 +446,5 @@ function K3sGuide() {
     { label: 'Read the kubeconfig', value: "sudo sed 's/127.0.0.1/SERVER_IP/' /etc/rancher/k3s/k3s.yaml" },
   ]
   async function copy(index, value) { await navigator.clipboard.writeText(value); setCopied(index); window.setTimeout(() => setCopied(null), 1600) }
-  return <div className="border-t p-3"><p className="text-xs leading-5 text-muted">Run these commands on the Linux server over SSH.</p><ol className="mt-3 grid gap-3">{commands.map((command, index) => <li key={command.label}><p className="mb-1.5 text-xs font-medium text-muted">{index + 1}. {command.label}</p><div className="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised p-2"><code className="scroll-cue min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-1 font-mono text-[0.6875rem]">{command.value}</code><Button type="button" variant="ghost" size="sm" aria-label={`Copy ${command.label}`} onClick={() => copy(index, command.value)}>{copied === index ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}</Button></div></li>)}</ol></div>
+  return <div className="border-t p-3"><p className="text-xs leading-5 text-muted">Run these commands on the Linux server over SSH.</p><ol className="mt-3 grid gap-3">{commands.map((command, index) => <li key={command.label}><p className="mb-1.5 text-xs font-medium text-muted">{index + 1}. {command.label}</p><div className="flex min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border bg-surface-raised p-2"><code className="min-w-0 flex-1 whitespace-pre-wrap px-1 font-mono text-[0.6875rem]">{command.value}</code><Button type="button" variant="ghost" size="sm" aria-label={`Copy ${command.label}`} onClick={() => copy(index, command.value)}>{copied === index ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}</Button></div></li>)}</ol></div>
 }
