@@ -287,6 +287,8 @@ const integrationTypes = [
 ];
 
 export function IntegrationsPage() {
+  const [params] = useSearchParams();
+  const oauthOutcome = params.get("github_oauth");
   const publicDemo = Boolean(useAuth().bootstrap?.public_demo);
   const query = useQuery({
     queryKey: ["integrations"],
@@ -325,6 +327,10 @@ export function IntegrationsPage() {
       closeEditor();
     },
   });
+  const oauth = useMutation({
+    mutationFn: () => api("/integrations/github/oauth/start", { method: "POST" }),
+    onSuccess: ({ url }) => window.location.assign(url),
+  });
   const test = useMutation({
     mutationFn: (id) => api(`/integrations/${id}/test`, { method: "POST" }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["integrations"] }),
@@ -354,9 +360,22 @@ export function IntegrationsPage() {
         title="Integrations"
         description="Connections are tested for capabilities. Reachability never implies permission to mutate resources."
       />
+      {["connected", "cancelled", "failed"].includes(oauthOutcome) && (
+        <p className="mt-4 text-sm" role="status">{{
+          connected: "GitHub account connected.",
+          cancelled: "GitHub authorization was cancelled.",
+          failed: "GitHub authorization could not be completed. Try connecting again.",
+        }[oauthOutcome]}</p>
+      )}
+      {oauth.error && <ErrorState error={oauth.error} />}
       {!publicDemo && <div className="mt-5 flex flex-wrap gap-2">
-        <Button onClick={() => configure(integrationTypes[0])}>
-          <Plus className="size-4" aria-hidden="true" />Add GitHub account
+        {query.data.github_oauth_enabled && (
+          <Button loading={oauth.isPending} onClick={() => oauth.mutate()}>
+            <GitBranch className="size-4" aria-hidden="true" />Connect with GitHub
+          </Button>
+        )}
+        <Button variant={query.data.github_oauth_enabled ? "secondary" : "primary"} onClick={() => configure(integrationTypes[0])}>
+          <Plus className="size-4" aria-hidden="true" />{query.data.github_oauth_enabled ? "Add GitHub token" : "Add GitHub account"}
         </Button>
         {checkGateConnections.length > 0 && <Button variant="secondary" onClick={() => configure(checkGateType)}>
           <Plus className="size-4" aria-hidden="true" />Add CheckGate environment
@@ -404,7 +423,12 @@ export function IntegrationsPage() {
                     Open CheckGate <ExternalLink className="size-3.5" aria-hidden="true" />
                   </a>
                 )}
-                {!publicDemo && (item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
+                {!publicDemo && item?.github_oauth && query.data.github_oauth_enabled && (
+                  <Button variant="secondary" size="sm" loading={oauth.isPending} onClick={() => oauth.mutate()}>
+                    Reconnect via GitHub
+                  </Button>
+                )}
+                {!publicDemo && !item?.github_oauth && (item || type.kind !== "github") && <Button variant="secondary" size="sm" onClick={() => configure(type, item)}>
                   {item ? "Configure" : "Connect"}
                 </Button>}
                 {!publicDemo && item && (

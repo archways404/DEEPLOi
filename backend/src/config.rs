@@ -25,6 +25,7 @@ pub struct Config {
     pub full_setup: bool,
     pub bundled_runtimes: bool,
     pub local_k3s: bool,
+    pub(crate) github_oauth: Option<crate::api::github_oauth::Settings>,
     pub(crate) notification_target: Option<crate::notifications::Target>,
 }
 
@@ -87,6 +88,11 @@ impl Config {
             },
             bundled_runtimes,
             local_k3s,
+            github_oauth: if demo_mode {
+                None
+            } else {
+                crate::api::github_oauth::Settings::from_env()?
+            },
         })
     }
 }

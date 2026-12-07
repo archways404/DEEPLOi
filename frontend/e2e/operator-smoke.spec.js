@@ -1128,6 +1128,30 @@ test('a source shows recent GitHub push outcomes and links to the queued release
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
 })
 
+test('an owner connects GitHub through OAuth and can still add a token', async ({ page }) => {
+  await mockDashboard(page)
+  let connected = false
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: {
+    github_oauth_enabled: true,
+    items: connected ? [{ id: 'github-oauth', kind: 'github', name: 'GitHub @octocat', github_oauth: true }] : [],
+  } }))
+  await page.route('**/api/integrations/github/oauth/start', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-csrf-token']).toBe('test-csrf')
+    return route.fulfill({ json: { url: 'https://github.com/login/oauth/authorize?state=fixture' } })
+  })
+  await page.route('https://github.com/login/oauth/authorize?state=fixture', (route) => {
+    connected = true
+    return route.fulfill({ status: 303, headers: { location: new URL('/integrations?github_oauth=connected', page.url()).href } })
+  })
+  await page.goto('/integrations')
+  await expect(page.getByRole('button', { name: 'Add GitHub token' })).toBeVisible()
+  await page.getByRole('button', { name: 'Connect with GitHub' }).click()
+  await expect(page.getByText('GitHub account connected.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'GitHub @octocat' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reconnect via GitHub' })).toBeVisible()
+})
+
 test('multiple GitHub accounts can be saved and a private repository attached to a project', async ({ page }) => {
   await mockDashboard(page)
   const accounts = [{ id: 'github-personal', kind: 'github', name: 'Personal GitHub' }]
