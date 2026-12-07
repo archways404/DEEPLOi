@@ -186,11 +186,11 @@ pub(crate) async fn git_auth_for_integration(
     integration_id: Option<&str>,
 ) -> Result<(BTreeMap<String, String>, Vec<String>)> {
     if let Some(integration_id) = integration_id
-        && let Some(row) = sqlx::query("SELECT s.nonce,s.ciphertext FROM secrets s JOIN integration_secrets x ON x.secret_id=s.id JOIN integrations i ON i.id=x.integration_id AND i.kind='github' WHERE x.integration_id=? AND x.purpose='credential'")
-            .bind(integration_id).fetch_optional(&state.db).await?
+        && let Some(token) = crate::api::github_oauth::access_token(state, integration_id).await?
     {
-        let token = state.vault.decrypt(row.get("nonce"), row.get("ciphertext"))?;
-        return Ok(github_git_auth(std::str::from_utf8(&token).context("GitHub credential is not UTF-8")?));
+        return Ok(github_git_auth(
+            std::str::from_utf8(&token).context("GitHub credential is not UTF-8")?,
+        ));
     }
     Ok((BTreeMap::new(), Vec::new()))
 }

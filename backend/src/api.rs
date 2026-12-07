@@ -51,6 +51,7 @@ mod approval_flags;
 mod checkgate;
 mod deployment_approvals;
 mod deployment_smoke;
+pub(crate) mod github_oauth;
 pub(crate) mod kubernetes_approvals;
 mod project_access;
 mod release_comparison;
@@ -290,6 +291,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/integrations",
             get(list_integrations).post(upsert_integration),
+        )
+        .route(
+            "/integrations/github/oauth/start",
+            post(github_oauth::start),
+        )
+        .route(
+            "/integrations/github/oauth/callback",
+            get(github_oauth::callback),
         )
         .route("/integrations/{id}", delete(delete_integration))
         .route("/integrations/{id}/test", post(test_integration))
@@ -9040,7 +9049,7 @@ async fn list_integrations(
     require_auth(&headers, &state, false).await?;
     let rows = sqlx::query(
         "SELECT i.id,i.kind,i.name,i.base_url,i.config_json,i.status,i.last_checked_at,
-                i.last_error,i.created_at,i.updated_at,i.checkgate_environment_id,c.detail AS checkgate_snapshot
+                i.last_error,i.created_at,i.updated_at,i.github_oauth_user_id,i.checkgate_environment_id,c.detail AS checkgate_snapshot
          FROM integrations i
          LEFT JOIN integration_capabilities c ON c.integration_id=i.id
             AND c.capability='flags:snapshot:read' AND i.kind='checkgate' AND i.status='connected'
@@ -9057,6 +9066,7 @@ async fn list_integrations(
                 "kind": r.get::<String,_>("kind"),
                 "name": r.get::<String,_>("name"),
                 "base_url": r.get::<Option<String>,_>("base_url"),
+                "github_oauth": r.get::<Option<i64>,_>("github_oauth_user_id").is_some(),
                 "config": serde_json::from_str::<Value>(&config).unwrap_or(json!({})),
                 "status": r.get::<String,_>("status"),
                 "last_checked_at": r.get::<Option<String>,_>("last_checked_at"),
@@ -9068,7 +9078,9 @@ async fn list_integrations(
             })
         })
         .collect::<Vec<_>>();
-    Ok(axum::Json(json!({"items":items})))
+    Ok(axum::Json(
+        json!({"items":items,"github_oauth_enabled":state.config.github_oauth.is_some() && !state.config.demo_mode}),
+    ))
 }
 
 async fn upsert_integration(
@@ -9088,6 +9100,17 @@ async fn upsert_integration(
     let id = i.id.unwrap_or_else(|| Uuid::now_v7().to_string());
     let now = Utc::now().to_rfc3339();
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM integrations WHERE id=? AND github_oauth_user_id IS NOT NULL)",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(ApiError::conflict(
+            "Reconnect this account through GitHub OAuth.",
+        ));
+    }
     let existing = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT kind,base_url FROM integrations WHERE id=?",
     )
@@ -9281,24 +9304,22 @@ async fn list_github_repositories(
     if page == 0 {
         return Err(ApiError::bad_request("Repository page must be positive"));
     }
-    let row = sqlx::query(
-        "SELECT s.nonce,s.ciphertext FROM integrations i
-         LEFT JOIN integration_secrets x ON x.integration_id=i.id AND x.purpose='credential'
-         LEFT JOIN secrets s ON s.id=x.secret_id
-         WHERE i.id=? AND i.kind='github'",
-    )
-    .bind(&id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| ApiError::not_found("GitHub connection not found"))?;
-    let nonce: Option<Vec<u8>> = row.get("nonce");
-    let ciphertext: Option<Vec<u8>> = row.get("ciphertext");
-    let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
-        return Err(ApiError::conflict(
-            "Add an access token to this GitHub connection",
-        ));
+    let Some(token) = github_oauth::access_token(&state, &id).await.map_err(|_| {
+        ApiError::conflict("GitHub authorization is unavailable. Reconnect the account.")
+    })?
+    else {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM integrations WHERE id=? AND kind='github')",
+        )
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+        return Err(if exists {
+            ApiError::conflict("Add an access token to this GitHub connection")
+        } else {
+            ApiError::not_found("GitHub connection not found")
+        });
     };
-    let token = state.vault.decrypt(&nonce, &ciphertext)?;
     let token = std::str::from_utf8(&token)
         .map_err(|_| ApiError::conflict("Replace the invalid GitHub access token"))?;
     let response = state
@@ -9368,9 +9389,15 @@ async fn test_integration(
     let checked_revision: String = r.get("updated_at");
     let nonce: Option<Vec<u8>> = r.get("nonce");
     let ciphertext: Option<Vec<u8>> = r.get("ciphertext");
-    let credential = match (nonce, ciphertext) {
-        (Some(nonce), Some(ciphertext)) => Some(state.vault.decrypt(&nonce, &ciphertext)?),
-        _ => None,
+    let credential = if kind == "github" {
+        github_oauth::access_token(&state, &id).await.map_err(|_| {
+            ApiError::conflict("GitHub authorization is unavailable. Reconnect the account.")
+        })?
+    } else {
+        match (nonce, ciphertext) {
+            (Some(nonce), Some(ciphertext)) => Some(state.vault.decrypt(&nonce, &ciphertext)?),
+            _ => None,
+        }
     };
     let credential = credential
         .as_deref()
