@@ -20,6 +20,22 @@ Point the HTTPS reverse proxy at `http://127.0.0.1:8081`. If the proxy runs on a
 | `DEPLJ_DEMO_BIND_ADDRESS` | `127.0.0.1` | Host interface that exposes the console to the proxy. |
 | `DEPLJ_DEMO_PORT` | `8081` | Host port that forwards to container port `8080`. |
 
+## Redeploy from the private DEPLj console
+
+On Portainer Business Edition, enable a stack webhook on the demo stack and
+set `DEPLJ_PORTAINER_DEMO_UPDATE_WEBHOOK` in the **private DEPLj installation's**
+environment. Use a webhook dedicated to the demo. The demo Compose file must
+reference `DEPLJ_DEMO_IMAGE`, as the supplied file does.
+
+Release checks run in the background. In the private console, open
+**Settings → DEPLj updates → Update public demo**. Review the exact stable
+image tag and choose **Redeploy public demo**. Portainer pulls the image and
+replaces the demo container in its existing stack. Verify the version on the
+demo after it returns. Demo visitors cannot access the update action.
+
+On Portainer Community Edition, set `DEPLJ_DEMO_IMAGE` in the demo stack
+and choose **Update the stack** in Portainer.
+
 ## Run the demo locally
 
 From the repository root, start the published image and open `http://localhost:8081`.

@@ -1667,7 +1667,8 @@ async fn deplj_update_payload(state: &AppState) -> ApiResult<axum::Json<Value>> 
         .is_some_and(|release| crate::deplj_updates::is_newer(crate::VERSION, &release.version));
     Ok(axum::Json(json!({
         "enabled":enabled,"current_version":crate::VERSION,"release":release,"available":available,
-        "portainer_ready":enabled && crate::deplj_updates::configured_webhook().is_some()
+        "portainer_ready":enabled && crate::deplj_updates::UpdateTarget::Installation.webhook().is_some(),
+        "demo_portainer_ready":enabled && crate::deplj_updates::UpdateTarget::PublicDemo.webhook().is_some()
     })))
 }
 
@@ -1689,6 +1690,8 @@ async fn check_deplj_update(
 struct ApplyDepljUpdate {
     version: String,
     confirm: String,
+    #[serde(default)]
+    target: crate::deplj_updates::UpdateTarget,
 }
 
 async fn apply_deplj_update(
@@ -1696,28 +1699,32 @@ async fn apply_deplj_update(
     State(state): State<AppState>,
     axum::Json(input): axum::Json<ApplyDepljUpdate>,
 ) -> ApiResult<StatusCode> {
+    use crate::deplj_updates::UpdateTarget;
+
     let user = require_auth(&headers, &state, true).await?;
     if !crate::deplj_updates::enabled(&state)
-        || input.confirm != format!("update:{}", input.version)
+        || input.confirm != input.target.confirmation(&input.version)
     {
         return Err(ApiError::bad_request(
             "Confirm the reviewed update before applying",
         ));
     }
-    let webhook = crate::deplj_updates::configured_webhook()
-        .ok_or_else(|| ApiError::conflict("Configure the Portainer stack webhook first"))?;
+    let webhook = input.target.webhook().ok_or_else(|| {
+        ApiError::conflict("Configure a separate Portainer webhook for this stack")
+    })?;
     let release = crate::deplj_updates::check(&state)
         .await
         .map_err(|_| ApiError::conflict("The latest release could not be verified"))?
         .ok_or_else(|| ApiError::conflict("There is no stable release available"))?;
     if release.version != input.version
-        || !crate::deplj_updates::is_newer(crate::VERSION, &release.version)
+        || (input.target == UpdateTarget::Installation
+            && !crate::deplj_updates::is_newer(crate::VERSION, &release.version))
     {
         return Err(ApiError::conflict(
             "Refresh and review the current stable release",
         ));
     }
-    if !crate::deplj_updates::reserve_request(&state, &release.version).await? {
+    if !crate::deplj_updates::reserve_request(&state, &release.version, input.target).await? {
         return Err(ApiError::conflict(
             "Wait for active jobs, backup operations, or a previous update request to finish",
         ));
@@ -1726,14 +1733,14 @@ async fn apply_deplj_update(
         &state.db,
         "user",
         Some(&user.user_id),
-        "installation.update.request",
+        input.target.audit_action(),
         "installation",
         None,
         "success",
         json!({"version":release.version,"provider":"portainer"}),
     )
     .await?;
-    crate::deplj_updates::request_portainer(webhook, &release.version)
+    crate::deplj_updates::request_portainer(webhook, &release.version, input.target)
         .await
         .map_err(|error| ApiError::conflict(error.to_string()))?;
     Ok(StatusCode::ACCEPTED)
