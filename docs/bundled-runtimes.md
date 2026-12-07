@@ -93,3 +93,16 @@ DEPLj verifies the original image and archive, then boots the restored copy on s
 ## Run a restore drill
 
 Choose **Run restore drill** on a local backup. DEPLj checks the archive and boots a disposable Kubernetes API on temporary volumes, with networking disabled and no agent to run the saved workloads. It checks that each default local-path volume recorded in the restored API exists and that its directory and a sample file are readable. The drill removes its temporary volumes after verification and records the last successful drill in the Backups panel. Application-level checks and external volumes need their own recovery tests.
+
+### Schedule restore verification
+
+In **Configure schedule**, set a **Restore drill interval in days** from 1 to 90.
+Use 0 for manual verification only. The scheduler selects the local encrypted
+copy of the latest successfully uploaded backup for the configured destination.
+It uses the same isolated, agentless restore as a manual drill, without stopping
+the live project cluster. To prove you can retrieve the off-host copy, follow the
+[off-host recovery runbook](off-host-recovery.md) on a separate host.
+
+The backup panel shows the next drill, the most recent success, and any failure.
+Failed or overdue drills appear in **Issues**. A failed operation also sends
+`backup.restore_drill.failed` when a notification webhook is configured.

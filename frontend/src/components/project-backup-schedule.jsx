@@ -10,7 +10,7 @@ const timestamp = (seconds) => formatTime(new Date(seconds * 1000).toISOString()
 export function ProjectBackupSchedule({ path, data, created, onChange }) {
   const client = useQueryClient()
   const [draft, setDraft] = useState(null)
-  const { settings, latest, last_uploaded: uploaded, remote_configured: configured } = data?.schedule || {}
+  const { settings, latest, last_uploaded: uploaded, remote_configured: configured, drill, drill_overdue: drillOverdue } = data?.schedule || {}
   const active = ['queued', 'snapshot', 'upload'].includes(latest?.phase)
   const refresh = async () => {
     await Promise.all([onChange(), client.invalidateQueries({ queryKey: ['issues'] })])
@@ -37,14 +37,19 @@ export function ProjectBackupSchedule({ path, data, created, onChange }) {
         {settings?.enabled && <p className="mt-1 text-xs text-muted">Daily at {String(settings.hour_utc).padStart(2, '0')}:00 UTC. Keep {settings.retain} successful scheduled copies.</p>}
       </div>
       {(configured || settings?.enabled) && <Button size="sm" variant="secondary"
-        onClick={() => setDraft({ enabled: settings?.enabled ?? false, hour_utc: settings?.hour_utc ?? 3, retain: settings?.retain ?? 7 })}>
+        onClick={() => setDraft({ enabled: settings?.enabled ?? false, hour_utc: settings?.hour_utc ?? 3, retain: settings?.retain ?? 7, drill_interval_days: drill?.interval_days ?? 0 })}>
         Configure schedule
       </Button>}
     </div>
     {settings?.enabled && <div className="space-y-2 text-sm text-muted">
       <p>Next run {timestamp(settings.next_at)}. {uploaded ? `Last off-host backup ${timestamp(uploaded)}.` : 'No successful off-host backup yet.'}</p>
+      {drill && <p role="status">
+        Restore drill every {drill.interval_days} day(s). {drill.operation_id ? 'Verification running.' : `Next drill ${timestamp(drill.next_at)}.`}
+        {' '}{drill.verified_at ? `Last verified ${timestamp(drill.verified_at)}.` : 'No scheduled drill has passed yet.'}
+        {drill.error && ` ${drill.error}`}
+      </p>}
       {latest && <p className="flex flex-wrap items-center gap-2" role="status">Latest run <Status value={latest.phase} />{latest.error && <span>{latest.error}</span>}</p>}
-      {(settings.missed_at || latest?.error || !configured) && <Link className="inline-flex min-h-9 items-center underline" to="/issues?category=backup">View backup alerts</Link>}
+      {(settings.missed_at || latest?.error || drill?.error || drillOverdue || !configured) && <Link className="inline-flex min-h-9 items-center underline" to="/issues?category=backup">View backup alerts</Link>}
       <Button size="sm" variant="secondary" disabled={!data.image || !configured || !created || data.busy || active} loading={run.isPending}
         onClick={() => run.mutate()}>Run scheduled backup now</Button>
       {run.error && <ErrorState error={run.error} />}
@@ -65,6 +70,9 @@ export function ProjectBackupSchedule({ path, data, created, onChange }) {
           onChange={(event) => setDraft({ ...draft, hour_utc: event.target.value === '' ? '' : Number(event.target.value) })} />
         <Input label="Successful backups to keep" type="number" min={2} max={30} required value={draft.retain}
           onChange={(event) => setDraft({ ...draft, retain: event.target.value === '' ? '' : Number(event.target.value) })} />
+        <Input label="Restore drill interval in days" type="number" min={0} max={90} required value={draft.drill_interval_days}
+          hint="Use 0 to disable. A drill verifies the local copy of the latest successful off-host backup."
+          onChange={(event) => setDraft({ ...draft, drill_interval_days: event.target.value === '' ? '' : Number(event.target.value) })} />
         {save.error && <ErrorState error={save.error} />}
       </form>}
     </Dialog>
