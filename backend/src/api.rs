@@ -151,6 +151,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/clusters", get(list_clusters).post(upsert_cluster))
         .route(
+            "/kubernetes-previews/{environment}",
+            get(kubernetes_preview_environment),
+        )
+        .route(
             "/clusters/{id}/local-namespace",
             post(prepare_local_k3s_namespace),
         )
@@ -2757,6 +2761,28 @@ async fn prepare_branch_review(
     ))
 }
 
+async fn kubernetes_preview_environment(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(environment): Path<String>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    if state.config.demo_mode {
+        return Err(ApiError::not_found("Preview is unavailable"));
+    }
+    let row = sqlx::query("SELECT e.id,e.name,e.branch_pattern,e.cluster_id,e.kubernetes_namespace,p.slug,p.name project_name
+        FROM branch_previews b JOIN environments e ON e.id=b.environment_id JOIN projects p ON p.id=b.project_id
+        WHERE b.environment_id=? AND b.pull_request_number IS NOT NULL AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL")
+        .bind(environment).fetch_optional(&state.db).await?
+        .ok_or_else(|| ApiError::not_found("Preview expired or is unavailable"))?;
+    Ok(axum::Json(json!({
+        "id":row.get::<String,_>("id"),"name":row.get::<String,_>("name"),"runtime_engine":"kubernetes",
+        "branch_pattern":row.get::<String,_>("branch_pattern"),"cluster_id":row.get::<String,_>("cluster_id"),
+        "kubernetes_namespace":row.get::<String,_>("kubernetes_namespace"), "project_slug":row.get::<String,_>("slug"),
+        "project_name":row.get::<String,_>("project_name"),"repository_provider":"github","pull_request_preview":true,
+    })))
+}
+
 async fn ready_branch_review(
     connection: &mut sqlx::SqliteConnection,
     environment_id: &str,
@@ -2768,7 +2794,9 @@ async fn ready_branch_review(
     sqlx::query_as("SELECT r.cluster_id,r.resolved_sha,r.manifest_yaml,r.scoped_variables_json
                     FROM kubernetes_branch_reviews r JOIN jobs j ON j.id=r.job_id
                     WHERE r.id=? AND r.environment_id=? AND r.branch=? AND r.cluster_id=? AND r.namespace=? AND r.application=? AND r.clone_url=?
-                    AND j.status='succeeded' AND r.manifest_yaml IS NOT NULL")
+                    AND j.status='succeeded' AND r.manifest_yaml IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id
+                      AND b.pull_request_number IS NOT NULL AND (b.preview_sha!=r.resolved_sha OR b.expires_at<=unixepoch() OR b.cleanup_job_id IS NOT NULL))")
         .bind(review_id).bind(environment_id).bind(source.branch).bind(source.cluster_id).bind(source.namespace)
         .bind(source.application).bind(source.clone_url).fetch_optional(connection).await?
         .ok_or_else(|| ApiError::conflict("This Git review is unavailable for the current environment. Prepare a new review."))
@@ -2933,6 +2961,18 @@ async fn apply_kubernetes_plan(
         return Err(ApiError::bad_request(
             "Pin every container image by sha256 digest before applying to a real cluster",
         ));
+    }
+    if plan.namespace.starts_with("deplj-pr-") {
+        let active = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM branch_previews b JOIN environments e ON e.id=b.environment_id
+            WHERE e.id=? AND e.kubernetes_namespace=? AND e.cluster_id=? AND b.pull_request_number IS NOT NULL
+            AND b.preview_sha=? AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL)")
+            .bind(&environment_id).bind(&plan.namespace).bind(&cluster_id).bind(&commit_sha)
+            .fetch_one(&mut *transaction).await?;
+        if !active {
+            return Err(ApiError::conflict(
+                "Apply this namespace from the current pull request review",
+            ));
+        }
     }
     let hash = &plan.manifest_hash;
     if input
@@ -10691,7 +10731,7 @@ async fn configure_branch_previews(
         let template = input
             .template_id
             .as_deref()
-            .ok_or_else(|| ApiError::bad_request("Select a Docker environment"))?;
+            .ok_or_else(|| ApiError::bad_request("Select a preview template environment"))?;
         let prefix = input.branch_prefix.as_deref().unwrap_or("").trim();
         if !crate::branch_previews::valid_prefix(prefix) {
             return Err(ApiError::bad_request(
@@ -10704,7 +10744,7 @@ async fn configure_branch_previews(
             .ok_or_else(|| ApiError::bad_request("Enter a lifetime from 1 to 168 hours"))?;
         if !crate::branch_previews::save(&state.db, &id, template, prefix, hours).await? {
             return Err(ApiError::conflict(
-                "Select an existing Docker environment for this GitHub Dockerfile or command source",
+                "Select a Dockerfile or command environment, or a Local k3s Kubernetes environment",
             ));
         }
     } else {
@@ -10810,7 +10850,7 @@ async fn github_webhook(
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| ApiError::bad_request("Missing GitHub event type"))?;
-    if event != "push" {
+    if !matches!(event, "push" | "pull_request") {
         return Ok(StatusCode::ACCEPTED);
     }
     let repository = sqlx::query(
@@ -10857,6 +10897,14 @@ async fn github_webhook(
         return Err(ApiError::forbidden(
             "Webhook repository does not match this project",
         ));
+    }
+    if event == "pull_request" {
+        if let Some(event) =
+            crate::kubernetes_previews::Event::from_payload(&project_id, delivery, &payload)
+        {
+            crate::kubernetes_previews::handle(&state, event).await?;
+        }
+        return Ok(StatusCode::ACCEPTED);
     }
     let ref_name = payload.get("ref").and_then(Value::as_str).unwrap_or("");
     let Some(branch) = ref_name.strip_prefix("refs/heads/") else {

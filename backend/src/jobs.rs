@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -399,7 +399,7 @@ async fn apply_cluster_application(
     job_id: &str,
     application_id: &str,
 ) -> Result<()> {
-    let row = sqlx::query("SELECT cluster_id,application,namespace,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json FROM kubernetes_applications WHERE id=? AND job_id=?")
+    let row = sqlx::query("SELECT cluster_id,application,namespace,environment_id,manifest_yaml,manifest_hash,components_json,migrations_json,desired_state_json FROM kubernetes_applications WHERE id=? AND job_id=?")
         .bind(application_id)
         .bind(job_id)
         .fetch_optional(&state.db)
@@ -419,6 +419,28 @@ async fn apply_cluster_application(
     let cluster_id: String = row.get("cluster_id");
     let application: String = row.get("application");
     let namespace: String = row.get("namespace");
+    ensure_not_canceled(state, job_id).await?;
+    if namespace.starts_with("deplj-pr-") {
+        let environment: Option<String> = row.get("environment_id");
+        let current: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kubernetes_applications a
+            JOIN kubernetes_branch_reviews r ON a.branch_review_id=r.id
+            JOIN branch_previews b ON b.environment_id=a.environment_id AND b.preview_sha=r.resolved_sha
+            WHERE a.id=? AND a.job_id=? AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL)")
+            .bind(application_id).bind(job_id).fetch_one(&state.db).await?;
+        anyhow::ensure!(
+            current,
+            "The preview expired or a newer pull request revision is available"
+        );
+        crate::kubernetes_previews::ensure_namespace(
+            state,
+            &cluster_id,
+            &namespace,
+            environment
+                .as_deref()
+                .context("Preview environment is missing")?,
+        )
+        .await?;
+    }
     let manifest_yaml: String = row.get("manifest_yaml");
     let manifest_hash: String = row.get("manifest_hash");
     let components: Value = serde_json::from_str(&row.get::<String, _>("components_json"))?;

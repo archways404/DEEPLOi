@@ -44,8 +44,12 @@ export function ClustersPage() {
   const [method, setMethod] = useState('k3s')
   const [form, setForm] = useState({ name: 'Home cluster', provider: 'kubernetes', distribution: 'k3s', context_name: '', default_namespace: 'deplj-system', kubeconfig: '' })
   const clusters = clustersQuery.data?.items || []
-  const focusedEnvironmentId = searchParams.get('environment')
-  const focusedEnvironment = (environmentsQuery.data?.items || []).find((environment) => environment.id === focusedEnvironmentId)
+  const previewId = searchParams.get('preview')
+  const previewEnvironment = useQuery({ queryKey: ['kubernetes-preview', previewId],
+    queryFn: () => api(`/kubernetes-previews/${encodeURIComponent(previewId)}`), enabled: Boolean(previewId) })
+  const focusedEnvironmentId = previewId || searchParams.get('environment')
+  const focusedEnvironment = previewId ? previewEnvironment.data
+    : (environmentsQuery.data?.items || []).find((environment) => environment.id === focusedEnvironmentId)
   const selectedId = selectedClusterId || focusedEnvironment?.cluster_id || clusters[0]?.id
   const selectedCluster = clusters.find((cluster) => cluster.id === selectedId)
   const overview = useQuery({ queryKey: ['cluster-overview', selectedId, namespace], queryFn: () => queries.clusterOverview(selectedId, namespace), enabled: Boolean(selectedId), refetchInterval: 10_000 })
@@ -95,7 +99,9 @@ export function ClustersPage() {
     <Dialog open={Boolean(selectedPod)} onClose={() => setSelectedPod(null)} title="Inspect Kubernetes pod" description={selectedPod ? `${selectedPod.namespace}/${selectedPod.name} on ${selectedPod.node || 'an unassigned node'}` : 'Read bounded pod output.'} size="lg" actions={<Button variant="secondary" onClick={() => setSelectedPod(null)}>Close</Button>}>
       {podLogs.isLoading ? <LoadingState label="Reading pod logs" /> : podLogs.error ? <ErrorState error={podLogs.error} retry={podLogs.refetch} /> : selectedPod && podLogs.data && <div className="grid gap-4"><dl className="grid gap-3 rounded-[var(--radius-md)] border bg-surface-inset p-4 text-xs sm:grid-cols-3"><div><dt className="text-muted">Workload</dt><dd className="mt-1 font-mono font-semibold">{selectedPod.workload_kind} / {selectedPod.workload}</dd></div><div><dt className="text-muted">Node</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.node || selectedPod.node || 'Pending'}</dd></div><div><dt className="text-muted">Containers</dt><dd className="mt-1 font-mono font-semibold">{podLogs.data.containers?.join(', ') || 'Unavailable'}</dd></div></dl><LiveTerminal onDock={() => setSelectedPod(null)} title={`kubernetes.${selectedPod.namespace}.${selectedPod.name}`} initialEntries={podLogs.data.items || []} streamUrl={`/api/clusters/${encodeURIComponent(selectedId)}/pods/${encodeURIComponent(selectedPod.namespace)}/${encodeURIComponent(selectedPod.name)}/logs/events?tail=500`} redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" /></div>}
     </Dialog>
-    {plannerOpen && <ApplicationPlanDialog
+    {plannerOpen && previewId && previewEnvironment.isPending && <LoadingState label="Loading the pull request preview" />}
+    {plannerOpen && previewId && previewEnvironment.error && <ErrorState error={previewEnvironment.error} />}
+    {plannerOpen && (!previewId || focusedEnvironment) && <ApplicationPlanDialog
       key={`${requestedPlan || 'image'}:${focusedEnvironmentId || ''}:${focusedEnvironment?.id || ''}`}
       mode={focusedEnvironmentId || requestedPlan === 'true' ? 'manifest' : 'image'}
       clusters={clusters}

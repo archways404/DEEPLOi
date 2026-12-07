@@ -113,7 +113,7 @@ pub(crate) async fn prepare(state: &AppState, job_id: &str, payload: &Value) -> 
         runtime::git_auth_for_integration(state, source.integration_id.as_deref()).await?;
     environment.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
     let workspace = tempfile::tempdir_in(&state.config.data_dir)?;
-    let (sha, manifest) = read_manifest(
+    let (sha, mut manifest) = read_manifest(
         workspace.path(),
         &environment,
         &source,
@@ -121,6 +121,23 @@ pub(crate) async fn prepare(state: &AppState, job_id: &str, payload: &Value) -> 
     )
     .await?;
     jobs::ensure_not_canceled(state, job_id).await?;
+    let preview_sha = sqlx::query_scalar::<_, String>(
+        "SELECT preview_sha FROM branch_previews WHERE environment_id=? AND pull_request_number IS NOT NULL",
+    ).bind(&source.environment_id).fetch_optional(&state.db).await?;
+    if let Some(expected) = &preview_sha {
+        ensure!(
+            expected == &sha,
+            "A newer pull request revision is available"
+        );
+        let mut document: serde_yaml::Value =
+            serde_yaml::from_str(&manifest).context("Invalid deplj.yaml in pull request")?;
+        let metadata = document
+            .get_mut("metadata")
+            .and_then(serde_yaml::Value::as_mapping_mut)
+            .context("The PR manifest must define application metadata")?;
+        metadata.insert("namespace".into(), source.namespace.clone().into());
+        manifest = serde_yaml::to_string(&document)?;
+    }
     let plan = application_manifest::parse_and_plan(&manifest).map_err(|_| {
         anyhow::anyhow!("deplj.yaml is invalid. Open the manifest planner to validate your file.")
     })?;
@@ -130,6 +147,20 @@ pub(crate) async fn prepare(state: &AppState, job_id: &str, payload: &Value) -> 
         source.application,
         source.namespace
     );
+    if preview_sha.is_some() {
+        let input: application_manifest::ApplicationManifest = serde_yaml::from_str(&manifest)?;
+        ensure!(
+            input.spec.services.iter().all(|service| {
+                service.ports.iter().all(|port| !port.public)
+                    && service
+                        .storage
+                        .as_ref()
+                        .and_then(|storage| storage.storage_class.as_deref())
+                        .is_none_or(|class| class == "local-path")
+            }),
+            "Pull request previews require internal ports and local-path storage"
+        );
+    }
     ensure!(
         plan.production_ready,
         "Pin every image in deplj.yaml by SHA-256 digest"
