@@ -184,6 +184,39 @@ async fn prepare(db: &mut SqliteConnection, event: &Event<'_>) -> Result<Option<
     Ok(queued.then_some(job))
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct FailedDeployment {
+    pub cluster_id: String,
+    pub branch_review_id: String,
+    pub manifest_hash: String,
+}
+
+pub(crate) async fn failed_deployment(
+    connection: &mut SqliteConnection,
+    project: &str,
+    environment: &str,
+    failed_job: &str,
+) -> Result<Option<FailedDeployment>> {
+    Ok(sqlx::query_as(
+        "SELECT a.cluster_id,a.branch_review_id,a.manifest_hash
+         FROM branch_previews b
+         JOIN environments e ON e.id=b.environment_id
+         JOIN kubernetes_applications a ON a.environment_id=e.id AND a.cluster_id=e.cluster_id
+           AND a.namespace=e.kubernetes_namespace
+         JOIN kubernetes_branch_reviews r ON r.id=a.branch_review_id AND r.environment_id=e.id
+           AND r.requested_sha=b.preview_sha AND r.resolved_sha=b.preview_sha
+         JOIN jobs j ON j.id=a.job_id
+         WHERE b.project_id=? AND b.environment_id=? AND b.pull_request_number IS NOT NULL
+           AND b.expires_at>unixepoch() AND b.cleanup_job_id IS NULL
+           AND a.status='failed' AND j.id=? AND j.job_type='cluster.application.apply' AND j.status='failed'",
+    )
+    .bind(project)
+    .bind(environment)
+    .bind(failed_job)
+    .fetch_optional(connection)
+    .await?)
+}
+
 pub(crate) async fn retry_review(
     connection: &mut SqliteConnection,
     project: &str,
@@ -524,5 +557,90 @@ mod tests {
         assert_eq!(preview["review_job_id"], job);
         assert_eq!(preview["application_sha"], deployed_sha);
         assert_eq!(preview["application_status"], "ready");
+
+        let mut connection = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let failed_apply = jobs::enqueue_on(
+            &mut connection,
+            "cluster.application.apply",
+            json!({"application_id":"app"}),
+            "preview-apply",
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE jobs SET status='failed' WHERE id=?")
+            .bind(&failed_apply)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE kubernetes_applications SET status='failed',job_id=? WHERE id='app'")
+            .bind(&failed_apply)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            failed_deployment(&mut connection, "source", &environment, &failed_apply)
+                .await
+                .unwrap()
+                .is_none(),
+            "The failed deployment targets an earlier commit"
+        );
+
+        sqlx::query("UPDATE branch_previews SET preview_sha=? WHERE environment_id=?")
+            .bind(&deployed_sha)
+            .bind(&environment)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            failed_deployment(
+                &mut connection,
+                "other-project",
+                &environment,
+                &failed_apply
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            failed_deployment(&mut connection, "source", &environment, "previous-job")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let target = failed_deployment(&mut connection, "source", &environment, &failed_apply)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(target.manifest_hash, "hash");
+
+        sqlx::query("UPDATE jobs SET status='retrying' WHERE id=?")
+            .bind(&failed_apply)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            failed_deployment(&mut connection, "source", &environment, &failed_apply)
+                .await
+                .unwrap()
+                .is_none(),
+            "An automatic retry is already scheduled"
+        );
+        sqlx::query("UPDATE jobs SET status='failed' WHERE id=?")
+            .bind(&failed_apply)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE branch_previews SET expires_at=unixepoch() WHERE environment_id=?")
+            .bind(&environment)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            failed_deployment(&mut connection, "source", &environment, &failed_apply)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

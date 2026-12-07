@@ -30,6 +30,17 @@ export function BranchPreviewEnvironments({ project, environments }) {
       ])
     },
   })
+  const retryDeployment = useMutation({
+    mutationFn: ({ id, failed_application_job_id }) => api(
+      `${path}/${encodeURIComponent(id)}/deployments/${encodeURIComponent(failed_application_job_id)}/retry`, { method: 'POST' },
+    ),
+    onSettled: async (data) => {
+      await client.invalidateQueries({ queryKey: key })
+      if (data?.status === 'awaiting_approval') {
+        await client.invalidateQueries({ queryKey: ['kubernetes-approvals', data.group_id] })
+      }
+    },
+  })
   const github = project.repository?.provider === 'github'
   const dockerEligible = ['dockerfile', 'command'].includes(project.source_strategy?.kind)
   const templates = github ? environments.filter((item) => item.runtime_engine === 'kubernetes'
@@ -56,6 +67,9 @@ export function BranchPreviewEnvironments({ project, environments }) {
                 {query.data.items.map((item) => {
                   const cleanupFailed = ['failed', 'canceled'].includes(item.cleanup_status)
                   const expiring = Boolean(item.cleanup_status) || item.expiring
+                  const retriedDeployment = retryDeployment.variables?.id === item.id
+                    && retryDeployment.variables?.failed_application_job_id === item.failed_application_job_id
+                  const awaitingApproval = retriedDeployment && retryDeployment.data?.status === 'awaiting_approval'
                   return <li key={item.id} className="space-y-2 px-3 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 break-all font-mono text-sm">{item.pull_request_number ? `PR #${item.pull_request_number} / ` : ''}{item.branch}</span>
@@ -75,6 +89,8 @@ export function BranchPreviewEnvironments({ project, environments }) {
                         {item.application_sha && <code title={item.application_sha}>{shortSha(item.application_sha)}</code>}
                         <Status value={item.application_status} />
                       </div>}
+                      {item.application_status === 'failed' && item.application_error &&
+                        <p className="break-words text-xs text-danger">{item.application_error}</p>}
                     </div>}
                     <p className="text-xs tabular-nums text-muted">Expires {formatTime(item.expires_at * 1000)}</p>
                     <div className="flex flex-wrap items-center gap-3">
@@ -85,10 +101,20 @@ export function BranchPreviewEnvironments({ project, environments }) {
                         <Button size="sm" variant="secondary" disabled={retryReview.isPending}
                           loading={retryReview.isPending && retryReview.variables?.id === item.id}
                           onClick={() => retryReview.mutate(item)}>Retry review</Button>}
+                      {!expiring && item.pull_request_number && item.failed_application_job_id && !awaitingApproval &&
+                        <Button size="sm" variant="secondary" disabled={retryDeployment.isPending}
+                          loading={retryDeployment.isPending && retriedDeployment}
+                          onClick={() => retryDeployment.mutate(item)}>Retry deployment</Button>}
                       {item.release_id && <Link className="inline-flex min-h-8 items-center text-sm font-medium text-accent-strong underline" to={`/projects/${project.id}/releases/${item.release_id}`}>Open release</Link>}
                       {(!expiring || cleanupFailed) && <Button size="sm" variant="secondary" onClick={() => { expire.reset(); setClosing(item) }}>{cleanupFailed ? 'Retry cleanup' : 'Expire preview'}</Button>}
                     </div>
                     {retryReview.error && retryReview.variables?.id === item.id && <ErrorState error={retryReview.error} />}
+                    {retryDeployment.error && retryDeployment.variables?.id === item.id && <ErrorState error={retryDeployment.error} />}
+                    {!expiring && awaitingApproval && <p role="status" className="text-sm text-muted">
+                      Retry awaiting approval.{' '}
+                      <Link className="text-accent-strong underline"
+                        to={`/projects/groups/${encodeURIComponent(retryDeployment.data.group_id)}#kubernetes-approvals`}>Open project approvals</Link>
+                    </p>}
                   </li>
                 })}
               </ul>}
