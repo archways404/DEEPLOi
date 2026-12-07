@@ -1,23 +1,46 @@
 # Contributing
 
-## Development checks
+Thanks for contributing to DEPLj. Bug reports, feature proposals, documentation,
+and code changes are welcome.
 
-Use Rust stable, Node.js 24, Git, Docker Engine, and the Docker Compose plugin.
+## Report a bug or propose a change
 
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-Set-Location frontend
-npm ci
-npm run lint
-npm test
-npm run build
-```
+Search [open issues](https://github.com/archways404/DEPLj/issues) first. Add
+reproduction details or context to an existing issue when it matches.
 
-Changes to release orchestration must preserve idempotency, immutable release snapshots, bounded redacted output, and explicit release-state transitions. Changes to Compose support must stay fail-closed: add a policy test before accepting a new authority-bearing field.
+- For a bug, select **Report a bug** in the console or use the [bug report form](https://github.com/archways404/DEPLj/issues/new?template=bug-report.yml). Include the version, installation method, and the smallest reliable reproduction.
+- For a feature, describe the workflow you want to improve and the outcome you need. [Feature request form](https://github.com/archways404/DEPLj/issues/new?template=feature-request.yml)
+- For documentation, point to the affected page and explain what was unclear or missing. [Documentation feedback form](https://github.com/archways404/DEPLj/issues/new?template=documentation.yml)
 
-Do not commit credentials, master keys, `.env` files, databases, runtime workspaces, or generated frontend output. Use [focused Conventional Commits for Changerawr](docs/development.md#write-commit-messages-for-changerawr) and describe operator-visible behavior and recovery implications in the pull request.
+Issues and pull requests are public. Remove credentials, tokens, private URLs,
+and deployment details you cannot share. Use the private channel described in
+the [security policy](SECURITY.md) for suspected vulnerabilities.
+
+## Set up your development environment
+
+Fork the repository, clone your fork, and create a topic branch from `dev`.
+Install Rust stable, Node.js 24, and Git. The local development guide covers
+starting the backend and Vite. Docker Engine and Compose are needed for live
+deployment checks. [Local setup and test guide](docs/development.md#run-locally)
+
+Run the checks that cover your change before opening a PR. If a change affects
+runtime behavior, verify it on a disposable workload and include the result.
+[Development checks](docs/development.md#run-checks) and [Acceptance lab](deploy/lab/README.md)
+
+## Open a pull request
+
+1. Target `archways404/DEPLj:dev` and keep the PR focused on one change.
+2. Use a [Conventional Commit subject](docs/development.md#write-commit-messages-for-changerawr) for your commits and PR title.
+3. Link the related issue and describe what changes for operators. Include test results, relevant screenshots, and upgrade or recovery implications.
+4. Update affected documentation and describe any verification that still needs a particular runtime or environment.
+
+Changes to release orchestration must preserve idempotency, immutable release
+snapshots, bounded redacted output, and explicit release-state transitions.
+Changes to Compose support must stay fail-closed. Add a policy test before
+accepting a new authority-bearing field.
+
+Keep credentials, `.env` files, databases, runtime workspaces, and generated
+frontend output out of commits.
 
 ## Release process
 

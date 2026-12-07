@@ -4,6 +4,26 @@ All notable changes are documented here. DEPLj uses semantic versioning once a t
 
 ## Unreleased
 
+## 4.1.0
+
+### Deployment operations
+
+- Freeze an environment to hold queued Docker promotions, rollbacks, and Kubernetes applies. Set an expiry or lift the freeze manually. Builds and reviews can continue during a freeze.
+- Retry failed Kubernetes preview reviews and deployments from the source. The preview shows the latest commit review alongside the deployment currently running.
+- Opt in to GitHub Checks for Kubernetes pull request previews. A repository-scoped GitHub App with Checks write access updates the same check as the preview progresses or expires.
+
+### Backups and native k3s
+
+- Schedule isolated restore drills against the local encrypted copy of the latest successful off-host upload. The backup panel reports verification status, Issues shows failed or overdue drills, and failures can trigger a webhook.
+- Managed k3s pins the Metrics Server image by digest. The native Full acceptance gate verified independent scaling from one to three replicas and back, plus metrics outage and recovery.
+
+### Console and community
+
+- Read Changerawr release notes in the console, filter unread entries, and share direct links to individual releases. Read state is stored per account in the browser.
+- Open a prefilled GitHub bug report from the console. GitHub also has forms for feature requests and documentation feedback, and the contributor guide covers local setup and PRs.
+
+## 4.0.0
+
 ### Getting started
 
 - Added guided first deployment from Overview, with runtime placement, readiness checks, environment variables, and release review. Docker reviews can pin the configured GitHub branch to its exact commit. The Kubernetes guide can prepare a namespace on Local k3s.
