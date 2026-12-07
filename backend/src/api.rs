@@ -2826,8 +2826,17 @@ async fn get_branch_review(
     let (_, sha, manifest, defaults) =
         ready_branch_review(&mut connection, &environment_id, &review_id).await?;
     let defaults = serde_json::from_str(&defaults).map_err(anyhow::Error::from)?;
-    let plan = application_manifest::plan_with_variables(&manifest, &defaults)
+    let mut plan = application_manifest::plan_with_variables(&manifest, &defaults)
         .map_err(|_| ApiError::conflict("The Git manifest needs a new review"))?;
+    crate::kubernetes_preview_https::add_to_plan(
+        &mut connection,
+        &environment_id,
+        &manifest,
+        &mut plan,
+    )
+    .await
+    .map_err(|error| ApiError::conflict(error.to_string()))?;
+
     Ok(axum::Json(
         json!({"id":review_id,"commit_sha":sha,"manifest":manifest,"plan":plan}),
     ))
@@ -2983,7 +2992,7 @@ async fn apply_kubernetes_plan_on(
             ));
         }
     };
-    let plan = application_manifest::plan_with_variables(&manifest, &defaults)
+    let mut plan = application_manifest::plan_with_variables(&manifest, &defaults)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     if is_system_namespace(&plan.namespace) {
         return Err(ApiError::bad_request(
@@ -3006,6 +3015,14 @@ async fn apply_kubernetes_plan_on(
                 "Apply this namespace from the current pull request review",
             ));
         }
+        crate::kubernetes_preview_https::add_to_plan(
+            &mut transaction,
+            environment_id.as_deref().unwrap_or_default(),
+            &manifest,
+            &mut plan,
+        )
+        .await
+        .map_err(|error| ApiError::conflict(error.to_string()))?;
     }
     let hash = &plan.manifest_hash;
     if input

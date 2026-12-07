@@ -172,6 +172,19 @@ pub struct ApplicationPlan {
     pub manifest_yaml: String,
 }
 
+impl ApplicationPlan {
+    pub(crate) fn append_managed_resource(&mut self, resource: Value) -> Result<()> {
+        self.resources.push(
+            managed_resource_plan(&resource).context("Invalid supplemental managed resource")?,
+        );
+        self.manifest_yaml.push_str("---\n");
+        self.manifest_yaml
+            .push_str(&serde_yaml::to_string(&resource)?);
+        self.manifest_hash = hex::encode(Sha256::digest(self.manifest_yaml.as_bytes()));
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentVariables {

@@ -23,6 +23,7 @@ mod host_rotation;
 pub mod ingress;
 pub mod jobs;
 pub mod kubernetes;
+mod kubernetes_preview_https;
 mod kubernetes_previews;
 pub mod kubernetes_source;
 mod kubernetes_variables;
