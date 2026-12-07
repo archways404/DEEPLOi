@@ -52,6 +52,7 @@ mod changelog;
 mod checkgate;
 mod deployment_approvals;
 mod deployment_smoke;
+mod environment_promotion;
 pub(crate) mod github_app;
 pub(crate) mod github_oauth;
 pub(crate) mod kubernetes_approvals;
@@ -75,6 +76,7 @@ pub fn router(state: AppState) -> Router {
         .merge(release_comparison::routes())
         .merge(deployment_approvals::routes())
         .merge(deployment_smoke::routes())
+        .merge(environment_promotion::routes())
         .merge(kubernetes_approvals::routes())
         .route("/dashboard", get(dashboard))
         .route("/issues", get(issues))
@@ -8189,12 +8191,17 @@ async fn get_release(
     Path(id): Path<String>,
 ) -> ApiResult<axum::Json<Value>> {
     require_auth(&headers, &state, false).await?;
-    let row=sqlx::query("SELECT r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug,e.id environment_id,cg.summary_json checkgate,(SELECT summary_json FROM deployment_smoke_check_results smoke JOIN jobs j ON j.id=smoke.rollout_job_id WHERE smoke.release_id=r.id ORDER BY j.finished_at DESC,j.id DESC LIMIT 1) smoke_check,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id) branch_preview FROM releases r JOIN environments e ON e.id=r.environment_id LEFT JOIN environment_checkgate_links cg ON cg.environment_id=e.id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
+    let row=sqlx::query("SELECT r.config_snapshot_json,r.id,r.commit_sha,r.ref_name,r.actor,r.trigger_kind,r.status,r.error_category,r.error_message,r.created_at,r.started_at,r.finished_at,e.name environment_name,e.slug environment_slug,e.id environment_id,cg.summary_json checkgate,(SELECT summary_json FROM deployment_smoke_check_results smoke JOIN jobs j ON j.id=smoke.rollout_job_id WHERE smoke.release_id=r.id ORDER BY j.finished_at DESC,j.id DESC LIMIT 1) smoke_check,EXISTS(SELECT 1 FROM branch_previews b WHERE b.environment_id=r.environment_id) branch_preview FROM releases r JOIN environments e ON e.id=r.environment_id LEFT JOIN environment_checkgate_links cg ON cg.environment_id=e.id WHERE r.id=?").bind(&id).fetch_optional(&state.db).await?.ok_or_else(||ApiError::not_found("Release not found"))?;
     let branch_preview: bool = row.get("branch_preview");
     let link = checkgate::summary(&row);
     let environment_id: String = row.get("environment_id");
     let smoke_check = crate::deployment_smoke::summary(&row);
+    let image_source = matches!(
+        serde_json::from_str::<SourceStrategy>(row.get("config_snapshot_json")),
+        Ok(SourceStrategy::Image { .. })
+    );
     let mut release = release_json(row);
+    release["image_source"] = json!(image_source);
     release["smoke_check"] = json!(smoke_check);
     release["environment_id"] = json!(environment_id);
     release["checkgate"] = json!(link);
@@ -8597,8 +8604,8 @@ fn valid_environment_name(value: &str) -> bool {
         && value.len() <= 128
 }
 
-async fn effective_variable_rows(
-    pool: &sqlx::SqlitePool,
+async fn effective_variable_rows<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     environment_id: &str,
     release_branch: Option<&str>,
 ) -> Result<Vec<sqlx::sqlite::SqliteRow>, sqlx::Error> {

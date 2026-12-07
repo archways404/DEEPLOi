@@ -491,6 +491,19 @@ pub async fn build(state: &AppState, job_id: &str, ctx: &ReleaseContext) -> Resu
             )
             .await?;
             record_image(state, ctx, "app", &ctx.image_tag).await?;
+            let (tested_image, target_image): (Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT r.promoted_image_id,i.image_digest FROM releases r
+                 LEFT JOIN release_images i ON i.release_id=r.id AND i.service_name='app' WHERE r.id=?",
+            )
+            .bind(&ctx.release_id)
+            .fetch_one(&state.db)
+            .await?;
+            if let Some(tested_image) = tested_image {
+                anyhow::ensure!(
+                    target_image.as_deref() == Some(tested_image.as_str()),
+                    "The target resolved a different platform image from the one tested in the source environment"
+                );
+            }
         }
         SourceStrategy::Dockerfile {
             context,
