@@ -18,7 +18,7 @@
 
 - [Installation and operations](docs/self-hosting.md) covers Portainer, Docker Compose, registry access, backups, and upgrades.
 - [Bundled Docker and k3s](docs/bundled-runtimes.md) covers dedicated project clusters, scheduled backups, restore drills, and reviewed upgrades and rollback.
-- [Recover a project on a new host](docs/off-host-recovery.md) takes a bundled installation from an S3 backup to a running workload. [2.0.0 release preparation](docs/v2-release.md) covers migration and candidate checks.
+- [Recover Local k3s off-host](docs/local-k3s-recovery.md) covers encrypted backup and recovery for the single-service Portainer stack. [Recover a dedicated project](docs/off-host-recovery.md) covers the bundled stack.
 - [Deploy an application](docs/deploying-applications.md) covers Git and image sources, environment configuration, promotions, and rollbacks.
 - [Connect Kubernetes](docs/kubernetes-connections.md) covers cluster access and namespace permissions. [DEPLj Full preview](docs/deplj-full.md) covers native k3s setup, upgrades, credential rotation, and recovery on Linux.
 - [Architecture](docs/architecture.md) explains the control plane and release lifecycle. [Development](docs/development.md) covers local setup and testing.
@@ -82,6 +82,12 @@ The image supports Linux AMD64 and ARM64. Use `:latest` for stable releases or `
 Once you can sign in, [deploy and verify your first app](docs/first-deployment.md) using a public container image.
 
 ## Screenshots
+
+### Guided deployment
+
+Choose a source, runtime, and environment, then review the first deployment.
+
+[![First-deployment guide showing the repository form and four import steps](docs/screenshots/first-deployment.png)](docs/screenshots/first-deployment.png)
 
 ### Project workspace
 

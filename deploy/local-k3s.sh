@@ -54,7 +54,7 @@ for suffix in data node; do
   test "$(docker_local volume inspect --format "$template" "$target")" = "$identity"
 done
 
-image=rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+image=$(cat /opt/deplj/bin/local-k3s-image)
 if ! docker_local container inspect "$name" >/dev/null 2>&1; then
   docker_local create --name "$name" --hostname "$name" --label "$owner" \
     --network "$network" --privileged --restart unless-stopped --stop-timeout 30 \
