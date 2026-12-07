@@ -300,6 +300,14 @@ pub fn router(state: AppState) -> Router {
             "/integrations/github/oauth/callback",
             get(github_oauth::callback),
         )
+        .route(
+            "/integrations/github/device/start",
+            post(github_oauth::device::start),
+        )
+        .route(
+            "/integrations/github/device/{id}",
+            post(github_oauth::device::poll).delete(github_oauth::device::cancel),
+        )
         .route("/integrations/{id}", delete(delete_integration))
         .route("/integrations/{id}/test", post(test_integration))
         .route(
@@ -9079,7 +9087,7 @@ async fn list_integrations(
         })
         .collect::<Vec<_>>();
     Ok(axum::Json(
-        json!({"items":items,"github_oauth_enabled":state.config.github_oauth.is_some() && !state.config.demo_mode}),
+        json!({"items":items,"github_oauth_enabled":state.config.github_oauth.is_some() && !state.config.demo_mode, "github_device_enabled":!state.config.demo_mode && github_oauth::device::client_id().is_some()}),
     ))
 }
 

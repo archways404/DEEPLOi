@@ -1,3 +1,5 @@
+pub(super) mod device;
+
 use super::*;
 use crate::security::{random_token, token_hash};
 use anyhow::{Context, Result, ensure};
@@ -5,6 +7,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::Digest;
 use zeroize::Zeroizing;
 
+const TOKEN_ENDPOINT: &str = "https://github.com/login/oauth/access_token";
 const CALLBACK: &str = "/api/integrations/github/oauth/callback";
 const BROWSER_COOKIE: &str = "deplj_github_flow";
 static REFRESH: Mutex<()> = Mutex::const_new(());
@@ -165,7 +168,13 @@ async fn finish(state: &AppState, headers: &HeaderMap, input: Callback) -> ApiRe
     )
     .await
     .map_err(|_| ApiError::conflict("GitHub authorization failed"))?;
-    let user = state
+    let user = verify_account(state, &token).await?;
+    save(state, &session, &user, &token).await?;
+    Ok("connected")
+}
+
+async fn verify_account(state: &AppState, token: &Token) -> ApiResult<GitHubUser> {
+    state
         .http
         .get("https://api.github.com/user")
         .header("Accept", "application/vnd.github+json")
@@ -176,9 +185,7 @@ async fn finish(state: &AppState, headers: &HeaderMap, input: Callback) -> ApiRe
         .map_err(|_| ApiError::conflict("GitHub account could not be verified"))?
         .json::<GitHubUser>()
         .await
-        .map_err(|_| ApiError::conflict("GitHub account could not be verified"))?;
-    save(state, &session, &user, &token).await?;
-    Ok("connected")
+        .map_err(|_| ApiError::conflict("GitHub account could not be verified"))
 }
 
 async fn take_flow(
@@ -214,6 +221,8 @@ struct Token {
     access_token: String,
     expires_at: Option<i64>,
     refresh_token: Option<String>,
+    #[serde(default)]
+    device_client_id: Option<String>,
 }
 
 impl Drop for Token {
@@ -224,7 +233,7 @@ impl Drop for Token {
 }
 
 async fn exchange(app: &Settings, fields: &[(&str, &str)]) -> Result<Token> {
-    exchange_at(app, fields, "https://github.com/login/oauth/access_token").await
+    exchange_at(app, fields, TOKEN_ENDPOINT).await
 }
 
 async fn exchange_at(app: &Settings, fields: &[(&str, &str)], endpoint: &str) -> Result<Token> {
@@ -233,14 +242,23 @@ async fn exchange_at(app: &Settings, fields: &[(&str, &str)], endpoint: &str) ->
         ("client_secret", app.client_secret.expose_secret()),
     ];
     form.extend_from_slice(fields);
-    let response: TokenResponse = reqwest::Client::builder()
+    provider_post::<TokenResponse>(endpoint, &form)
+        .await?
+        .into_token()
+}
+
+async fn provider_post<T: serde::de::DeserializeOwned>(
+    endpoint: &str,
+    form: &[(&str, &str)],
+) -> Result<T> {
+    reqwest::Client::builder()
         .user_agent(concat!("DEPLj/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?
         .post(endpoint)
         .header("Accept", "application/json")
-        .form(&form)
+        .form(form)
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("GitHub could not be reached"))?
@@ -248,33 +266,40 @@ async fn exchange_at(app: &Settings, fields: &[(&str, &str)], endpoint: &str) ->
         .map_err(|_| anyhow::anyhow!("GitHub rejected authorization"))?
         .json()
         .await
-        .map_err(|_| anyhow::anyhow!("GitHub authorization must be renewed"))?;
-    ensure!(
-        !response.access_token.is_empty() && response.access_token.len() <= 4096,
-        "GitHub returned an invalid access token"
-    );
-    let expires_at = response
-        .expires_in
-        .map(|seconds| {
-            ensure!(
-                (1..=31_536_000).contains(&seconds),
-                "GitHub returned an invalid expiry"
-            );
-            ensure!(
-                response
-                    .refresh_token
-                    .as_ref()
-                    .is_some_and(|value| !value.is_empty()),
-                "GitHub did not return a refresh token"
-            );
-            Ok::<i64, anyhow::Error>(Utc::now().timestamp() + seconds)
+        .map_err(|_| anyhow::anyhow!("GitHub authorization must be renewed"))
+}
+
+impl TokenResponse {
+    fn into_token(self) -> Result<Token> {
+        let response = self;
+        ensure!(
+            !response.access_token.is_empty() && response.access_token.len() <= 4096,
+            "GitHub returned an invalid access token"
+        );
+        let expires_at = response
+            .expires_in
+            .map(|seconds| {
+                ensure!(
+                    (1..=31_536_000).contains(&seconds),
+                    "GitHub returned an invalid expiry"
+                );
+                ensure!(
+                    response
+                        .refresh_token
+                        .as_ref()
+                        .is_some_and(|value| !value.is_empty()),
+                    "GitHub did not return a refresh token"
+                );
+                Ok::<i64, anyhow::Error>(Utc::now().timestamp() + seconds)
+            })
+            .transpose()?;
+        Ok(Token {
+            access_token: response.access_token,
+            expires_at,
+            refresh_token: response.refresh_token,
+            device_client_id: None,
         })
-        .transpose()?;
-    Ok(Token {
-        access_token: response.access_token,
-        expires_at,
-        refresh_token: response.refresh_token,
-    })
+    }
 }
 
 async fn save(state: &AppState, session: &str, user: &GitHubUser, token: &Token) -> ApiResult<()> {
@@ -355,20 +380,35 @@ pub(crate) async fn access_token(state: &AppState, id: &str) -> Result<Option<Ze
         .expires_at
         .is_some_and(|expiry| expiry <= Utc::now().timestamp() + 120)
     {
-        let app = state
-            .config
-            .github_oauth
-            .as_ref()
-            .context("Restore the GitHub OAuth configuration")?;
         let refresh = token
             .refresh_token
             .as_deref()
             .context("Reconnect your GitHub account")?;
-        token = exchange(
-            app,
-            &[("grant_type", "refresh_token"), ("refresh_token", refresh)],
-        )
-        .await?;
+        token = if let Some(client) = token.device_client_id.as_deref() {
+            let mut next = provider_post::<TokenResponse>(
+                TOKEN_ENDPOINT,
+                &[
+                    ("client_id", client),
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh),
+                ],
+            )
+            .await?
+            .into_token()?;
+            next.device_client_id = Some(client.into());
+            next
+        } else {
+            let app = state
+                .config
+                .github_oauth
+                .as_ref()
+                .context("Restore the GitHub OAuth configuration")?;
+            exchange(
+                app,
+                &[("grant_type", "refresh_token"), ("refresh_token", refresh)],
+            )
+            .await?
+        };
         let (nonce, updated) = state
             .vault
             .encrypt(&Zeroizing::new(serde_json::to_vec(&token)?))?;
@@ -399,7 +439,7 @@ mod tests {
         sync::{Arc, atomic::AtomicI64},
     };
 
-    async fn fixture() -> AppState {
+    pub(super) async fn fixture() -> AppState {
         let db = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -550,6 +590,7 @@ mod tests {
             access_token: "fixture-first".into(),
             expires_at: None,
             refresh_token: None,
+            device_client_id: None,
         };
         save(&state, &session, &user, &token).await.unwrap();
         let id: String = sqlx::query_scalar("SELECT id FROM integrations")

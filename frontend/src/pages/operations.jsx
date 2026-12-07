@@ -1,3 +1,4 @@
+import { GitHubDeviceDialog } from '../components/github-device-dialog';
 import { OperationalNotifications } from '../components/operational-notifications';
 import { DepljUpdates } from '../components/deplj-updates';
 import { useEffect, useState } from "react";
@@ -331,6 +332,15 @@ export function IntegrationsPage() {
     mutationFn: () => api("/integrations/github/oauth/start", { method: "POST" }),
     onSuccess: ({ url }) => window.location.assign(url),
   });
+  const [deviceFlow, setDeviceFlow] = useState(null);
+  const device = useMutation({
+    mutationFn: () => api("/integrations/github/device/start", { method: "POST" }),
+    onSuccess: setDeviceFlow,
+  });
+  const closeDevice = useMutation({
+    mutationFn: (id) => api(`/integrations/github/device/${id}`, { method: "DELETE" }),
+    onSettled: () => client.invalidateQueries({ queryKey: ["integrations"] }),
+  });
   const test = useMutation({
     mutationFn: (id) => api(`/integrations/${id}/test`, { method: "POST" }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["integrations"] }),
@@ -368,14 +378,24 @@ export function IntegrationsPage() {
         }[oauthOutcome]}</p>
       )}
       {oauth.error && <ErrorState error={oauth.error} />}
+      {device.error && <ErrorState error={device.error} />}
+      {deviceFlow && <GitHubDeviceDialog flow={deviceFlow} onClose={() => {
+        setDeviceFlow(null);
+        closeDevice.mutate(deviceFlow.id);
+      }} />}
       {!publicDemo && <div className="mt-5 flex flex-wrap gap-2">
+        {query.data.github_device_enabled && (
+          <Button loading={device.isPending} onClick={() => device.mutate()}>
+            <GitBranch className="size-4" aria-hidden="true" />Connect GitHub with a code
+          </Button>
+        )}
         {query.data.github_oauth_enabled && (
           <Button loading={oauth.isPending} onClick={() => oauth.mutate()}>
             <GitBranch className="size-4" aria-hidden="true" />Connect with GitHub
           </Button>
         )}
-        <Button variant={query.data.github_oauth_enabled ? "secondary" : "primary"} onClick={() => configure(integrationTypes[0])}>
-          <Plus className="size-4" aria-hidden="true" />{query.data.github_oauth_enabled ? "Add GitHub token" : "Add GitHub account"}
+        <Button variant={(query.data.github_oauth_enabled || query.data.github_device_enabled) ? "secondary" : "primary"} onClick={() => configure(integrationTypes[0])}>
+          <Plus className="size-4" aria-hidden="true" />{(query.data.github_oauth_enabled || query.data.github_device_enabled) ? "Add GitHub token" : "Add GitHub account"}
         </Button>
         {checkGateConnections.length > 0 && <Button variant="secondary" onClick={() => configure(checkGateType)}>
           <Plus className="size-4" aria-hidden="true" />Add CheckGate environment
