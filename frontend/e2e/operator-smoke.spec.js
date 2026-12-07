@@ -26,6 +26,36 @@ async function expectDialogToFit(dialog) {
   expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
 }
 
+test('Portainer stack review shows a read-only migration checklist', async ({ page }) => {
+  await mockDashboard(page)
+  for (const resource of ['projects', 'deployments', 'routes', 'clusters']) {
+    await page.route(`**/api/${resource}`, (route) => route.fulfill({ json: { items: [] } }))
+  }
+  await page.route('**/api/traffic', (route) => route.fulfill({ json: { routes: [] } }))
+  const compose = 'services:\n  app:\n    image: example/app:latest'
+  await page.route('**/api/compose/review', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ compose, supplied_variables: ['APP_PORT'] })
+    await route.fulfill({ json: {
+      services: [{ name: 'app', ports: ['8088:8080'], bind_mounts: ['/srv/app:/data'],
+        named_volumes: [], notes: ['Plan a data copy.'] }],
+      variables_to_check: ['APP_SECRET'],
+      stack_notes: [],
+    } })
+  })
+  await page.goto('/applications')
+  await page.getByRole('button', { name: 'Review Portainer stack' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Review a Portainer stack' })
+  await dialog.getByLabel('Compose YAML').fill(compose)
+  await dialog.getByLabel('Variables already available').fill('APP_PORT')
+  await dialog.getByRole('button', { name: 'Review stack' }).click()
+  const checklist = dialog.getByRole('region', { name: 'Stack migration checklist' })
+  await expect(checklist).toContainText('8088:8080')
+  await expect(checklist).toContainText('/srv/app:/data')
+  await expect(checklist).toContainText('APP_SECRET')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
 test('an authenticated owner can open the operations dashboard', async ({ page }) => {
   await mockDashboard(page)
   await page.goto('/dashboard')

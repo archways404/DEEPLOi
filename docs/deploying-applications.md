@@ -89,6 +89,19 @@ Open **Recent push deliveries** under the webhook settings to see whether DEPLj 
 
 If a push is missing, check **Settings → Webhooks → Recent Deliveries** in GitHub for the payload URL, HTTP response, and delivery ID. Confirm that GitHub sent a branch push and uses the same secret saved in DEPLj. The DEPLj list covers branch pushes processed after this feature was installed. GitHub retains the request and response for failed deliveries.
 
+### Review a Portainer stack
+
+Open **Applications → Review Portainer stack** as the installation owner and
+paste the stack's Compose YAML. Remove literal credentials first. You can list
+the variable names already available on the target. DEPLj lists declared ports,
+host bind mounts, named volumes, and variable references to check. The resulting
+checklist helps you plan data migration, replace host-level settings, and route
+services before deploying from a reviewed repository.
+
+The review reads the supplied document. Portainer and running workloads stay
+untouched. Review included files, host-dependent interpolation, and external
+storage arrangements on the source host before moving traffic.
+
 ### Preview a branch
 
 On a GitHub source with a **Dockerfile** or **Command** strategy, open **Environments → Branch previews → Configure previews**. Turn on automatic previews, choose an existing Docker environment for placement, readiness, and resource limits, and enter a prefix such as `preview/` and a lifetime of 1–168 hours. Configure the [GitHub push webhook](#connect-github-push-events) on that source before pushing.
