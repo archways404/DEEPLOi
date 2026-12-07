@@ -2038,9 +2038,19 @@ test('topology follows a request path and keeps a list alternative', async ({ pa
     },
   } }))
 
+  await page.route('**/api/clusters/cluster-1/pods/studio-prod/web-bad/logs?*', (route) => route.fulfill({ json: {
+    node: 'edge-1', containers: ['web'], items: [{ source: 'web-bad', available: true, logs: 'Required readiness setting missing' }],
+  } }))
+  await page.route('**/api/clusters/cluster-1/pods/studio-prod/web-bad/logs/events?*', (route) => route.fulfill({ contentType: 'text/event-stream', body: '' }))
   await page.goto('/topology')
   await expect(page.getByRole('heading', { name: 'Topology' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Pod web-bad/ })).toBeVisible()
+  await page.getByRole('button', { name: /Ingress studio/ }).click()
+  const trace = page.getByRole('region', { name: 'Request path' })
+  await expect(trace.getByText('CrashLoopBackOff')).toBeVisible()
+  await trace.getByRole('button', { name: 'Open logs for web-bad' }).click()
+  await expect(page.getByText('Required readiness setting missing')).toBeVisible()
+  await page.getByRole('button', { name: 'Collapse terminal panel' }).click()
   await page.getByRole('button', { name: /Pod web-bad/ }).click()
   await expect(page.getByLabel('web-bad resource details')).toContainText('CrashLoopBackOff')
   await page.getByRole('button', { name: 'List' }).click()
