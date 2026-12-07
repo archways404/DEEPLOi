@@ -49,6 +49,7 @@ struct EntryResponse {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct ReleaseNotes {
+    title: Option<String>,
     content: String,
 }
 

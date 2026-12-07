@@ -1,5 +1,6 @@
 import { createContext, lazy, Suspense, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link, useSearchParams } from 'react-router'
 import { ExternalLink, Newspaper } from 'lucide-react'
 import { useAuth } from '../app/providers'
 import { api } from '../lib/api'
@@ -73,6 +74,17 @@ export function ChangelogProvider({ children }) {
   const { bootstrap, user } = useAuth()
   const publicDemo = Boolean(bootstrap?.public_demo)
   const [open, setOpen] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const linkedId = params.get('changelog')
+  const linkedRelease = user && !publicDemo && /^[a-z0-9]{1,64}$/i.test(linkedId ?? '') ? linkedId : null
+
+  function closeLinkedRelease() {
+    setParams((current) => {
+      const next = new URLSearchParams(current)
+      next.delete('changelog')
+      return next
+    }, { replace: true })
+  }
   const store = useMemo(() => seenStore(`deplj-changelog-seen:${user?.id}`), [user?.id])
   const seen = useSyncExternalStore(store.subscribe, store.read)
   const releases = useQuery({
@@ -98,7 +110,8 @@ export function ChangelogProvider({ children }) {
     show: () => setOpen(true),
   }}>
     {children}
-    {open && <ChangelogDialog releases={releases} unreadIds={unreadIds} onSetRead={setRead} onClose={() => setOpen(false)} />}
+    {linkedRelease && <LinkedReleaseDialog key={linkedRelease} id={linkedRelease} onClose={closeLinkedRelease} />}
+    {open && !linkedRelease && <ChangelogDialog releases={releases} unreadIds={unreadIds} onSetRead={setRead} onClose={() => setOpen(false)} />}
   </ChangelogContext.Provider>
 }
 
@@ -178,33 +191,60 @@ function ChangelogDialog({ releases, unreadIds, onSetRead, onClose }) {
   </Dialog>
 }
 
-function ReleaseNotes({ release }) {
-  const [expanded, setExpanded] = useState(false)
-  const notes = useQuery({
-    queryKey: ['changelog', release.id],
-    queryFn: ({ signal }) => api(`/changelog/${encodeURIComponent(release.id)}`, { signal }),
-    enabled: expanded,
+function LinkedReleaseDialog({ id, onClose }) {
+  const notes = useReleaseNotes(id, true)
+  return <Dialog open title={notes.data?.title || 'Release notes'} size="lg" onClose={onClose} actions={<>
+    <a href={`${changelogUrl}/${id}`} target="_blank" rel="noreferrer"
+      className="inline-flex min-h-9 items-center gap-2 text-sm font-medium text-accent-strong hover:underline">
+      View on Changerawr <ExternalLink className="size-3.5" aria-hidden="true" />
+    </a>
+    <Button size="sm" variant="secondary" onClick={onClose}>Close</Button>
+  </>}>
+    <ReleaseNotesContent notes={notes} />
+  </Dialog>
+}
+
+function useReleaseNotes(id, enabled) {
+  return useQuery({
+    queryKey: ['changelog', id],
+    queryFn: ({ signal }) => api(`/changelog/${encodeURIComponent(id)}`, { signal }),
+    enabled,
     staleTime: 5 * 60_000,
     retry: false,
   })
+}
+
+function ReleaseNotes({ release }) {
+  const [expanded, setExpanded] = useState(false)
+  const notes = useReleaseNotes(release.id, expanded)
   return <details className="mt-2" onToggle={(event) => setExpanded(event.currentTarget.open)}>
     <summary className="min-h-9 cursor-pointer py-2 text-sm font-medium text-accent-strong">
       Release notes <span className="sr-only">for {release.title}</span>
     </summary>
-    {expanded && (notes.isPending ? <p role="status" className="mt-2 text-sm text-muted">Loading release notes</p>
-      : notes.error ? <ErrorState error={notes.error} retry={notes.refetch} />
-      : <Suspense fallback={<p role="status" className="mt-2 text-sm text-muted">Loading release notes</p>}>
-        <div className="mt-2 max-w-[75ch] space-y-3 break-words text-sm leading-6 [&_h3]:mt-4 [&_h3]:font-semibold [&_li]:ml-5 [&_ol]:list-decimal [&_pre]:overflow-x-auto [&_ul]:list-disc">
-          <Markdown skipHtml disallowedElements={['img']} urlTransform={externalNoteUrl} components={noteComponents}>
-            {notes.data.content}
-          </Markdown>
-        </div>
-      </Suspense>)}
-    <a href={`${changelogUrl}/${encodeURIComponent(release.id)}`} target="_blank" rel="noreferrer"
-      className="mt-2 inline-flex min-h-9 items-center gap-2 text-sm font-medium text-accent-strong hover:underline">
-      View on Changerawr <ExternalLink className="size-3.5" aria-hidden="true" />
-    </a>
+    {expanded && <ReleaseNotesContent notes={notes} />}
+    <div className="mt-2 flex flex-wrap gap-x-4">
+      <Link to={`/projects?changelog=${encodeURIComponent(release.id)}`}
+        className="inline-flex min-h-9 items-center text-sm font-medium text-accent-strong hover:underline">
+        Permalink <span className="sr-only">for {release.title}</span>
+      </Link>
+      <a href={`${changelogUrl}/${encodeURIComponent(release.id)}`} target="_blank" rel="noreferrer"
+        className="inline-flex min-h-9 items-center gap-2 text-sm font-medium text-accent-strong hover:underline">
+        View on Changerawr <ExternalLink className="size-3.5" aria-hidden="true" />
+      </a>
+    </div>
   </details>
+}
+
+function ReleaseNotesContent({ notes }) {
+  if (notes.isPending) return <p role="status" className="mt-2 text-sm text-muted">Loading release notes</p>
+  if (notes.error) return <ErrorState error={notes.error} retry={notes.refetch} />
+  return <Suspense fallback={<p role="status" className="mt-2 text-sm text-muted">Loading release notes</p>}>
+    <div className="mt-2 max-w-[75ch] space-y-3 break-words text-sm leading-6 [&_h3]:mt-4 [&_h3]:font-semibold [&_li]:ml-5 [&_ol]:list-decimal [&_pre]:overflow-x-auto [&_ul]:list-disc">
+      <Markdown skipHtml disallowedElements={['img']} urlTransform={externalNoteUrl} components={noteComponents}>
+        {notes.data.content}
+      </Markdown>
+    </div>
+  </Suspense>
 }
 
 const noteComponents = {

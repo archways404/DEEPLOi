@@ -61,6 +61,8 @@ test('Changelog keeps individual read state and badges newly published entries',
   expect(entryRequests).toBe(0)
   await dialog.getByText('Release notes for DEPLj v4.0.0', { exact: true }).click()
   await expect(dialog.getByText('Added encrypted backups.')).toBeVisible()
+  await expect(dialog.getByRole('link', { name: 'Permalink for DEPLj v4.0.0' }))
+    .toHaveAttribute('href', '/projects?changelog=release4')
   await expect(dialog.getByText('Raw HTML')).toHaveCount(0)
   await expect(dialog.getByRole('link', { name: 'Open in Changerawr' }))
     .toHaveAttribute('href', 'https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv')
@@ -112,6 +114,19 @@ test('Changelog keeps individual read state and badges newly published entries',
   await unread.click()
   await expect(dialog.getByRole('button', { name: 'Mark as read — DEPLj v4.1.0', exact: true })).toBeVisible()
   await expect(unmarkLatest).toBeVisible()
+})
+
+test('a changelog permalink loads an entry outside the recent feed', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/changelog/older', (route) => route.fulfill({
+    json: { title: 'DEPLj v1.0.0', content: 'The first release.' },
+  }))
+  await page.goto('/dashboard?keep=1&changelog=older')
+  const dialog = page.getByRole('dialog', { name: 'DEPLj v1.0.0' })
+  await expect(dialog.getByText('The first release.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page).toHaveURL(/dashboard\?keep=1$/)
 })
 
 test('a fresh workspace offers guided deployment', async ({ page }) => {
