@@ -65,6 +65,7 @@ async fn main() -> Result<()> {
     if !config.public_demo {
         deplj::notifications::start(state.clone()).await?;
         jobs::spawn(state.clone());
+        deplj::local_k3s::spawn(state.clone());
     }
 
     let index = config.frontend_dist.join("index.html");

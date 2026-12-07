@@ -87,6 +87,28 @@ The Docker socket grants root-equivalent authority over its host. Run the contro
 
 The file-backed Compose stack reads credentials from `deplj_master_key` and `deplj_setup_token`. Portainer passes the corresponding variables to the container, where Docker administrators can inspect them.
 
+## Add local k3s to a one-service Portainer stack
+
+Set `DEPLJ_LOCAL_K3S=true` under **Environment variables** in the supplied
+Portainer stack. If you use your own Compose file, add the setting under
+`services.deplj.environment`. Keep the Docker socket mount and named
+`/var/lib/deplj` volume. This mode requires Docker Standalone on Linux with
+Docker Engine 28 or newer and support for privileged containers.
+
+DEPLj pulls the pinned k3s image, launches a managed sibling container, and
+adds **Local k3s** to **Kubernetes** when its node is Ready. The k3s API uses a
+dedicated Docker network with no published port. Docker deployments keep
+using the host engine. The native Full installer and the separate bundled
+runtime stack have their own setup flows.
+
+Keep the Portainer stack name and its DEPLj data volume name when
+redeploying. They identify the local cluster's Docker network and data
+volumes. Removing the stack leaves the managed k3s container and data
+volumes in Docker. To retire it, disable the setting or remove the stack,
+then stop the matching `deplj-k3s-…` container in Portainer. Keep its volumes
+if you intend to use the cluster again. Back up the k3s volumes separately
+from the DEPLj database.
+
 ## Connect a remote Docker engine
 
 Provision an SSH or mutual-TLS Docker context for the operating-system account running DEPLj. For an SSH destination:
