@@ -146,11 +146,11 @@ export function Dialog({ open, onClose, title, description, children, actions, d
     }}
   >
     <header className="min-w-0 shrink-0 border-b px-4 py-3 sm:px-6 sm:py-4">
-      <h2 id={titleId} className="break-words text-lg font-semibold tracking-tight sm:text-xl">{title}</h2>
-      {description && <p id={descriptionId} className={cn('mt-1 break-words text-sm leading-5', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}
+      <h2 id={titleId} className="wrap-anywhere text-lg font-semibold tracking-tight sm:text-xl">{title}</h2>
+      {description && <p id={descriptionId} className={cn('mt-1 wrap-anywhere text-sm leading-5', destructive ? 'text-danger' : 'text-muted')}>{description}</p>}
     </header>
     <div className="scroll-cue min-h-0 min-w-0 overflow-y-auto overscroll-contain">
-      <div className={cn('min-w-0 p-4 sm:p-6', bodyClassName)}>{children}</div>
+      <div className={cn('min-w-0 wrap-anywhere p-4 sm:p-6', bodyClassName)}>{children}</div>
     </div>
     {actions && <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t px-4 py-3 sm:px-6">{actions}</footer>}
   </dialog>, document.body)
