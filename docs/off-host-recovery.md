@@ -1,5 +1,7 @@
 # Recover a project from off-host backups
 
+For the standard one-service Portainer stack, follow [one-service Local k3s recovery](local-k3s-recovery.md).
+
 This runbook restores a dedicated single-node k3s project onto a clean Linux Docker host using [the bundled Compose stack](../compose.bundled.yaml). It restores the DEPLj control plane first so the project keeps its original ID, then restores Kubernetes state and default local-path volume data through the project’s **Backups** panel.
 
 Use a Linux host or VM with the kernel facilities k3s needs, including access to the kernel log device `/dev/kmsg`. The bundled engine services require a Docker host that supports privileged containers.

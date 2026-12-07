@@ -112,7 +112,9 @@ Both actions require a typed confirmation and persist across DEPLj restarts.
 
 If you plan to remove the Portainer stack, stop or remove the container from
 DEPLj first. Removing the stack by itself leaves the sibling container and
-volumes in Docker. Back up the k3s volumes separately from the DEPLj database.
+volumes in Docker. Follow the [encrypted off-host Local k3s recovery guide](local-k3s-recovery.md) to back up both volumes separately from the DEPLj database.
+
+[![Reviewed Local k3s removal dialog confirming that the data volumes are retained](screenshots/local-k3s-review.png)](screenshots/local-k3s-review.png)
 
 ## Connect a remote Docker engine
 
