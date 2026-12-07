@@ -157,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/managed-host/status", get(managed_host_status))
         .route("/managed-host/preflight", get(managed_host_preflight))
         .route("/managed-host/plan", post(managed_host_plan))
+        .route("/local-k3s", get(local_k3s_status).post(request_local_k3s))
         .route("/managed-host/execute", post(managed_host_execute))
         .route("/managed-host/verify", post(managed_host_verify))
         .route("/managed-host/register", post(register_managed_cluster))
@@ -628,6 +629,7 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
         "public_demo": state.config.public_demo,
         "full_setup": state.config.full_setup,
         "bundled_runtimes": state.config.bundled_runtimes,
+        "local_k3s": state.config.local_k3s && !state.config.demo_mode,
         "public_url": public_url,
         "defaults": {"host_address":host_address,"port_start":state.config.port_start,"port_end":state.config.port_end}
     })))
@@ -3325,6 +3327,65 @@ pub(crate) async fn store_local_k3s(
     Ok(())
 }
 
+fn require_local_k3s(state: &AppState) -> ApiResult<()> {
+    if !state.config.local_k3s || state.config.demo_mode {
+        return Err(ApiError::not_found(
+            "Local k3s is unavailable on this installation",
+        ));
+    }
+    Ok(())
+}
+
+async fn local_k3s_status(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> ApiResult<axum::Json<Value>> {
+    require_auth(&headers, &state, false).await?;
+    require_local_k3s(&state)?;
+    Ok(axum::Json(crate::local_k3s::status(&state).await?))
+}
+
+#[derive(Deserialize)]
+struct LocalK3sInput {
+    desired: crate::local_k3s::Desired,
+    confirmation: Option<String>,
+}
+
+async fn request_local_k3s(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::Json(input): axum::Json<LocalK3sInput>,
+) -> ApiResult<StatusCode> {
+    let user = require_auth(&headers, &state, true).await?;
+    require_local_k3s(&state)?;
+    if input
+        .desired
+        .confirmation()
+        .is_some_and(|expected| input.confirmation.as_deref() != Some(expected))
+    {
+        return Err(ApiError::bad_request(
+            "Confirm the exact local k3s action first",
+        ));
+    }
+    if !crate::local_k3s::request(&state, input.desired).await? {
+        return Err(ApiError::conflict(
+            "A local k3s operation is already running. Try again shortly.",
+        ));
+    }
+    audit(
+        &state.db,
+        "user",
+        Some(&user.user_id),
+        "runtime.local_k3s.request",
+        "runtime",
+        Some("local_k3s"),
+        "success",
+        json!({"desired":input.desired}),
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
 async fn list_bundled_runtimes(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -4261,6 +4322,11 @@ async fn disconnect_cluster(
     if crate::bundled_runtimes::cluster_project(&id).is_some() {
         return Err(ApiError::conflict(
             "Manage this dedicated k3s cluster on its project page",
+        ));
+    }
+    if state.config.local_k3s && crate::local_k3s::is_local_id(&id) {
+        return Err(ApiError::conflict(
+            "Manage this cluster from Local k3s controls",
         ));
     }
     let summary = disconnect_cluster_records(&state.db, &id).await?;

@@ -1940,3 +1940,27 @@ test('deployment output opens as a live terminal instead of a text block', async
   await panel.getByRole('button', { name: 'Docked', exact: true }).click()
   await expect(panel.getByRole('log')).toContainText('status=200')
 })
+
+test('local k3s removal requires a reviewed confirmation', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, local_k3s: true } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
+  let removed = false
+  await page.route('**/api/local-k3s', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: removed ? { desired: 'removed', status: 'removed' } : { desired: 'running', status: 'ready' } })
+    }
+    expect(route.request().postDataJSON()).toEqual({ desired: 'removed', confirmation: 'remove local k3s' })
+    removed = true
+    return route.fulfill({ status: 202 })
+  })
+  await page.goto('/clusters')
+  await page.getByRole('button', { name: 'Remove container' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Remove local k3s container' })
+  await expect(dialog.getByText(/retains both data volumes/)).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: 'Remove local k3s container' })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('textbox', { name: 'Type the confirmation phrase' }).fill('remove local k3s')
+  await confirm.click()
+  await expect(page.getByRole('button', { name: 'Start local k3s' })).toBeVisible()
+})
