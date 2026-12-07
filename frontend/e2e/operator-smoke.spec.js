@@ -1128,6 +1128,33 @@ test('a source shows recent GitHub push outcomes and links to the queued release
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
 })
 
+test('a GitHub device code completes while browser OAuth stays available', async ({ page }) => {
+  await mockDashboard(page)
+  let polls = 0
+  await page.route('**/api/integrations', (route) => route.fulfill({ json: {
+    github_device_enabled: true, github_oauth_enabled: true,
+    items: polls > 1 ? [{ id: 'github-device', kind: 'github', name: 'GitHub @device-user', github_oauth: true }] : [],
+  } }))
+  await page.route('**/api/integrations/github/device/start', (route) => {
+    expect(route.request().headers()['x-csrf-token']).toBe('test-csrf')
+    return route.fulfill({ json: { id: 'flow', user_code: 'TEST-CODE', retry_after: 1 } })
+  })
+  await page.route('**/api/integrations/github/device/flow', (route) => {
+    if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
+    polls += 1
+    return route.fulfill({ json: polls === 1 ? { status: 'pending', retry_after: 1 } : { status: 'connected' } })
+  })
+  await page.goto('/integrations')
+  await expect(page.getByRole('button', { name: 'Connect with GitHub', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Connect GitHub with a code' }).click()
+  const modal = page.getByRole('dialog', { name: 'Connect GitHub with a code' })
+  await expect(modal.getByText('TEST-CODE')).toBeVisible()
+  await expect(modal.getByRole('link', { name: 'Open GitHub in a new tab' })).toHaveAttribute('href', 'https://github.com/login/device')
+  await expect(modal.getByText('GitHub account connected.')).toBeVisible()
+  await modal.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('heading', { name: 'GitHub @device-user' })).toBeVisible()
+})
+
 test('an owner connects GitHub through OAuth and can still add a token', async ({ page }) => {
   await mockDashboard(page)
   let connected = false

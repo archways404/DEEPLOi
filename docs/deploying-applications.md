@@ -8,6 +8,17 @@ The project page shows its sources, environments, and recent releases. **Overvie
 
 ### Attach repositories from GitHub accounts
 
+If **Connect GitHub with a code** is available, choose it, open GitHub, and
+approve the code shown in DEPLj. The instance receives its credentials directly
+from GitHub. Device sign-in requires a public OAuth App client ID with device
+flow enabled. It needs no callback or client secret on your instance.
+[GitHub device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)
+
+DEPLj ships a default public client ID, so no GitHub credentials or callback
+settings are needed for device sign-in. Set `DEPLJ_GITHUB_DEVICE_CLIENT_ID`
+on the DEPLj service to use an OAuth App you own, or set it to `disabled` if
+you want to hide device sign-in on your instance.
+
 To enable **Connect with GitHub**, register a [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
 for this DEPLj installation. Use the DEPLj public origin as the homepage and
 append `/api/integrations/github/oauth/callback` for the authorization callback
@@ -17,14 +28,17 @@ DEPLj service, then redeploy. The supplied Portainer stack reads them from its
 environment variables.
 
 As the DEPLj owner, open **Integrations → Connect with GitHub** and authorize
-the account you want to use. Repeat to connect another account. Private
-repositories use GitHub’s broad `repo` permission, which includes write access
-even though DEPLj uses it to read repositories. For repository-specific
-read-only access, use a fine-grained token. If GitHub asks you to authorize
-again, reconnect using the same account to keep your source assignments.
+the account you want to use. With either sign-in method, repeat to connect
+another account. If GitHub asks you to authorize again, reconnect using the
+same account to keep your source assignments.
+
+Both authorization flows request GitHub’s `repo` permission for private
+repositories. This permission includes write access even though DEPLj uses
+it to read repositories. For repository-specific read-only access, use a
+fine-grained token.
 
 For token-based setup, open **Integrations → Add GitHub account** (or **Add
-GitHub token** when OAuth is configured). Give the connection a name and a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with read-only **Contents** permission on the repositories you want to deploy. Repeat for other accounts or repository sets. Test each connection in **Integrations**.
+GitHub token** when OAuth or device sign-in is configured). Give the connection a name and a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with read-only **Contents** permission on the repositories you want to deploy. Repeat for other accounts or repository sets. Test each connection in **Integrations**.
 
 On a project page, choose **Add repository → Browse GitHub repositories**. Select a connection and repository. DEPLj fills the repository URL, visibility, and default branch. The selected credential stays with that source and is used to fetch code for Docker and Kubernetes workflows. You can rotate the token in **Integrations** and change the connection in source settings. To deploy when GitHub receives a push, configure the [push webhook](#connect-github-push-events) for that source.
 
