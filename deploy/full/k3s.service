@@ -9,6 +9,7 @@ Type=notify
 ExecStartPre=-/sbin/modprobe br_netfilter
 ExecStartPre=-/sbin/modprobe overlay
 ExecStart=/usr/local/bin/k3s server --config /etc/rancher/k3s/config.yaml
+ExecStartPost=-/usr/bin/timeout 150 /bin/sh /opt/deplj/bin/pin-k3s-metrics-server.sh /usr/local/bin/k3s
 KillMode=process
 Delegate=yes
 LimitNOFILE=1048576

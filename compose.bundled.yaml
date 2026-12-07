@@ -54,11 +54,14 @@ services:
     privileged: true
     restart: unless-stopped
     hostname: deplj-bundled-k3s
+    configs:
+      - source: pin_k3s_metrics_server
+        target: /pin-k3s-metrics-server.sh
+    entrypoint: ["/bin/sh", "-ec"]
     command:
-      - server
-      - --disable=traefik,servicelb
-      - --tls-san=runtime-k3s
-      - --write-kubeconfig=/run/deplj-k3s/kubeconfig
+      - |
+        /bin/sh /pin-k3s-metrics-server.sh k3s /run/deplj-k3s/kubeconfig &
+        exec k3s server --disable=traefik,servicelb --tls-san=runtime-k3s --write-kubeconfig=/run/deplj-k3s/kubeconfig
     volumes:
       - cluster_data:/var/lib/rancher/k3s
       - cluster_node:/etc/rancher/node
@@ -101,3 +104,7 @@ secrets:
     file: ./deplj_master_key
   deplj_setup_token:
     file: ./deplj_setup_token
+
+configs:
+  pin_k3s_metrics_server:
+    file: ./deploy/full/pin-k3s-metrics-server.sh
