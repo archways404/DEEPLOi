@@ -150,7 +150,9 @@ Configure an optional HTTPS receiver for deployment and scheduled off-host backu
 Open **Changelog** in the console header to browse published DEPLj releases.
 Select **Release notes** to read an entry in the app, or open the [public
 changelog](https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv).
-Self-hosted instances fetch the public notes from Changerawr on demand.
+Self-hosted instances check for new entries while the console is open. The header
+button shows an unread dot until you open the changelog. Your browser remembers
+the last entry you saw for your account. Full notes load when you expand an entry.
 
 ## Backup, upgrade, and restore
 

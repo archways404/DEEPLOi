@@ -12,6 +12,7 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { ...bootstrap, configured, demo_mode: demoMode } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/demo/session', (route) => route.fulfill({ json: { user: { id: 'demo-owner', username: 'demo', role: 'owner' }, csrf_token: 'test-csrf' } }))
+  await page.route('**/api/changelog', (route) => route.fulfill({ json: [] }))
   await page.route('**/api/dashboard', (route) => route.fulfill({ json: { counts: { projects: 1, active_deployments: 1, failed_jobs: 0, running_jobs: 0, connected_clusters: 0 }, recent_releases: [] } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, database: { available: true }, worker: { available: true }, dependencies: [], public_url: bootstrap.public_url, host_address: bootstrap.defaults.host_address, port_range: { start: 22000, end: 22999 } } }))
   await page.route('**/api/events', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
@@ -29,29 +30,26 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
   await expect(navigation.getByText('v1.0.0')).toBeVisible()
 })
 
-test('Changelog loads on demand and shows full release notes', async ({ page }) => {
+test('Changelog badges new entries and remembers which release was seen', async ({ page }) => {
+  await page.clock.install()
   await mockDashboard(page)
-  let indexRequests = 0
+  let newest = { id: 'release4', title: 'DEPLj v4.0.0', excerpt: 'A new Local k3s workflow.', publishedAt: '2026-12-07T08:25:44Z' }
   let entryRequests = 0
   await page.route('**/api/changelog', (route) => {
-    indexRequests += 1
-    return route.fulfill({ json: [{
-      id: 'release4', title: 'DEPLj v4.0.0', excerpt: 'A new Local k3s workflow.',
-      publishedAt: '2026-12-07T08:25:44Z',
-    }] })
+    return route.fulfill({ json: [newest] })
   })
   await page.route('**/api/changelog/release4', (route) => {
     entryRequests += 1
     return route.fulfill({ json: { content: '## Local k3s\n\n- Added encrypted backups.\n\n<div>Raw HTML</div>' } })
   })
   await page.goto('/dashboard')
-  const trigger = page.getByRole('button', { name: 'Open changelog' })
-  await expect(trigger).toBeVisible()
-  expect(indexRequests).toBe(0)
-  await trigger.click()
+  const unread = page.getByRole('button', { name: 'Open changelog, new entries', exact: true })
+  const trigger = page.getByRole('button', { name: 'Open changelog', exact: true })
+  await expect(unread).toBeVisible()
+  expect(entryRequests).toBe(0)
+  await unread.click()
   const dialog = page.getByRole('dialog', { name: 'Changelog' })
   await expect(dialog.getByRole('heading', { name: 'DEPLj v4.0.0' })).toBeVisible()
-  expect(indexRequests).toBeGreaterThan(0)
   expect(entryRequests).toBe(0)
   await dialog.getByText('Release notes', { exact: false }).click()
   await expect(dialog.getByText('Added encrypted backups.')).toBeVisible()
@@ -61,9 +59,22 @@ test('Changelog loads on demand and shows full release notes', async ({ page }) 
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(trigger).toBeFocused()
+  const reloadChangelog = page.waitForResponse('**/api/changelog')
+  await page.reload()
+  await reloadChangelog
+  await expect(trigger).toBeVisible()
+  await expect(unread).toHaveCount(0)
   await page.setViewportSize({ width: 320, height: 800 })
   await expect(trigger).toBeInViewport({ ratio: 1 })
   await expect(page.getByRole('button', { name: 'Open navigation' })).toBeInViewport({ ratio: 1 })
+  newest = { id: 'release5', title: 'DEPLj v4.1.0', publishedAt: '2026-12-08T08:25:44Z' }
+  await page.clock.fastForward(15 * 60_000)
+  await expect(unread).toBeInViewport({ ratio: 1 })
+  await unread.click()
+  await expect(dialog.getByRole('heading', { name: 'DEPLj v4.1.0' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(unread).toHaveCount(0)
+  await expect(trigger).toBeVisible()
 })
 
 test('a fresh workspace offers guided deployment', async ({ page }) => {

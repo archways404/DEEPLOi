@@ -6,7 +6,7 @@ import { useAuth } from './providers'
 import { queries } from '../lib/api'
 import { Button, ErrorState, LoadingState, Status } from '../components/ui'
 import { cn } from '../lib/utils'
-import { ChangelogButton } from '../components/changelog'
+import { ChangelogButton, ChangelogProvider } from '../components/changelog'
 import { CommandPalette } from '../components/command-palette'
 import { WorkspaceTerminal } from '../components/workspace-terminal'
 import { TerminalPanelContext, terminalPanelId } from '../lib/terminal-panel'
@@ -52,7 +52,9 @@ const routeTitles = { dashboard: 'Overview', applications: 'Application control'
 
 export function AppLayout() {
   const { user } = useAuth()
-  return user?.role === 'member' ? <ProjectMemberLayout /> : <OwnerLayout />
+  return <ChangelogProvider key={user?.id}>
+    {user?.role === 'member' ? <ProjectMemberLayout /> : <OwnerLayout />}
+  </ChangelogProvider>
 }
 
 function ProjectMemberLayout() {
