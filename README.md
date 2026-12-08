@@ -17,7 +17,7 @@
 
 [![Screen recording of a DEEPLOi operator applying a reviewed Kubernetes pull request, opening its simulated HTTPS preview, and cleaning up the preview resources](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
 
-Follow a Kubernetes pull request from commit review to HTTPS readiness and cleanup in 26 seconds. [Open the MP4](docs/media/deeploi-walkthrough.mp4?raw=true) or select **Try the preview walkthrough** in the [live demo](https://deplj-demo.k14net.org/).
+Watch DEEPLOi take a Kubernetes pull request from commit review to HTTPS readiness and cleanup, then inspect cluster health in the console. [Open the MP4](docs/media/deeploi-walkthrough.mp4?raw=true) or select **Try the preview walkthrough** in the [live demo](https://deplj-demo.k14net.org/).
 
 ## Quick start
 

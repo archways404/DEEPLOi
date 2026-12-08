@@ -48,7 +48,7 @@ const navigationGroups = [
   { label: 'Observe', items: [['/issues', 'Issues', AlertTriangle], ['/observability', 'Observability', Radar], ['/activity', 'Activity', Activity], ['/settings', 'Settings', Settings]] },
 ]
 
-const routeTitles = { dashboard: 'Overview', applications: 'Application control', projects: 'Projects', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
+const routeTitles = { dashboard: 'Overview', demo: 'PR preview walkthrough', applications: 'Application control', projects: 'Projects', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
 
 export function AppLayout() {
   const { user } = useAuth()
@@ -243,8 +243,22 @@ function OwnerLayout() {
     </aside>
     {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" tabIndex={-1} aria-label="Dismiss navigation overlay" onClick={closeNavigation} />}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:pl-72">
-      <div className="relative z-20 hidden h-16 shrink-0 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEEPLOi control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}<ChangelogButton iconOnly />{terminalToggle}</div></div>
-      {demo && <div className="shrink-0 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</div>}
+      <div className="relative z-20 hidden h-16 shrink-0 items-center gap-4 border-b bg-surface px-6 lg:flex xl:px-8">
+        <p className="min-w-0 flex-1 truncate text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p>
+        <button type="button" onClick={() => setCommandOpen(true)} className="group flex min-h-9 min-w-0 max-w-md flex-[2] items-center gap-2 rounded-[var(--radius-sm)] border bg-canvas px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground">
+          <Search className="size-4 shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate">Search workspaces and actions</span>
+          <kbd className="shrink-0 rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem]">Ctrl K</kbd>
+        </button>
+        <div className="flex shrink-0 items-center gap-2 xl:gap-3">
+          <ChangelogButton iconOnly />
+          {terminalToggle}
+        </div>
+      </div>
+      {demo && <div className="flex shrink-0 items-center justify-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8">
+        <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
+        <span><strong>Simulation mode.</strong> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</span>
+      </div>}
       <main ref={mainContent} id="main-content" tabIndex={-1} className="app-grid min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"><div className="mx-auto min-w-0 max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
       <WorkspaceTerminal open={showTerminal} onClose={closeTerminal} source={deploymentOutput || terminalSource} />
     </div>
