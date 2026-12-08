@@ -22,7 +22,7 @@ The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 a
 | `ghcr.io/archways404/deplj:<version>` | Install a specific published build, such as `1.0.0`, `1.1.0-rc.1`, or `1.0.0-dev.42`. |
 | `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
 
-Find the current stable version in [GitHub Releases](https://github.com/archways404/DEPLj/releases/latest). Find numbered development tags under [GHCR package versions](https://github.com/archways404/DEPLj/pkgs/container/deplj/versions) or in the image workflow summary.
+Find the current stable version in [GitHub Releases](https://github.com/archways404/DEEPLOi/releases/latest). Find numbered development tags under [GHCR package versions](https://github.com/archways404/DEEPLOi/pkgs/container/deplj/versions) or in the image workflow summary.
 
 For private packages, authenticate to `ghcr.io` with a GitHub account that has package access and a classic personal access token with `read:packages`. Configure it as a registry credential in Portainer or use `docker login ghcr.io` on the CLI. Public GHCR packages support anonymous pulls. [GitHub Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 

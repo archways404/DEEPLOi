@@ -3,7 +3,7 @@
   <h1>DEEPLOi</h1>
   <p><strong>A deployment engine for simpler self-hosting.</strong></p>
   <p>Deploy from Git or container images to your own Docker hosts and Kubernetes clusters. Manage environments, check release health, and roll back from one place.</p>
-  <p><a href="https://github.com/archways404/DEPLj/releases/latest"><img src="https://img.shields.io/github/v/release/archways404/DEPLj?label=latest%20stable&amp;color=2563EB" alt="Latest stable release"></a></p>
+  <p><a href="https://github.com/archways404/DEEPLOi/releases/latest"><img src="https://img.shields.io/github/v/release/archways404/DEEPLOi?label=latest%20stable&amp;color=2563EB" alt="Latest stable release"></a></p>
   <p>
     <a href="#quick-start"><img src="https://img.shields.io/badge/Quick%20start-2563EB?style=for-the-badge" alt="Quick start"></a>
     <a href="https://deplj-demo.k14net.org"><img src="https://img.shields.io/badge/Live%20demo-334155?style=for-the-badge" alt="Live demo"></a>
@@ -13,9 +13,11 @@
   </p>
 </div>
 
-[![DEEPLOi Kubernetes PR walkthrough with a pinned commit, Ready TLS certificate, and simulated HTTPS URL](docs/screenshots/kubernetes-preview-walkthrough.png)](https://deplj-demo.k14net.org/)
+## Watch DEEPLOi in action
 
-Open the demo and select **Try the preview walkthrough** to see the reviewed commit, isolated namespace, and HTTPS address. Close the simulated PR to see the route and certificate disappear.
+[![Screen recording of a DEEPLOi operator applying a reviewed Kubernetes pull request, opening its simulated HTTPS preview, and cleaning up the preview resources](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
+
+Follow a Kubernetes pull request from commit review to HTTPS readiness and cleanup in 26 seconds. [Open the MP4](docs/media/deeploi-walkthrough.mp4?raw=true) or select **Try the preview walkthrough** in the [live demo](https://deplj-demo.k14net.org/).
 
 ## Quick start
 
@@ -114,6 +116,6 @@ Inspect workload readiness, scaling, and node placement on a connected cluster.
 
 ## Contributing
 
-Report bugs from the console or use the [GitHub issue forms](https://github.com/archways404/DEPLj/issues/new/choose).
+Report bugs from the console or use the [GitHub issue forms](https://github.com/archways404/DEEPLOi/issues/new/choose).
 For local setup, tests, and PRs, see the [contributor guide](CONTRIBUTING.md).
 Report suspected vulnerabilities privately through the [security policy](SECURITY.md).

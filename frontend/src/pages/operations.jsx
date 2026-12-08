@@ -1280,7 +1280,7 @@ export function SettingsPage() {
             {data.last_database_snapshot && <p className="mt-3 text-xs leading-5 text-muted">Last generated {formatTime(data.last_database_snapshot)}</p>}
             {backup.error && <div className="mt-3"><ErrorState error={backup.error} /></div>}
             <a className="mt-3 inline-flex min-h-9 items-center text-sm font-semibold text-accent-strong hover:underline"
-              href="https://github.com/archways404/DEPLj/blob/main/docs/control-plane-recovery.md"
+              href="https://github.com/archways404/DEEPLOi/blob/main/docs/control-plane-recovery.md"
               target="_blank" rel="noreferrer">Set up encrypted recovery backups</a>
             <p className="mt-3 text-xs leading-5 text-warning">The snapshot contains encrypted credentials. Store it securely and back up the exact master key separately.</p>
           </Card>

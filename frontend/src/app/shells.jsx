@@ -59,7 +59,7 @@ export function AppLayout() {
 
 function BugReportLink({ className }) {
   const version = useAuth().bootstrap?.version
-  const url = new URL('https://github.com/archways404/DEPLj/issues/new')
+  const url = new URL('https://github.com/archways404/DEEPLOi/issues/new')
   url.searchParams.set('template', 'bug-report.yml')
   if (version) url.searchParams.set('version', version)
 

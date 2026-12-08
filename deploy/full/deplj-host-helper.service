@@ -1,7 +1,7 @@
 [Unit]
 ConditionPathExists=!/etc/deplj/restore-in-progress
 Description=DEEPLOi typed host lifecycle boundary
-Documentation=https://github.com/archways404/DEPLj/blob/main/docs/deplj-full.md
+Documentation=https://github.com/archways404/DEEPLOi/blob/main/docs/deplj-full.md
 After=local-fs.target
 
 [Service]
