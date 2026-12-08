@@ -679,12 +679,12 @@ function NetworkIcon(props) {
 }
 function Review({ label, value, icon: Icon }) {
   return (
-    <div className="rounded-[var(--radius-md)] border bg-surface-muted p-4">
+    <div className="min-w-0 rounded-[var(--radius-md)] border bg-surface-muted p-4">
       <Icon className="size-4 text-muted" />
       <p className="mt-4 text-xs font-semibold uppercase tracking-[0.1em] text-muted">
         {label}
       </p>
-      <p className="mt-1 text-sm font-semibold">{value}</p>
+      <p className="mt-1 wrap-anywhere text-sm font-semibold">{value}</p>
     </div>
   );
 }
