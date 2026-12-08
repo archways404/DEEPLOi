@@ -15,9 +15,9 @@
 
 ## Watch DEEPLOi in action
 
-[![Screen recording of a DEEPLOi operator applying a reviewed Kubernetes pull request, opening its simulated HTTPS preview, and cleaning up the preview resources](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
+[![Screen recording showing project setup, a Docker release, runtime logs, and Kubernetes traffic in DEEPLOi](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
 
-Watch DEEPLOi take a Kubernetes pull request from commit review to HTTPS readiness and cleanup, then inspect cluster health in the console. [Open the MP4](docs/media/deeploi-walkthrough.mp4?raw=true) or select **Try the preview walkthrough** in the [live demo](https://deplj-demo.k14net.org/).
+Set up Launchpad from a pinned container image, configure its readiness check, and promote the Docker release. Then inspect release history, runtime logs, and Orbit API’s Kubernetes ingress. [Open the MP4](docs/media/deeploi-walkthrough.mp4?raw=true) or [explore the read-only workspace](https://deplj-demo.k14net.org/).
 
 ## Quick start
 

@@ -236,8 +236,8 @@ function OwnerLayout() {
         <BugReportLink className="min-h-10 w-full text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" />
       </nav>
       <div className="shrink-0 border-t border-border p-4">
-        {demo && <div className="mb-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-sidebar-raised px-3 py-2 text-xs font-medium text-sidebar-foreground"><FlaskConical className="size-4 text-accent" aria-hidden="true" />Simulated workspace</div>}
-        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">{publicDemo ? 'Public demo' : 'Owner account'}</p></div><Button variant="ghost" size="sm" className="hidden text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground lg:inline-flex" onClick={toggleTheme} aria-label={themeLabel}><ThemeIcon className="size-4" aria-hidden="true" /></Button></div>
+        {demo && !publicDemo && <div className="mb-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-sidebar-raised px-3 py-2 text-xs font-medium text-sidebar-foreground"><FlaskConical className="size-4 text-accent" aria-hidden="true" />Simulated workspace</div>}
+        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">{publicDemo ? 'Read-only access' : 'Owner account'}</p></div><Button variant="ghost" size="sm" className="hidden text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground lg:inline-flex" onClick={toggleTheme} aria-label={themeLabel}><ThemeIcon className="size-4" aria-hidden="true" /></Button></div>
         {!demo && <Button className="mt-3 w-full border-border bg-transparent text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" variant="secondary" size="sm" onClick={() => auth.signOut()}><LogOut className="size-4" />Sign out</Button>}
       </div>
     </aside>
@@ -255,9 +255,9 @@ function OwnerLayout() {
           {terminalToggle}
         </div>
       </div>
-      {demo && <div className="flex shrink-0 items-center justify-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8">
+      {demo && !publicDemo && <div className="flex shrink-0 items-center justify-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8">
         <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
-        <span><strong>Simulation mode.</strong> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</span>
+        <span><strong>Simulation mode.</strong> Actions on the overview change sample data only.</span>
       </div>}
       <main ref={mainContent} id="main-content" tabIndex={-1} className="app-grid min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"><div className="mx-auto min-w-0 max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
       <WorkspaceTerminal open={showTerminal} onClose={closeTerminal} source={deploymentOutput || terminalSource} />

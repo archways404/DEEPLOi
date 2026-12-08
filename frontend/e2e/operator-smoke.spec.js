@@ -261,6 +261,7 @@ test('the public sample walkthrough simulates readiness and promotion without an
     const path = new URL(request.url()).pathname
     if (path.startsWith('/api/') && path !== '/api/demo/session' && request.method() !== 'GET') writes.push(path)
   })
+  await page.getByText('Guided walkthroughs', { exact: true }).click()
   await page.getByRole('link', { name: 'Try a sample app' }).click()
   await expect(page.getByRole('heading', { name: 'Review import' })).toBeVisible()
   await page.getByRole('button', { name: 'Simulate readiness check' }).click()
@@ -363,6 +364,7 @@ test('public demo visitors can simulate a release without a deployment request',
   })
 
   await page.goto('/dashboard')
+  await page.getByText('Guided walkthroughs', { exact: true }).click()
   const simulator = page.getByRole('region', { name: 'Release simulator' })
   const candidate = page.getByRole('link', { name: /Launchpad.*Production/ })
   await expect(simulator.getByRole('status')).toContainText('Candidate ready')

@@ -1,6 +1,6 @@
 # Host a public DEEPLOi demo
 
-The public demo opens the DEEPLOi console with a sample Docker environment, Kubernetes cluster, and release history. Visitors can inspect workload health and sample logs, simulate a release promotion or failure, and render a Kubernetes plan and simulate its rollout. Each visitor starts with the same sample data and keeps their simulation on the current page.
+The public demo opens the DEEPLOi console with a sample Docker environment, Kubernetes cluster, and release history. Visitors can inspect workload health and sample logs, simulate a release promotion or failure, and render a Kubernetes plan and simulate its rollout. Visitors land on the standard Overview with links to projects, releases, workloads, and logs. Open **Guided walkthroughs** on Overview to try the interactive scenarios. Each visitor starts with the same sample data and keeps simulation changes on the current page.
 
 ## Deploy with Docker Compose
 
