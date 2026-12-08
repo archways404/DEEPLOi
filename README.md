@@ -17,7 +17,11 @@
 
 [![Play the DEEPLOi walkthrough covering Docker deployments, Kubernetes, access, and recovery](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
 
-[Watch the 2:41 walkthrough](docs/media/deeploi-walkthrough.mp4?raw=true) or [explore the read-only workspace](https://deplj-demo.k14net.org/). The recording starts with a real Docker deploy on a local instance and uses a populated workspace to show day-to-day operations. The pull request preview is simulated.
+
+
+https://github.com/user-attachments/assets/a629070e-0a9e-4333-a016-4bd0b86b5073
+
+
 
 <details>
 <summary>Video chapters</summary>
