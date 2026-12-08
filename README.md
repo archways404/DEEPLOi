@@ -6,7 +6,7 @@
   <p><a href="https://github.com/archways404/DEEPLOi/releases/latest"><img src="https://img.shields.io/github/v/release/archways404/DEEPLOi?label=latest%20stable&amp;color=2563EB" alt="Latest stable release"></a></p>
   <p>
     <a href="#quick-start"><img src="https://img.shields.io/badge/Quick%20start-2563EB?style=for-the-badge" alt="Quick start"></a>
-    <a href="https://deplj-demo.k14net.org"><img src="https://img.shields.io/badge/Live%20demo-334155?style=for-the-badge" alt="Live demo"></a>
+    <a href="https://deeploi-demo.k14net.org"><img src="https://img.shields.io/badge/Live%20demo-334155?style=for-the-badge" alt="Live demo"></a>
     <a href="https://changelog.k14net.org/changelog/cmx8y47lk000anv9te5z7h1bv"><img src="https://img.shields.io/badge/Changelog-334155?style=for-the-badge" alt="Changelog"></a>
     <a href="#screenshots"><img src="https://img.shields.io/badge/Screenshots-334155?style=for-the-badge" alt="Screenshots"></a>
     <a href="#documentation"><img src="https://img.shields.io/badge/Documentation-334155?style=for-the-badge" alt="Documentation"></a>
@@ -15,13 +15,7 @@
 
 ## Platform walkthrough
 
-[![Play the DEEPLOi walkthrough covering Docker deployments, Kubernetes, access, and recovery](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
-
-
-
 https://github.com/user-attachments/assets/a629070e-0a9e-4333-a016-4bd0b86b5073
-
-
 
 <details>
 <summary>Video chapters</summary>
