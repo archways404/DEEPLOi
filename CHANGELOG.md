@@ -10,7 +10,7 @@ All notable changes are documented here. DEEPLOi uses semantic versioning once a
 - Brought projects, recent releases, and runtime health forward on Overview. Simplified the console header and added motion to deployment and preview progress with reduced-motion support.
 - Opened the public workspace on the regular deployment overview. Visitors can explore release history, logs, project relationships, and Kubernetes topology with read-only access. Guided simulations are available under **Guided walkthroughs**.
 - Refreshed the README video with a local Docker deployment from project setup through promotion and logs, followed by inspection of a populated workspace.
-- Kept long image digests, branch references, cluster endpoints, and Kubernetes component names readable on narrow screens.
+- Kept long image digests, branch references, cluster endpoints, and Kubernetes component names readable on narrow screens. Kept horizontal scrolling in the Kubernetes pod table local to the table.
 
 ## 4.3.0
 

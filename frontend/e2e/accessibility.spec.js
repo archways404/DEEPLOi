@@ -105,6 +105,7 @@ test.beforeEach(async ({ page }) => {
     capacity: { metrics_available: true, cpu_percent: 32, memory_percent: 48 },
     namespaces: [{ name: 'launchpad-prod', workloads: 3, services: 2, pods: 6 }],
     workloads: [{ kind: 'Deployment', name: 'launchpad-web', namespace: 'launchpad-prod', ready: 2, desired: 2, status: 'healthy' }],
+    pods: [{ name: 'launchpad-web-a', namespace: 'launchpad-prod', node: 'edge-1', phase: 'Running', ready: true, workload_kind: 'Deployment', workload: 'launchpad-web' }],
     issues: [],
     topology: {
       counts: { Ingress: 1, Service: 1, Deployment: 1, Pod: 1 },
@@ -231,6 +232,12 @@ test('Kubernetes connection details and component names fit a narrow screen', as
   await page.getByText('Connection details', { exact: true }).click()
   await expectTextToFit(page.getByText(longClusterEndpoint, { exact: true }))
   await expectTextToFit(page.getByText(longComponentName, { exact: true }))
+  const inspect = page.getByRole('button', { name: 'Inspect logs' }).first()
+  await expect(inspect).toBeVisible()
+  expect(await page.locator('#main-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  await inspect.focus()
+  await expect(inspect).toBeInViewport({ ratio: 1 })
+
 })
 
 test('deployment terminal is keyboard operable and restores focus', async ({ page }) => {
