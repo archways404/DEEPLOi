@@ -83,14 +83,14 @@ if (-not $SkipRestart) {
     }
 
     docker @($composeArgs + @('restart', 'deplj')) | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The DEPLj control plane did not restart.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The DEEPLOi control plane did not restart.' }
     $deadline = (Get-Date).AddMinutes(2)
     do {
         Start-Sleep -Seconds 3
         docker @($composeArgs + @('exec', '-T', 'deplj', 'curl', '--fail', '--silent', 'http://127.0.0.1:8080/health/ready')) 2>$null | Out-Null
         $ready = $LASTEXITCODE -eq 0
     } until ($ready -or (Get-Date) -gt $deadline)
-    if (-not $ready) { throw 'DEPLj did not become ready after restart.' }
+    if (-not $ready) { throw 'DEEPLOi did not become ready after restart.' }
 
     # The abandoned worker lease is 30 seconds. Once it expires, the replacement
     # worker must reclaim the same durable job and converge on the same runtime.
@@ -130,7 +130,7 @@ if (@($managedRuntimeIds | Where-Object { $_.Trim() }).Count -ne 0) {
     throw 'Managed runtime containers remain on the separate Docker daemon after project cleanup.'
 }
 $controlPlaneLogs = docker @($composeArgs + @('logs', '--no-color', 'deplj')) 2>&1 | Out-String
-if ($LASTEXITCODE -ne 0) { throw 'The DEPLj acceptance logs could not be inspected for setup-token leakage.' }
+if ($LASTEXITCODE -ne 0) { throw 'The DEEPLOi acceptance logs could not be inspected for setup-token leakage.' }
 if ($controlPlaneLogs.Contains($settings.DEPLJ_SETUP_TOKEN)) {
     throw 'The first-run setup token leaked into control-plane logs.'
 }

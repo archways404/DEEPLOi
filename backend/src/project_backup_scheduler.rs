@@ -445,7 +445,7 @@ async fn transfer(state: &AppState) -> Result<()> {
                 .bind(&run.project_id).bind(run.created_at).execute(&mut *tx).await?;
             tx.commit().await?;
         } else {
-            sqlx::query("UPDATE project_backup_runs SET error='Off-host upload failed. DEPLj will retry the existing encrypted copy.' WHERE id=?")
+            sqlx::query("UPDATE project_backup_runs SET error='Off-host upload failed. DEEPLOi will retry the existing encrypted copy.' WHERE id=?")
                 .bind(&run.id).execute(&state.db).await?;
         }
     }

@@ -49,7 +49,7 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
         {operation.detail && <span>{operation.detail}</span>}
       </p>}
       {operation?.kind === 'restore' && operation.status === 'succeeded' && !data?.busy &&
-        <p className="text-sm text-muted">Use Connect cluster or Reconnect cluster when running to verify access from DEPLj.</p>}
+        <p className="text-sm text-muted">Use Connect cluster or Reconnect cluster when running to verify access from DEEPLOi.</p>}
     </div>
     {data?.last_drill && <p className="text-sm text-muted">
       Last verified restore drill {formatTime(data.last_drill.verified_at)}.
@@ -85,7 +85,7 @@ export function ProjectK3sBackups({ path, data, error, created, onChange, lifecy
       </>}>
       {backup && <div className="space-y-2 text-sm text-muted">
         <p>{formatTime(backup.created_at)} / {backup.image.split('@')[0]}</p>
-        <p>DEPLj saves an encrypted recovery copy of the current data before switching to the restored cluster.</p>
+        <p>DEEPLOi saves an encrypted recovery copy of the current data before switching to the restored cluster.</p>
       </div>}
       {action.error && <div className="mt-3"><ErrorState error={action.error} /></div>}
     </Dialog>

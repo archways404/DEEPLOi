@@ -2,7 +2,7 @@ name: deplj-bundled
 
 services:
   deplj:
-    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
+    image: "${DEPLJ_IMAGE:?Set the DEEPLOi image tag or digest}"
     restart: unless-stopped
     environment:
       DEPLJ_GITHUB_PREVIEW_CHECKS: "${DEPLJ_GITHUB_PREVIEW_CHECKS:-false}"
@@ -71,7 +71,7 @@ services:
     stop_grace_period: 30s
 
   runtime-controller:
-    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
+    image: "${DEPLJ_IMAGE:?Set the DEEPLOi image tag or digest}"
     restart: unless-stopped
     network_mode: none
     healthcheck:

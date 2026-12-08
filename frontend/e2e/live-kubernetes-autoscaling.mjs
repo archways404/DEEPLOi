@@ -66,10 +66,10 @@ await runWorkloadLab(async ({ owner, kubectl, watchJob, clusterId }) => {
     assert.match(observed.capabilities.detail, /resource metrics API is unavailable/)
     assert.equal(deploy(target).status.readyReplicas, 1)
     controlStayedAtOne()
-    console.log('With Metrics Server stopped, DEPLj reported metrics and automatic scaling as unavailable while observing ready workloads.')
+    console.log('With Metrics Server stopped, DEEPLOi reported metrics and automatic scaling as unavailable while observing ready workloads.')
   } finally {
     kubectl('scale', '-n', 'kube-system', 'deployment/metrics-server', `--replicas=${metricsReplicas}`)
   }
   await awaitValue(metricAvailability, true, 180_000)
-  console.log('DEPLj detected resource metrics again after Metrics Server recovered.')
+  console.log('DEEPLOi detected resource metrics again after Metrics Server recovered.')
 }, { withDocker: false })

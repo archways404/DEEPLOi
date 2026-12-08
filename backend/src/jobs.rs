@@ -792,7 +792,7 @@ fn classify_kubernetes_apply_failure(stage: &str, stderr: &str) -> anyhow::Error
             || normalized.contains("server-side apply"))
     {
         return anyhow::anyhow!(
-            "Kubernetes field ownership conflict during {stage}; DEPLj did not force takeover: {detail}"
+            "Kubernetes field ownership conflict during {stage}; DEEPLOi did not force takeover: {detail}"
         );
     }
     anyhow::anyhow!("Kubernetes {stage} failed: {detail}")

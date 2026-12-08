@@ -110,7 +110,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
     open
     onClose={onClose}
     title={publicDemo ? 'Preview a Kubernetes application' : 'Plan and apply an application'}
-    description={publicDemo ? 'Render a plan and simulate its rollout to the sample cluster.' : 'Review the resources DEPLj will send to Kubernetes before you apply.'}
+    description={publicDemo ? 'Render a plan and simulate its rollout to the sample cluster.' : 'Review the resources DEEPLOi will send to Kubernetes before you apply.'}
     size="lg"
     actions={<>
       <Button variant="secondary" onClick={onClose}>Close</Button>
@@ -167,7 +167,7 @@ export function ApplicationPlanDialog({ mode: initialMode, clusters, selectedClu
         </> : <Textarea label="deplj.yaml" className="min-h-72" value={manifest} disabled={busy} readOnly={Boolean(gitReview)} onChange={(event) => {
           setManifest(event.target.value)
           resetReview()
-        }} hint={environmentId ? 'The server verifies the application name, cluster, and namespace against this environment.' : 'Use the DEPLj Application schema to configure components, storage, environment variables, scaling, and migrations.'} />}
+        }} hint={environmentId ? 'The server verifies the application name, cluster, and namespace against this environment.' : 'Use the DEEPLOi Application schema to configure components, storage, environment variables, scaling, and migrations.'} />}
         </fieldset>
       </form>
 
@@ -279,7 +279,7 @@ function IsolationCard({ icon: Icon, title, children }) {
 function ScalingEditor({ plan, mutation, disabled }) {
   const components = plan.components.filter((component) => component.role === 'stateless')
   if (!components.length) return null
-  return <section aria-labelledby="scaling-editor-title" className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><Gauge className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><h2 id="scaling-editor-title" className="font-semibold">Component scaling</h2><p className="mt-1 text-xs leading-5 text-muted">Choose how each stateless component runs. DEPLj rewrites and revalidates the manifest; stateful services remain single-instance.</p></div></div><div className="mt-4 grid gap-3">{components.map((component) => <ScalingRow key={`${component.name}-${component.scaling.mode}-${component.scaling.min_replicas}-${component.scaling.max_replicas}`} component={component} mutation={mutation} disabled={disabled} />)}</div></section>
+  return <section aria-labelledby="scaling-editor-title" className="rounded-[var(--radius-md)] border bg-surface-inset p-4"><div className="flex items-start gap-3"><Gauge className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" /><div><h2 id="scaling-editor-title" className="font-semibold">Component scaling</h2><p className="mt-1 text-xs leading-5 text-muted">Choose how each stateless component runs. DEEPLOi rewrites and revalidates the manifest; stateful services remain single-instance.</p></div></div><div className="mt-4 grid gap-3">{components.map((component) => <ScalingRow key={`${component.name}-${component.scaling.mode}-${component.scaling.min_replicas}-${component.scaling.max_replicas}`} component={component} mutation={mutation} disabled={disabled} />)}</div></section>
 }
 
 function ScalingRow({ component, mutation, disabled }) {

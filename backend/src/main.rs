@@ -59,7 +59,7 @@ async fn main() -> Result<()> {
     });
     let (events, _) = tokio::sync::broadcast::channel(512);
     let http = reqwest::Client::builder()
-        .user_agent(format!("DEPLj/{}", deplj::VERSION))
+        .user_agent(format!("DEEPLOi/{}", deplj::VERSION))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()?;
@@ -114,7 +114,7 @@ async fn main() -> Result<()> {
         }));
 
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
-    tracing::info!(address = %config.bind, "DEPLj listening");
+    tracing::info!(address = %config.bind, "DEEPLOi listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;

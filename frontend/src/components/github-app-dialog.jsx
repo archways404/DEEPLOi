@@ -30,7 +30,7 @@ export function GitHubAppDialog({ onClose }) {
   return <Dialog
     open
     title="Connect a GitHub App"
-    description="Use a GitHub App installation with read-only Contents access to the selected repository. DEPLj exchanges the private key for a short-lived repository token."
+    description="Use a GitHub App installation with read-only Contents access to the selected repository. DEEPLOi exchanges the private key for a short-lived repository token."
     onClose={() => { if (!connect.isPending) onClose() }}
     actions={<>
       <Button variant="secondary" disabled={connect.isPending} onClick={onClose}>Cancel</Button>

@@ -172,7 +172,7 @@ async fn inspect(
     let summary = json!({
         "source_environment":source.get::<&str,_>("name"),
         "target_environment":destination.get::<&str,_>("name"),
-        "target_destination":destination.get::<Option<&str>,_>("destination_name").unwrap_or("This DEPLj host"),
+        "target_destination":destination.get::<Option<&str>,_>("destination_name").unwrap_or("This DEEPLOi host"),
         "image":image,"image_id":image_id,"runtime_port":runtime_port,"source_smoke_check":smoke,
         "variables":changes,"routes":routes,
     });

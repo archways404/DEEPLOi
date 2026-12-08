@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes are documented here. DEPLj uses semantic versioning once a tag is published.
+All notable changes are documented here. DEEPLOi uses semantic versioning once a tag is published.
+
+## Unreleased
+
+- Renamed DEPLj to DEEPLOi across the console, docs, and packaging metadata. Existing installations can update in place with their current configuration and data.
 
 ## Unreleased
 

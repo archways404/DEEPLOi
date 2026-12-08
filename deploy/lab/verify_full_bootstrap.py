@@ -117,8 +117,8 @@ def verify_service_restarts(plane, cluster_id, owner):
         raise RuntimeError("The registered cluster must be healthy before restarting services")
 
     subprocess.run(["systemctl", "restart", "deplj.service"], check=True, timeout=90)
-    wait_until(signed_in, "the owner session after restarting DEPLj")
-    wait_until(reachable, "stored Kubernetes credentials after restarting DEPLj")
+    wait_until(signed_in, "the owner session after restarting DEEPLOi")
+    wait_until(reachable, "stored Kubernetes credentials after restarting DEEPLOi")
 
     try:
         subprocess.run(["systemctl", "stop", "k3s.service"], check=True, timeout=90)

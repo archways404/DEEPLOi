@@ -22,7 +22,7 @@ export function SmokeCheckSettings({ environment, onClose }) {
     {config.isPending ? <p role="status">Loading smoke check…</p> : config.error ? <ErrorState error={config.error} retry={config.refetch} /> : <div className="space-y-3">
       <Input label="Endpoint URL" type="url" value={url} onChange={(event) => setDraft(event.target.value)} disabled={save.isPending}
         placeholder="https://app.example.com/health" hint="Use an endpoint that returns HTTP 2xx. Leave blank to disable the check." />
-      <p className="text-sm text-muted">DEPLj runs this check after a successful rollout and records the result on the deployment.</p>
+      <p className="text-sm text-muted">DEEPLOi runs this check after a successful rollout and records the result on the deployment.</p>
       {save.error && <ErrorState error={save.error} />}
     </div>}
   </Dialog>

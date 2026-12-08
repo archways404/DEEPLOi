@@ -122,7 +122,7 @@ async fn publish(state: &AppState, check: &Check) -> Result<i64> {
             .filter(|url| url.starts_with("https://"))
     {
         payload["output"]["summary"] = json!(format!(
-            "[Open the HTTPS preview]({url}). Open DEPLj to inspect or retry it."
+            "[Open the HTTPS preview]({url}). Open DEEPLOi to inspect or retry it."
         ));
     }
 
@@ -153,7 +153,7 @@ fn check_payload(state: &str) -> Value {
     };
     let mut payload = json!({
         "status": if conclusion.is_some() { "completed" } else { "in_progress" },
-        "output": { "title": title, "summary": "Open DEPLj to inspect or retry this preview." },
+        "output": { "title": title, "summary": "Open DEEPLOi to inspect or retry this preview." },
     });
     if let Some(conclusion) = conclusion {
         payload["conclusion"] = json!(conclusion);

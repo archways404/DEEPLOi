@@ -33,7 +33,7 @@ export function DepljUpdates() {
   return <Card id="deplj-updates" className="space-y-3">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h2 className="text-lg font-semibold">DEPLj updates</h2>
+        <h2 className="text-lg font-semibold">DEEPLOi updates</h2>
         {update && <p className="mt-1 text-sm text-muted">Installed version {update.current_version}</p>}
       </div>
     </div>
@@ -60,21 +60,21 @@ export function DepljUpdates() {
     {apply.isSuccess && <p role="status" className="text-sm text-muted">
       {apply.variables?.target === 'public_demo'
         ? 'Portainer accepted the demo redeploy. Open the public demo after it restarts to verify its version.'
-        : 'Portainer accepted the redeploy request. Refresh after DEPLj comes back to check the installed version.'}
+        : 'Portainer accepted the redeploy request. Refresh after DEEPLOi comes back to check the installed version.'}
     </p>}
-    <Dialog open={Boolean(review)} onClose={close} title={demo ? 'Update the public demo?' : 'Update this DEPLj installation?'}
+    <Dialog open={Boolean(review)} onClose={close} title={demo ? 'Update the public demo?' : 'Update this DEEPLOi installation?'}
       description={demo ? 'Portainer will replace the demo container. The public demo may briefly be unavailable.'
-        : 'Portainer will redeploy this stack. The DEPLj console may be unavailable during the update.'}
+        : 'Portainer will redeploy this stack. The DEEPLOi console may be unavailable during the update.'}
       destructive actions={<>
         <Button variant="secondary" disabled={apply.isPending} onClick={close}>Cancel</Button>
         <Button variant="danger" loading={apply.isPending} disabled={!demo && !backupReady}
-          onClick={() => apply.mutate(review)}>{demo ? 'Redeploy public demo' : 'Update DEPLj'}</Button>
+          onClick={() => apply.mutate(review)}>{demo ? 'Redeploy public demo' : 'Update DEEPLOi'}</Button>
       </>}>
       <div className="space-y-3">
         <p className="break-all font-mono text-sm">ghcr.io/archways404/deplj:{review?.version}</p>
         {!demo && <label className="flex min-h-10 items-center gap-2 text-sm">
           <input type="checkbox" checked={backupReady} onChange={(event) => setBackupReady(event.target.checked)} />
-          I have a current DEPLj database backup and its master key.
+          I have a current DEEPLOi database backup and its master key.
         </label>}
         {apply.error && <ErrorState error={apply.error} />}
       </div>

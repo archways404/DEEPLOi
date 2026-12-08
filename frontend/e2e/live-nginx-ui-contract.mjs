@@ -212,7 +212,7 @@ try {
   assert.equal(ownership.status, 409)
 
   const evidence = JSON.stringify({ detail, routes: await api('/routes'), audit: await api('/audit') })
-  assert.equal(evidence.includes(nginxToken), false, 'Nginx UI token leaked through DEPLj evidence')
+  assert.equal(evidence.includes(nginxToken), false, 'Nginx UI token leaked through DEEPLOi evidence')
   await api(`/routes/${routeId}`, { method: 'DELETE', csrf })
   routeId = null
   assert.equal((await nginx(`/ingresses/${ingressName}`, { expected: [404] })).status, 404)

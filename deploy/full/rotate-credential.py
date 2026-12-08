@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review and finish rotation of the native k3s credential through local DEPLj."""
+"""Review and finish rotation of the native k3s credential through local DEEPLOi."""
 
 import argparse
 import getpass
@@ -42,7 +42,7 @@ def main():
             return json.load(response)
 
     password = (args.password_file.read_text().rstrip("\r\n") if args.password_file
-                else getpass.getpass("DEPLj owner password: "))
+                else getpass.getpass("DEEPLOi owner password: "))
     csrf = request("/auth/login", {"username": args.owner, "password": password})["csrf_token"]
     del password
     cluster = args.cluster
@@ -70,6 +70,6 @@ if __name__ == "__main__":
     try:
         main()
     except urllib.error.HTTPError as error:
-        raise SystemExit(f"DEPLj returned HTTP {error.code}. Review the rotation state or check the native service logs.") from None
+        raise SystemExit(f"DEEPLOi returned HTTP {error.code}. Review the rotation state or check the native service logs.") from None
     except (OSError, KeyError, ValueError) as error:
         raise SystemExit(f"Native credential rotation interrupted: {error}") from None

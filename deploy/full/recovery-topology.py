@@ -91,4 +91,4 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"DEPLj Full recovery topology: {error}") from None
+        raise SystemExit(f"DEEPLOi Full recovery topology: {error}") from None

@@ -2,7 +2,7 @@ import { expect, test } from './fixtures'
 
 const bootstrap = {
   configured: true,
-  product: 'DEPLj',
+  product: 'DEEPLOi',
   version: '1.0.0',
   public_url: 'https://deploy.example.test',
   defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 },
@@ -16,7 +16,7 @@ async function mockDashboard(page, configured = true, demoMode = false) {
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: { ready: true, database: { available: true }, worker: { available: true }, dependencies: [], public_url: bootstrap.public_url, host_address: bootstrap.defaults.host_address, port_range: { start: 22000, end: 22999 } } }))
   await page.route('**/api/events', (route) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
   await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
-  await page.route('**/api/docker-capacity', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{ id: 'local', name: demoMode ? 'Simulated Docker Engine' : 'This DEPLj host', context_name: null, advertised_address: '192.0.2.10', status: 'connected', metrics: { available: true, summary: { container_count: 3, cpu_percent: 18.6, memory_used_bytes: 872_415_232, network_rx_bytes: 18_874_368, network_tx_bytes: 7_340_032, block_read_bytes: 42_991_616, block_write_bytes: 121_634_816, pids: 47 }, storage: [{ type: 'Images', size_bytes: 4_800_000_000 }], items: [{ name: 'studio-api', cpu_percent: 8.2, memory_percent: 28 }] } }] } }))
+  await page.route('**/api/docker-capacity', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{ id: 'local', name: demoMode ? 'Simulated Docker Engine' : 'This DEEPLOi host', context_name: null, advertised_address: '192.0.2.10', status: 'connected', metrics: { available: true, summary: { container_count: 3, cpu_percent: 18.6, memory_used_bytes: 872_415_232, network_rx_bytes: 18_874_368, network_tx_bytes: 7_340_032, block_read_bytes: 42_991_616, block_write_bytes: 121_634_816, pids: 47 }, storage: [{ type: 'Images', size_bytes: 4_800_000_000 }], items: [{ name: 'studio-api', cpu_percent: 8.2, memory_percent: 28 }] } }] } }))
   await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
 }
 
@@ -68,9 +68,9 @@ test('an authenticated owner can open the operations dashboard', async ({ page }
 test('Changelog keeps individual read state and badges newly published entries', async ({ page }) => {
   await page.clock.install()
   await mockDashboard(page)
-  const older = { id: 'release3', title: 'DEPLj v3.0.0', publishedAt: '2026-12-05T08:25:44Z' }
-  const previous = { id: 'release35', title: 'DEPLj v3.5.0', publishedAt: '2026-12-06T08:25:44Z' }
-  const latest = { id: 'release4', title: 'DEPLj v4.0.0', excerpt: 'A new Local k3s workflow.', publishedAt: '2026-12-07T08:25:44Z' }
+  const older = { id: 'release3', title: 'DEEPLOi v3.0.0', publishedAt: '2026-12-05T08:25:44Z' }
+  const previous = { id: 'release35', title: 'DEEPLOi v3.5.0', publishedAt: '2026-12-06T08:25:44Z' }
+  const latest = { id: 'release4', title: 'DEEPLOi v4.0.0', excerpt: 'A new Local k3s workflow.', publishedAt: '2026-12-07T08:25:44Z' }
   let entries = [latest, previous, older]
   let entryRequests = 0
   await page.addInitScript((marker) => {
@@ -87,17 +87,17 @@ test('Changelog keeps individual read state and badges newly published entries',
   const unread = page.getByRole('button', { name: 'Open changelog, new entries', exact: true })
   const trigger = page.getByRole('button', { name: 'Open changelog', exact: true })
   const dialog = page.getByRole('dialog', { name: 'Changelog' })
-  const markLatest = dialog.getByRole('button', { name: 'Mark as read — DEPLj v4.0.0', exact: true })
-  const unmarkLatest = dialog.getByRole('button', { name: 'Mark as unread — DEPLj v4.0.0', exact: true })
-  const markPrevious = dialog.getByRole('button', { name: 'Mark as read — DEPLj v3.5.0', exact: true })
+  const markLatest = dialog.getByRole('button', { name: 'Mark as read — DEEPLOi v4.0.0', exact: true })
+  const unmarkLatest = dialog.getByRole('button', { name: 'Mark as unread — DEEPLOi v4.0.0', exact: true })
+  const markPrevious = dialog.getByRole('button', { name: 'Mark as read — DEEPLOi v3.5.0', exact: true })
   const markAll = dialog.getByRole('button', { name: 'Mark all as read', exact: true })
 
   await unread.click()
-  await expect(dialog.getByRole('button', { name: 'Mark as unread — DEPLj v3.0.0', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Mark as unread — DEEPLOi v3.0.0', exact: true })).toBeVisible()
   expect(entryRequests).toBe(0)
-  await dialog.getByText('Release notes for DEPLj v4.0.0', { exact: true }).click()
+  await dialog.getByText('Release notes for DEEPLOi v4.0.0', { exact: true }).click()
   await expect(dialog.getByText('Added encrypted backups.')).toBeVisible()
-  await expect(dialog.getByRole('link', { name: 'Permalink for DEPLj v4.0.0' }))
+  await expect(dialog.getByRole('link', { name: 'Permalink for DEEPLOi v4.0.0' }))
     .toHaveAttribute('href', '/projects?changelog=release4')
   await expect(dialog.getByText('Raw HTML')).toHaveCount(0)
   await expect(dialog.getByRole('link', { name: 'Open in Changerawr' }))
@@ -144,22 +144,22 @@ test('Changelog keeps individual read state and badges newly published entries',
   await expect(trigger).toBeInViewport({ ratio: 1 })
   await expect(page.getByRole('button', { name: 'Open navigation' })).toBeInViewport({ ratio: 1 })
 
-  entries = [{ id: 'release5', title: 'DEPLj v4.1.0', publishedAt: '2026-12-08T08:25:44Z' }, ...entries]
+  entries = [{ id: 'release5', title: 'DEEPLOi v4.1.0', publishedAt: '2026-12-08T08:25:44Z' }, ...entries]
   await page.clock.fastForward(15 * 60_000)
   await expect(unread).toBeInViewport({ ratio: 1 })
   await unread.click()
-  await expect(dialog.getByRole('button', { name: 'Mark as read — DEPLj v4.1.0', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Mark as read — DEEPLOi v4.1.0', exact: true })).toBeVisible()
   await expect(unmarkLatest).toBeVisible()
 })
 
 test('a changelog permalink loads an entry outside the recent feed', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/changelog/older', (route) => route.fulfill({
-    json: { title: 'DEPLj v1.0.0', content: ['The first release.', '', '```sh', 'example/'.repeat(40), '```'].join('\n') },
+    json: { title: 'DEEPLOi v1.0.0', content: ['The first release.', '', '```sh', 'example/'.repeat(40), '```'].join('\n') },
   }))
   await page.setViewportSize({ width: 320, height: 480 })
   await page.goto('/dashboard?keep=1&changelog=older')
-  const dialog = page.getByRole('dialog', { name: 'DEPLj v1.0.0' })
+  const dialog = page.getByRole('dialog', { name: 'DEEPLOi v1.0.0' })
   await expect(dialog.getByText('The first release.')).toBeVisible()
   await expect(dialog.locator('pre')).toBeVisible()
   await expectDialogToFit(dialog)
@@ -168,7 +168,7 @@ test('a changelog permalink loads an entry outside the recent feed', async ({ pa
   await expect(page).toHaveURL(/dashboard\?keep=1$/)
 })
 
-test('Report a bug opens the public GitHub form with only the DEPLj version prefilled', async ({ page }) => {
+test('Report a bug opens the public GitHub form with only the DEEPLOi version prefilled', async ({ page }) => {
   await mockDashboard(page)
   await page.goto('/dashboard?private=example')
   const report = page.getByRole('link', { name: 'Report a bug' })
@@ -762,10 +762,10 @@ test('a project X-ray traces source ownership to the public route', async ({ pag
     summary: { health: 'healthy', healthy_resources: 7, attention_resources: 0, environments: 1, active_deployments: 1, services: 1, routes: 1, secret_bindings: 0, kubernetes_applications: 1 },
     nodes: [
       { id: 'repository:one', kind: 'Repository', name: 'northstar/studio', status: 'healthy', lane: 'source', detail: 'github · main', owner: 'Project source', metadata: { private: true } },
-      { id: 'project:project-1', kind: 'Project', name: 'Studio', status: 'active', lane: 'source', detail: 'compose source strategy', owner: 'DEPLj control plane', metadata: { slug: 'studio' } },
-      { id: 'environment:one', kind: 'Environment', name: 'Production', status: 'configured', lane: 'delivery', detail: 'main → This DEPLj host', owner: 'Project release policy', metadata: { approval_required: true } },
-      { id: 'kubernetes-application:one', kind: 'Kubernetes application', name: 'studio', status: 'ready', lane: 'runtime', detail: 'Edge k3s / studio-prod', owner: 'DEPLj server-side apply', metadata: { drift: 'clear', desired_resources: 8 }, href: '/projects/project-1#kubernetes-runtime' },
-      { id: 'deployment:one', kind: 'Deployment', name: 'studio-production', status: 'active', lane: 'runtime', detail: 'compose · This DEPLj host', owner: 'DEPLj managed runtime', metadata: { active: true }, href: '/deployments?focus=one' },
+      { id: 'project:project-1', kind: 'Project', name: 'Studio', status: 'active', lane: 'source', detail: 'compose source strategy', owner: 'DEEPLOi control plane', metadata: { slug: 'studio' } },
+      { id: 'environment:one', kind: 'Environment', name: 'Production', status: 'configured', lane: 'delivery', detail: 'main → This DEEPLOi host', owner: 'Project release policy', metadata: { approval_required: true } },
+      { id: 'kubernetes-application:one', kind: 'Kubernetes application', name: 'studio', status: 'ready', lane: 'runtime', detail: 'Edge k3s / studio-prod', owner: 'DEEPLOi server-side apply', metadata: { drift: 'clear', desired_resources: 8 }, href: '/projects/project-1#kubernetes-runtime' },
+      { id: 'deployment:one', kind: 'Deployment', name: 'studio-production', status: 'active', lane: 'runtime', detail: 'compose · This DEEPLOi host', owner: 'DEEPLOi managed runtime', metadata: { active: true }, href: '/deployments?focus=one' },
       { id: 'service:one', kind: 'Service', name: 'web', status: 'healthy', lane: 'runtime', detail: '192.0.2.10:22010 → :3000', owner: 'Deployment service', metadata: { container_id: 'studio-web-1' }, href: '/projects/project-1/logs' },
       { id: 'route:one', kind: 'Route', name: 'studio.example.test/', status: 'active', lane: 'edge', detail: 'managed TLS · public access', owner: 'Traffic edge', metadata: { domain: 'studio.example.test' }, href: '/projects/project-1/routes' },
     ],
@@ -1229,7 +1229,7 @@ test('destinations keep direct Docker placement first-class', async ({ page }) =
 
   await page.goto('/destinations')
   await expect(page.getByRole('heading', { name: 'Deployment destinations' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'This DEPLj host', level: 2 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'This DEEPLOi host', level: 2 })).toBeVisible()
   await expect(page.getByText('Docker 29.1.1')).toBeVisible()
   await expect(page.getByText('Edge k3s')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Docker capacity' })).toBeVisible()
@@ -1334,7 +1334,7 @@ test('VoidAuth routes stay visibly blocked and can be removed safely', async ({ 
         'Apply the requested group policy and connect the rule to the Nginx route.',
         'Verify an anonymous request is challenged and an allowed user reaches the upstream.',
       ],
-      verification: 'DEPLj keeps this route blocked until a supported machine-authentication contract can verify the result.',
+      verification: 'DEEPLOi keeps this route blocked until a supported machine-authentication contract can verify the result.',
     },
   }
   await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
@@ -1402,7 +1402,7 @@ test('settings sends a test notification and shows deployment and backup deliver
   await page.route('**/api/notifications', (route) => {
     reads++
     return route.fulfill({ json: { configured: true, approval_reminder_hours: 24, items: [
-      ...(requested ? [{ id: 'test', event: 'notification.test', subject: 'DEPLj', path: '/settings', status: 'pending', attempts: 0, created_at: 1700000000 }] : []),
+      ...(requested ? [{ id: 'test', event: 'notification.test', subject: 'DEEPLOi', path: '/settings', status: 'pending', attempts: 0, created_at: 1700000000 }] : []),
       { id: 'deploy', event: 'deployment.docker.active', subject: 'Studio', scope: 'Production', path: '/projects/source/releases/release', status: 'delivered', attempts: 1, created_at: 1700000000 },
       { id: 'docker-review', event: 'deployment.docker.approval_pending', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#project-releases', status: 'pending', attempts: 0, created_at: 1700000000 },
       { id: 'kube-review', event: 'deployment.kubernetes.approval_pending', subject: 'Studio', scope: 'Production', path: '/projects/groups/group#kubernetes-approvals', status: 'delivered', attempts: 1, created_at: 1700000000 },
@@ -1778,7 +1778,7 @@ test('first-run Full setup opens the reviewed k3s install with the claimed host 
   await page.getByRole('button', { name: 'Continue', exact: true }).click()
   await page.getByLabel('Deployment host address').fill('192.0.2.42')
   await page.getByRole('button', { name: 'Create owner and continue' }).click()
-  const installer = page.getByRole('dialog', { name: 'Install a DEPLj-managed local cluster' })
+  const installer = page.getByRole('dialog', { name: 'Install a DEEPLOi-managed local cluster' })
   await expect(installer).toBeVisible()
   await expect(installer.getByLabel('Advertise IPv4 address')).toHaveValue('192.0.2.42')
 })
@@ -1981,7 +1981,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
       id: 'app-3', application: 'payments', namespace: 'payments-prod', manifest_hash: 'deadbeef12345678',
       components: [{ name: 'api', replicas: 1, scaling: { mode: 'single', desired_replicas: 1, min_replicas: 1, max_replicas: 1 } }], migrations: [],
       desired_state: { field_manager: 'deplj', force_conflicts: false, resources: [{ kind: 'Deployment', name: 'payments-api', desired_hash: 'hash-7' }] },
-      observed_state: {}, drift_state: { status: 'blocked', code: 'ownership_conflict' }, status: 'failed', last_error: 'Kubernetes field ownership conflict during server-side apply; DEPLj did not force takeover', applied_at: null,
+      observed_state: {}, drift_state: { status: 'blocked', code: 'ownership_conflict' }, status: 'failed', last_error: 'Kubernetes field ownership conflict during server-side apply; DEEPLOi did not force takeover', applied_at: null,
     },
   ] } }))
 
@@ -2010,7 +2010,7 @@ test('Kubernetes presents cluster health without requiring resource expertise', 
   await expect(podPanel).toContainText('worker')
   const podTerminal = podPanel.getByRole('region', { name: 'kubernetes.studio-prod.studio-worker-a1 live terminal' })
   await expect(podTerminal.getByRole('log')).toContainText('worker started')
-  await expect(podTerminal).toContainText('Known DEPLj secrets redacted')
+  await expect(podTerminal).toContainText('Known DEEPLOi secrets redacted')
   await expect(page.getByText('What these words mean')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Managed applications' })).toBeVisible()
   const app1Scaling = page.getByRole('list', { name: 'app1 component scaling' })
@@ -2229,7 +2229,7 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
 
   await page.setViewportSize({ width: 320, height: 900 })
   await page.goto('/clusters?install=true')
-  const dialog = page.getByRole('dialog', { name: 'Install a DEPLj-managed local cluster' })
+  const dialog = page.getByRole('dialog', { name: 'Install a DEEPLOi-managed local cluster' })
   await expect(dialog).toContainText('Review each host change')
   await expect(dialog.getByRole('list', { name: 'Managed cluster setup progress' })).toContainText('Host check')
   await dialog.getByRole('button', { name: 'Check host and build plan' }).click()
@@ -2256,11 +2256,11 @@ test('managed local k3s installation is reviewed, confirmed, verified, and regis
 test('managed local installation explains when the privileged helper is unavailable', async ({ page }) => {
   await mockDashboard(page)
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [] } }))
-  await page.route('**/api/managed-host/status', (route) => route.fulfill({ json: { available: false, detail: 'The DEPLj Full host helper is not reachable. Connect mode remains available.' } }))
+  await page.route('**/api/managed-host/status', (route) => route.fulfill({ json: { available: false, detail: 'The DEEPLOi Full host helper is not reachable. Connect mode remains available.' } }))
 
   await page.goto('/clusters?install=true')
-  const dialog = page.getByRole('dialog', { name: 'Install a DEPLj-managed local cluster' })
-  await expect(dialog.getByRole('heading', { name: 'DEPLj Full is not attached to this control plane' })).toBeVisible()
+  const dialog = page.getByRole('dialog', { name: 'Install a DEEPLOi-managed local cluster' })
+  await expect(dialog.getByRole('heading', { name: 'DEEPLOi Full is not attached to this control plane' })).toBeVisible()
   await expect(dialog).toContainText('Installing local k3s requires the root-owned helper socket')
 })
 
@@ -2268,7 +2268,7 @@ test('a reviewed Kubernetes plan can be queued from the GUI', async ({ page }) =
   await mockDashboard(page)
   await page.route('**/api/clusters', (route) => route.fulfill({ json: { demo_mode: true, items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview**', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), summary: { nodes: { total: 3, ready: 3 }, pods: { total: 8, ready: 8, warning: 0 }, deployments: { total: 2, ready: 2 }, statefulsets: 1, daemonsets: 1, services: 3, jobs: 1 }, capacity: { metrics_available: false, detail: 'Metrics Server not installed' }, namespaces: [], workloads: [], issues: [] } }))
-  await page.route('**/api/clusters/cluster-1/metrics-server/plan', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', provider: 'k3s', ownership: 'external', kubernetes_version: 'v1.32.3+k3s1', compatible: true, requires_explicit_action: true, release: { version: 'v0.8.1', manifest_url: 'https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml', sha256: '4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1', file: 'metrics-server-v0.8.1-components.yaml' }, detail: 'Review the upstream manifest and kubectl diff before explicitly applying it. DEPLj will not run these commands on an external cluster.', steps: ['curl -fL manifest -o metrics.yaml', 'sha256sum -c metrics.yaml', 'kubectl diff -f metrics.yaml', 'kubectl apply -f metrics.yaml'] } }))
+  await page.route('**/api/clusters/cluster-1/metrics-server/plan', (route) => route.fulfill({ json: { cluster_id: 'cluster-1', cluster_name: 'Edge k3s', provider: 'k3s', ownership: 'external', kubernetes_version: 'v1.32.3+k3s1', compatible: true, requires_explicit_action: true, release: { version: 'v0.8.1', manifest_url: 'https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml', sha256: '4a672c4891902573a3ff753cece5de1bf1f55dd053403dfec39df9d1636b7ff1', file: 'metrics-server-v0.8.1-components.yaml' }, detail: 'Review the upstream manifest and kubectl diff before explicitly applying it. DEEPLOi will not run these commands on an external cluster.', steps: ['curl -fL manifest -o metrics.yaml', 'sha256sum -c metrics.yaml', 'kubectl diff -f metrics.yaml', 'kubectl apply -f metrics.yaml'] } }))
   await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/applications/plan', (route) => route.fulfill({ json: { application: 'studio', namespace: 'studio-prod', production_ready: false, components: [{ name: 'web', role: 'stateless', workload: 'Deployment', replicas: 2, scaling: { mode: 'automatic', desired_replicas: 2, min_replicas: 2, max_replicas: 8, cpu_utilization: null, memory_utilization: 75 }, resources: { requests: { memory: '256Mi' }, limits: { cpu: '1', memory: '512Mi' } }, update_behavior: 'rolling update' }], migrations: [], warnings: ['web uses a mutable image reference'], manifest_yaml: 'apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\n# ' + 'long-registry-path/'.repeat(20) } }))
   await page.route('**/api/applications/scaling', async (route) => {

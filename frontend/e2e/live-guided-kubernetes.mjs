@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { chromium, expect } from '@playwright/test'
 
 const baseURL = new URL(process.env.DEPLJ_ACCEPTANCE_BASE_URL || 'http://127.0.0.1:8084')
-assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(baseURL.hostname), 'Use a loopback DEPLj acceptance instance')
+assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(baseURL.hostname), 'Use a loopback DEEPLOi acceptance instance')
 const container = process.env.DEPLJ_GUIDED_K3S_CONTAINER || 'deplj-acceptance-k3s-1'
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20_000 })
 const labels = JSON.parse(docker('inspect', '--format', '{{json .Config.Labels}}', container))
@@ -48,7 +48,7 @@ try {
 
   try {
     const test = await api.post(`/api/clusters/${connectionId}/test`, { headers })
-    assert.equal((await test.json()).reachable, true, 'DEPLj must reach the disposable cluster')
+    assert.equal((await test.json()).reachable, true, 'DEEPLOi must reach the disposable cluster')
 
     await page.goto('/applications?deploy=true')
     await page.getByRole('link', { name: /Image on Kubernetes/ }).click()

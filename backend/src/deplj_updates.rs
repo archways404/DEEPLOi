@@ -187,7 +187,7 @@ pub(crate) fn spawn(state: AppState) {
             let delay = if recent || matches!(check(&state).await, Ok(Some(_))) {
                 Duration::from_secs(21_600)
             } else {
-                tracing::debug!("stable DEPLj release check could not complete");
+                tracing::debug!("stable DEEPLOi release check could not complete");
                 Duration::from_secs(300)
             };
             tokio::time::sleep(delay).await;

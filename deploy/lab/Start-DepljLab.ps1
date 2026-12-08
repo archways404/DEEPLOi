@@ -50,10 +50,10 @@ if ($LASTEXITCODE -ne 0) {
         'exec', '-T', 'deplj', 'docker', 'context', 'create', 'deplj-lab-remote',
         '--docker', 'host=tcp://docker:2376,ca=/certs/remote-client/ca.pem,cert=/certs/remote-client/cert.pem,key=/certs/remote-client/key.pem'
     ))
-    if ($LASTEXITCODE -ne 0) { throw 'The separate Docker context could not be created inside DEPLj.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The separate Docker context could not be created inside DEEPLOi.' }
 }
 docker @($composeArgs + @('exec', '-T', 'deplj', 'docker', '--context', 'deplj-lab-remote', 'version', '--format', '{{.Server.Version}}')) | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'DEPLj could not negotiate TLS with the separate Docker daemon.' }
+if ($LASTEXITCODE -ne 0) { throw 'DEEPLOi could not negotiate TLS with the separate Docker daemon.' }
 
 $deadline = (Get-Date).AddMinutes(5)
 do {
@@ -74,13 +74,13 @@ Write-Utf8NoBom -Path (Join-Path $artifactDir 'kubeconfig-for-host.yaml') -Lines
 
 $settings = Get-Content -LiteralPath $envFile | ConvertFrom-StringData
 Write-Host ''
-Write-Host 'Disposable DEPLj acceptance lab is ready.' -ForegroundColor Green
-Write-Host 'DEPLj:    http://localhost:8084'
+Write-Host 'Disposable DEEPLOi acceptance lab is ready.' -ForegroundColor Green
+Write-Host 'DEEPLOi:    http://localhost:8084'
 Write-Host 'Nginx UI: http://localhost:8085'
 Write-Host 'Remote Docker: private mTLS context deplj-lab-remote (no host port)'
 Write-Host 'Docker context volume: secret-bearing and disposable; it contains a copied mTLS client key'
 Write-Host "Setup token: $($settings.DEPLJ_SETUP_TOKEN)"
-Write-Host "Kubeconfig to paste into DEPLj: $artifactDir\kubeconfig-for-deplj.yaml"
+Write-Host "Kubeconfig to paste into DEEPLOi: $artifactDir\kubeconfig-for-deplj.yaml"
 Write-Host 'Remote Docker acceptance: .\deploy\lab\Invoke-RemoteDockerAcceptance.ps1'
 Write-Host 'Backup/restore acceptance: .\deploy\lab\Invoke-BackupRestoreAcceptance.ps1'
 Write-Host 'Nginx UI install secret: docker compose -f deploy/lab/compose.yaml exec nginx-ui cat /etc/nginx-ui/.install_secret'

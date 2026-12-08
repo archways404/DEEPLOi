@@ -189,7 +189,7 @@ async fn refuse_unowned_namespace(cluster_id: &str, namespace: &str) -> Result<(
         .pointer("/metadata/labels/deplj.io~1cluster-id")
         .and_then(Value::as_str);
     if managed_by != Some("deplj") || owner != Some(cluster_id) {
-        bail!("the namespace already exists without matching DEPLj ownership labels");
+        bail!("the namespace already exists without matching DEEPLOi ownership labels");
     }
     Ok(())
 }

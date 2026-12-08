@@ -13,7 +13,7 @@ const impact = {
   removed: {
     title: 'Remove local k3s container',
     confirmation: 'remove local k3s',
-    description: 'The Kubernetes API and all workloads on this cluster will go offline. DEPLj removes the k3s container and retains both data volumes, including local-path volumes, credentials, and node identity. Start recreates the container with that data.',
+    description: 'The Kubernetes API and all workloads on this cluster will go offline. DEEPLOi removes the k3s container and retains both data volumes, including local-path volumes, credentials, and node identity. Start recreates the container with that data.',
   },
 }
 
@@ -23,7 +23,7 @@ const details = {
   ready: 'The Kubernetes API is reachable and the node is Ready.',
   stopped: 'Workloads are offline. Start local k3s to resume with the retained volumes.',
   removed: 'The container is gone. Start local k3s to recreate it from the retained volumes.',
-  error: 'Check the host Docker connection, k3s image access, and available disk space. DEPLj will retry the requested action.',
+  error: 'Check the host Docker connection, k3s image access, and available disk space. DEEPLOi will retry the requested action.',
 }
 
 export function LocalK3sControls({ cluster }) {

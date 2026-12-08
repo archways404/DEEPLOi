@@ -645,7 +645,7 @@ async fn bootstrap(State(state): State<AppState>) -> ApiResult<axum::Json<Value>
     let host_address = state.effective_host_address().await;
     Ok(axum::Json(json!({
         "configured": configured > 0,
-        "product": "DEPLj",
+        "product": "DEEPLOi",
         "version": crate::VERSION,
         "demo_mode": state.config.demo_mode,
         "public_demo": state.config.public_demo,
@@ -1126,7 +1126,7 @@ async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<
             "severity":if status == "error" {"critical"} else {"warning"},
             "kind":"route",
             "title":if manual {format!("{domain}{path} needs an operator action")} else {format!("{domain}{path} is not reconciled")},
-            "summary":if manual {"The route depends on a protection step that DEPLj cannot safely automate with the available integration contract."} else {"Desired and observed ingress state do not yet agree."},
+            "summary":if manual {"The route depends on a protection step that DEEPLOi cannot safely automate with the available integration contract."} else {"Desired and observed ingress state do not yet agree."},
             "context":row.get::<String,_>("project_name"),
             "suggestion":if manual {"Open Routes, complete the guided protection step, then verify it before promotion."} else {"Preview the desired ingress change, resolve ownership or certificate errors, then reconcile again."},
             "status":status,
@@ -1213,8 +1213,8 @@ async fn issues(headers: HeaderMap, State(state): State<AppState>) -> ApiResult<
     {
         items.push(json!({
             "id":"deplj:stable-update","kind":"update","severity":"warning",
-            "title":format!("DEPLj {} is available",release.version),
-            "summary":format!("This installation runs DEPLj {}.", crate::VERSION),
+            "title":format!("DEEPLOi {} is available",release.version),
+            "summary":format!("This installation runs DEEPLOi {}.", crate::VERSION),
             "context":"Installation","suggestion":"Review the release notes and backup before requesting the update.",
             "status":"warning","occurred_at":release.checked_at,"href":"/settings#deplj-updates"
         }));
@@ -1803,7 +1803,7 @@ async fn managed_host_status(
             Ok(result) => json!({"available":true,"helper":result}),
             Err(_) => json!({
                 "available":false,
-                "detail":"The DEPLj Full host helper is not reachable. Connect mode remains available."
+                "detail":"The DEEPLOi Full host helper is not reachable. Connect mode remains available."
             }),
         },
     ))
@@ -1988,7 +1988,7 @@ async fn require_managed_namespace_target(
         .ok_or_else(|| ApiError::not_found("Cluster not found"))?;
     if row.get::<String, _>("ownership_class") != "managed" {
         return Err(ApiError::conflict(
-            "Namespace grants are available only for DEPLj-managed clusters",
+            "Namespace grants are available only for DEEPLOi-managed clusters",
         ));
     }
     if row.get::<String, _>("status") != "connected"
@@ -2053,7 +2053,7 @@ async fn plan_namespace_grant(
         .ok_or_else(|| anyhow::anyhow!("namespace grant plan omitted manifest_sha256"))?;
     if plan_id != expected.plan_id || manifest_sha256 != expected.manifest_sha256 {
         return Err(ApiError::conflict(
-            "Update the host helper to the same version as the DEPLj control plane",
+            "Update the host helper to the same version as the DEEPLOi control plane",
         ));
     }
     let already_applied = has_applied_namespace_grant(&state.db, &cluster_id, &namespace).await?;
@@ -2384,7 +2384,7 @@ fn build_metrics_server_plan(
         return json!({
             "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":ownership,"distribution":distribution,
             "kubernetes_version":kubernetes_version,"compatible":false,"requires_explicit_action":true,
-            "detail":match minor { Some(value) => format!("Kubernetes 1.{value} is outside DEPLj's reviewed Metrics Server compatibility range"), None => "Test the cluster connection so DEPLj can select a compatible Metrics Server release".into() },
+            "detail":match minor { Some(value) => format!("Kubernetes 1.{value} is outside DEEPLOi's reviewed Metrics Server compatibility range"), None => "Test the cluster connection so DEEPLOi can select a compatible Metrics Server release".into() },
             "steps":[]
         });
     };
@@ -2404,7 +2404,7 @@ fn build_metrics_server_plan(
         "cluster_id":cluster_id,"cluster_name":cluster_name,"provider":provider,"ownership":ownership,"distribution":distribution,
         "kubernetes_version":kubernetes_version,"compatible":true,"requires_explicit_action":true,
         "release":{"version":version,"manifest_url":manifest_url,"sha256":checksum,"file":file},
-        "detail":"Review the upstream manifest and kubectl diff before explicitly applying it. DEPLj will not run these commands on an external cluster.",
+        "detail":"Review the upstream manifest and kubectl diff before explicitly applying it. DEEPLOi will not run these commands on an external cluster.",
         "steps":commands
     })
 }
@@ -5923,7 +5923,7 @@ async fn docker_capacity(
     let remote = snapshots;
     let mut items = vec![json!({
         "id":"local",
-        "name":"This DEPLj host",
+        "name":"This DEEPLOi host",
         "context_name":null,
         "advertised_address":state.effective_host_address().await,
         "status":if local.get("available").and_then(Value::as_bool).unwrap_or(false){"connected"}else{"unavailable"},
@@ -6657,7 +6657,7 @@ async fn project_xray(
             .and_then(|value| value["kind"].as_str().map(ToOwned::to_owned))
             .unwrap_or_else(|| "unconfigured".into())
         ),
-        "DEPLj control plane",
+        "DEEPLOi control plane",
         json!({"slug":project.get::<String,_>("slug"),"updated_at":project.get::<String,_>("updated_at")}),
         Some(&format!("/projects/{project_id}")),
     ));
@@ -6676,7 +6676,7 @@ async fn project_xray(
             )
         } else {
             row.get::<Option<String>, _>("destination_name")
-                .unwrap_or_else(|| "This DEPLj host".into())
+                .unwrap_or_else(|| "This DEEPLOi host".into())
         };
         nodes.push(xray_node(
             &node_id,
@@ -6743,7 +6743,7 @@ async fn project_xray(
                 row.get::<String, _>("cluster_name"),
                 row.get::<String, _>("namespace")
             ),
-            "DEPLj server-side apply",
+            "DEEPLOi server-side apply",
             json!({
                 "cluster_id":row.get::<String,_>("cluster_id"),
                 "namespace":row.get::<String,_>("namespace"),
@@ -6862,9 +6862,9 @@ async fn project_xray(
                 "{} · {}",
                 row.get::<String, _>("engine"),
                 row.get::<Option<String>, _>("destination_name")
-                    .unwrap_or_else(|| "This DEPLj host".into())
+                    .unwrap_or_else(|| "This DEEPLOi host".into())
             ),
-            "DEPLj managed runtime",
+            "DEEPLOi managed runtime",
             json!({"active":row.get::<i64,_>("active")!=0,"candidate":row.get::<i64,_>("candidate")!=0,"observed":observed,"updated_at":row.get::<String,_>("updated_at")}),
             Some(&format!("/deployments?focus={deployment_id}")),
         ));
@@ -7007,7 +7007,7 @@ async fn project_xray(
             &status,
             "delivery",
             &format!("Attempt {} of {}", row.get::<i64, _>("attempts"), row.get::<i64, _>("max_attempts")),
-            "DEPLj worker queue",
+            "DEEPLOi worker queue",
             json!({"error":row.get::<Option<String>,_>("error_message"),"updated_at":row.get::<String,_>("updated_at")}),
             Some("/activity"),
         ));
@@ -10029,7 +10029,7 @@ fn voidauth_manual_action(domain: &str, path: &str, groups: &[String]) -> Value 
             "Apply the requested group policy and connect the rule to the Nginx route.",
             "Verify an anonymous request is challenged and an allowed user reaches the upstream."
         ],
-        "verification":"DEPLj keeps this route blocked until a supported machine-authentication contract can verify the result."
+        "verification":"DEEPLOi keeps this route blocked until a supported machine-authentication contract can verify the result."
     })
 }
 
@@ -10347,7 +10347,7 @@ async fn list_deployments(
         "updated_at":row.get::<String,_>("updated_at"),"commit_sha":row.get::<String,_>("commit_sha"),
         "project_id":row.get::<String,_>("project_id"),"project_name":row.get::<String,_>("project_name"),
         "environment_id":row.get::<String,_>("environment_id"),"environment_name":row.get::<String,_>("environment_name"),
-        "docker_destination_id":row.get::<Option<String>,_>("docker_destination_id"),"docker_destination_name":row.get::<Option<String>,_>("docker_destination_name").unwrap_or_else(||"This DEPLj host".into()),
+        "docker_destination_id":row.get::<Option<String>,_>("docker_destination_id"),"docker_destination_name":row.get::<Option<String>,_>("docker_destination_name").unwrap_or_else(||"This DEEPLOi host".into()),
         "service_count":row.get::<i64,_>("service_count"),
     })).collect::<Vec<_>>();
     Ok(axum::Json(json!({"items":items})))
@@ -10384,7 +10384,7 @@ async fn get_deployment(
         "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at"),
         "commit_sha":row.get::<String,_>("commit_sha"),"project_name":row.get::<String,_>("project_name"),"environment_name":row.get::<String,_>("environment_name"),
         "docker_destination_id":row.get::<Option<String>,_>("docker_destination_id"),
-        "docker_destination_name":row.get::<Option<String>,_>("docker_destination_name").unwrap_or_else(||"This DEPLj host".into())
+        "docker_destination_name":row.get::<Option<String>,_>("docker_destination_name").unwrap_or_else(||"This DEEPLOi host".into())
     },"services":services,"health_checks":checks})))
 }
 

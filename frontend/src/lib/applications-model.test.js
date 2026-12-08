@@ -38,7 +38,7 @@ describe('application inventory', () => {
     expect(summarizeApplications(items).attention).toBe(1)
   })
 
-  it('does not duplicate a discovered workload already owned by a DEPLj manifest', () => {
+  it('does not duplicate a discovered workload already owned by a DEEPLOi manifest', () => {
     const cluster = { id: 'c1', name: 'Edge' }
     const items = buildApplicationInventory({
       clusterApplications: [{ cluster, application: { id: 'a1', application: 'catalog', namespace: 'store-prod', status: 'ready', components: [{ name: 'catalog' }] } }],

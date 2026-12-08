@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to DEPLj. Bug reports, feature proposals, documentation,
+Thanks for contributing to DEEPLOi. Bug reports, feature proposals, documentation,
 and code changes are welcome.
 
 ## Report a bug or propose a change
