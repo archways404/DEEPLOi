@@ -1714,7 +1714,8 @@ test('multiple GitHub accounts can be saved and a private repository attached to
 
 test('a digest-pinned OCI image can be imported without a Git repository', async ({ page }) => {
   await mockDashboard(page)
-  const digest = 'a'.repeat(64)
+  const digest = 'b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e'
+  const image = `ghcr.io/acme/payments@sha256:${digest}`
   let projectPayload
   await page.route('**/api/projects', async (route) => {
     if (route.request().method() === 'POST') {
@@ -1726,21 +1727,34 @@ test('a digest-pinned OCI image can be imported without a Git repository', async
   await page.route('**/api/projects/project-oci-1/environments', async (route) => {
     await route.fulfill({ json: { items: [] } })
   })
-  await page.route('**/api/projects/project-oci-1', (route) => route.fulfill({ json: { id: 'project-oci-1', name: 'Payments', status: 'configured', repository: { provider: 'oci', owner: 'registry', name: 'ghcr.io/acme/payments' }, source_strategy: { kind: 'image', image: `ghcr.io/acme/payments@sha256:${digest}`, runtime_port: 8080 } } }))
+  await page.route('**/api/projects/project-oci-1', (route) => route.fulfill({ json: { id: 'project-oci-1', name: 'Payments', status: 'configured', repository: { provider: 'oci', owner: 'registry', name: 'ghcr.io/acme/payments' }, source_strategy: { kind: 'image', image, runtime_port: 8080 } } }))
 
   await page.goto('/projects/import?strategy=image')
   await page.getByLabel('Project name').fill('Payments')
-  await page.getByLabel('OCI image with sha256 digest').fill(`ghcr.io/acme/payments@sha256:${digest}`)
+  await page.getByLabel('OCI image with sha256 digest').fill(image)
   await page.getByRole('button', { name: /Continue/ }).click()
   await page.getByLabel('Container port').fill('8080')
   await page.getByRole('button', { name: /Continue/ }).click()
   await page.getByRole('button', { name: /Continue/ }).click()
+  await expect(page.getByRole('heading', { name: 'Review import' })).toBeVisible()
+  const reference = page.getByText(image, { exact: true })
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(reference).toBeVisible()
+    const overflows = await reference.evaluate((element) => {
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      const bounds = element.getBoundingClientRect()
+      return [...range.getClientRects()].some((line) => line.right > bounds.right + 1)
+    })
+    expect(overflows, `Image digest wraps within its review card at ${width}px`).toBe(false)
+  }
   await page.getByRole('button', { name: /Import source/ }).click()
 
   await expect.poll(() => projectPayload?.source_strategy?.kind).toBe('image')
   expect(projectPayload.initial_environment.trigger_mode).toBe('manual')
   expect(projectPayload.repository.provider).toBe('oci')
-  expect(projectPayload.repository.clone_url).toBe(`oci://ghcr.io/acme/payments@sha256:${digest}`)
+  expect(projectPayload.repository.clone_url).toBe(`oci://${image}`)
 })
 
 test('first-run setup accepts a valid origin and deployment address', async ({ page }) => {
