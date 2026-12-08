@@ -1,5 +1,9 @@
 import { expect, test } from './fixtures'
 
+const longReleaseRef = `refs/heads/feature/${'revision'.repeat(16)}`
+const longClusterEndpoint = `https://${'cluster'.repeat(8)}.example.test:6443`
+const longComponentName = 'worker'.repeat(8)
+
 const routes = [
   ['/applications', 'heading', 'Traffic destinations'],
   ['/destinations', 'heading', 'This DEEPLOi host', 3],
@@ -79,7 +83,7 @@ test.beforeEach(async ({ page }) => {
     },
   }] } }))
   await page.route('**/api/releases/release-1', (route) => route.fulfill({ json: {
-    release: { id: 'release-1', commit_sha: '0123456789abcdef0123456789abcdef01234567', ref_name: 'main', actor: 'owner', trigger_kind: 'manual', status: 'failed', error_category: 'build_failed', error_message: 'The production build exited with status 1.', environment_name: 'Production', created_at: '2026-11-24T10:00:00Z', started_at: '2026-11-24T10:00:00Z', finished_at: '2026-11-24T10:00:13Z' },
+    release: { id: 'release-1', commit_sha: '0123456789abcdef0123456789abcdef01234567', ref_name: longReleaseRef, actor: 'owner', trigger_kind: 'manual', status: 'failed', error_category: 'build_failed', error_message: 'The production build exited with status 1.', environment_name: 'Production', created_at: '2026-11-24T10:00:00Z', started_at: '2026-11-24T10:00:00Z', finished_at: '2026-11-24T10:00:13Z' },
     events: [{ id: 1, to_status: 'building', message: 'Building container image', created_at: '2026-11-24T10:00:04Z' }, { id: 2, to_status: 'failed', message: 'Build command failed', created_at: '2026-11-24T10:00:13Z' }],
     jobs: [{ id: 'job-1', job_type: 'release.pipeline', status: 'failed', attempts: 1, max_attempts: 3 }],
     job_events: [{ id: 1, stage: 'build', level: 'error', event_type: 'process_output', message: 'npm ERR! TypeScript compilation failed', metadata: { program: 'npm', stream: 'stderr', exit_code: 1 }, created_at: '2026-11-24T10:00:12Z' }],
@@ -94,7 +98,7 @@ test.beforeEach(async ({ page }) => {
   } }))
   await page.route('**/api/routes', (route) => route.fulfill({ json: { items: [{ id: 'route-1', domain: 'app.example.test', path: '/', tls_mode: 'managed', protection_mode: 'public', project_name: 'Launchpad', status: 'active' }] } }))
   await page.route('**/api/traffic', (route) => route.fulfill({ json: { in_flight: 0, total_requests: 20, recent: [{ id: 'one', duration_ms: 4.2 }, { id: 'two', duration_ms: 5.4 }] } }))
-  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters', (route) => route.fulfill({ json: { items: [{ id: 'cluster-1', name: 'Edge k3s', provider: 'k3s', status: 'connected', server_url: longClusterEndpoint, kubernetes_version: 'v1.32.3+k3s1', node_count: 3, default_namespace: 'deplj-system', last_checked_at: new Date().toISOString() }] } }))
   await page.route('**/api/clusters/cluster-1/overview?**', (route) => route.fulfill({ json: {
     observed_at: new Date().toISOString(),
     summary: { nodes: { total: 3, ready: 3 }, pods: { total: 12, ready: 12, warning: 0 }, deployments: { total: 4, ready: 4 }, statefulsets: 1, daemonsets: 1, services: 5, jobs: 2 },
@@ -117,7 +121,7 @@ test.beforeEach(async ({ page }) => {
       ],
     },
   } }))
-  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'launchpad', namespace: 'launchpad-prod', manifest_hash: 'abc123def456', components: [{ name: 'web' }, { name: 'api' }], migrations: ['launchpad-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
+  await page.route('**/api/clusters/cluster-1/applications', (route) => route.fulfill({ json: { items: [{ id: 'app-1', application: 'launchpad', namespace: 'launchpad-prod', manifest_hash: 'abc123def456', components: [{ name: 'web' }, { name: longComponentName }], migrations: ['launchpad-schema'], observed_state: { ready: true }, status: 'ready', applied_at: new Date().toISOString() }] } }))
 })
 
 for (const [route, role, name, level] of routes) {
@@ -204,6 +208,30 @@ for (const [route, role, name, level] of routes) {
     }
   })
 }
+
+async function expectTextToFit(locator) {
+  await expect(locator).toBeVisible()
+  expect(await locator.evaluate((element) => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    const rightEdge = Math.min(element.parentElement.getBoundingClientRect().right, window.innerWidth)
+    return [...range.getClientRects()].every((rect) => rect.right <= rightEdge + 1)
+  })).toBe(true)
+}
+
+test('release identity shows a long branch reference within the card on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.goto('/projects/project-1/releases/release-1')
+  await expectTextToFit(page.getByText(longReleaseRef, { exact: true }))
+})
+
+test('Kubernetes connection details and component names fit a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.goto('/clusters')
+  await page.getByText('Connection details', { exact: true }).click()
+  await expectTextToFit(page.getByText(longClusterEndpoint, { exact: true }))
+  await expectTextToFit(page.getByText(longComponentName, { exact: true }))
+})
 
 test('deployment terminal is keyboard operable and restores focus', async ({ page }) => {
   await page.goto('/deployments')

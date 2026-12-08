@@ -4,9 +4,13 @@ All notable changes are documented here. DEEPLOi uses semantic versioning once a
 
 ## Unreleased
 
-- Renamed DEPLj to DEEPLOi across the console, docs, and packaging metadata. Existing installations can update in place with their current configuration and data.
+## 4.4.0
 
-## Unreleased
+- Renamed DEPLj to DEEPLOi in the console, setup flow, documentation, and GitHub repository. The old repository URL redirects, and existing installations keep using the same container image, environment variables, and volumes.
+- Brought projects, recent releases, and runtime health forward on Overview. Simplified the console header and added motion to deployment and preview progress with reduced-motion support.
+- Opened the public workspace on the regular deployment overview. Visitors can explore release history, logs, project relationships, and Kubernetes topology with read-only access. Guided simulations are available under **Guided walkthroughs**.
+- Refreshed the README video with a local Docker deployment from project setup through promotion and logs, followed by inspection of a populated workspace.
+- Kept long image digests, branch references, cluster endpoints, and Kubernetes component names readable on narrow screens.
 
 ## 4.3.0
 

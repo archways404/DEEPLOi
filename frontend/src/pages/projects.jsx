@@ -1810,7 +1810,7 @@ export function ReleaseDetailPage() {
               </div>
               <div>
                 <dt className="text-xs text-muted">Reference</dt>
-                <dd className="mt-1 font-mono">{release.ref_name}</dd>
+                <dd className="mt-1 wrap-anywhere font-mono">{release.ref_name}</dd>
               </div>
               <div>
                 <dt className="text-xs text-muted">Created</dt>
