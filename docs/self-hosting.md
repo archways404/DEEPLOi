@@ -13,11 +13,12 @@ Connect runs on a Docker host and can use the local engine, a configured remote 
 
 To try DEEPLOi with its own Docker engine and k3s cluster, use the [bundled runtime preview](bundled-runtimes.md).
 
-The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj`. Set `DEPLJ_IMAGE` to the release channel, version, or digest you want to run.
+The [release workflow](../.github/workflows/release.yml) publishes Linux AMD64 and ARM64 images to `ghcr.io/archways404/deplj` and mirrors stable releases to `ghcr.io/archways404/deeploi`. Set `DEPLJ_IMAGE` to the channel, version, or digest you want to run.
 
 | Reference | Use |
 | --- | --- |
-| `ghcr.io/archways404/deplj:latest` | Follow stable releases promoted to `main`. The existing `:main` alias follows the same channel. |
+| `ghcr.io/archways404/deeploi:latest` | Follow stable releases. Use `ghcr.io/archways404/deplj:latest` if the renamed package is still being set up. Both publish the same stable image digest. |
+| `ghcr.io/archways404/deeploi:<version>` | Pin a mirrored stable release. Older releases, preview builds, and release candidates are available through the original package. |
 | `ghcr.io/archways404/deplj:dev` | Follow manually published preview builds from `dev`. Use a separate stack and data volumes to try them. [Publish a preview](release-checklist.md). |
 | `ghcr.io/archways404/deplj:<version>` | Install a specific published build, such as `1.0.0`, `1.1.0-rc.1`, or `1.0.0-dev.42`. |
 | `ghcr.io/archways404/deplj@sha256:<digest>` | Pin a specific build. Copy the reference from the GitHub Actions run summary. |
@@ -31,7 +32,7 @@ For private packages, authenticate to `ghcr.io` with a GitHub account that has p
 1. Use the repository’s [Compose stack](../compose.yaml). Set the image and installation settings in the shell or your Compose `.env` file.
 
    ```sh
-   export DEPLJ_IMAGE=ghcr.io/archways404/deplj:latest
+   export DEPLJ_IMAGE=ghcr.io/archways404/deeploi:latest
    export DEPLJ_PUBLIC_URL=https://deploy.example.com
    export DEPLJ_HOST_ADDRESS=192.168.1.10
    ```
@@ -137,7 +138,7 @@ Open **Kubernetes → Connect cluster** and supply an HTTPS kubeconfig with an e
 
 DEEPLOi is the new name for DEPLj. Existing installations can update in place.
 Keep the same Compose or Portainer stack name, persistent volumes, and master key.
-Continue using `ghcr.io/archways404/deplj` and your existing `DEPLJ_*` environment variables.
+You can keep pulling `ghcr.io/archways404/deplj:latest` or switch `DEPLJ_IMAGE` to `ghcr.io/archways404/deeploi:latest`. Keep your existing `DEPLJ_*` environment variables.
 The native service names, Kubernetes manifest file (`deplj.yaml`), resource ownership labels,
 and GitHub preview check name (`DEPLj Kubernetes preview`) retain their original identifiers.
 

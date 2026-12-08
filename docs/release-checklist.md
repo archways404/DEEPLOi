@@ -63,11 +63,18 @@ Record public DNS and public certificate validation separately.
 
 - [ ] Verify the GitHub release version and published OCI index digest.
   Confirm the manifest includes Linux AMD64 and ARM64, and `:latest` points
-  to the intended stable build.
+  to the intended stable build in both `ghcr.io/archways404/deeploi` and
+  `ghcr.io/archways404/deplj`.
 - [ ] Pull the exact stable tag on a clean host. Repeat owner claim, the sample
   deploy, and the affected live checks. Record the exact digest tested.
 - [ ] Update the public demo from the stable image and check the simulated
   sample walkthrough. Publish the release summary in Changerawr when ready.
+
+### Set up or retry the renamed GHCR package
+
+The **Release image** workflow mirrors the current stable release after publishing it to the original package. To copy an existing stable release, select **Run workflow** on a branch containing the mirror job (`dev` or `main`) and enable **Copy the published stable image to deeploi without rebuilding**.
+
+On the first run, open the new `deeploi` container package’s settings and set its visibility to **Public**. GHCR creates packages as private by default. From a host with no GHCR credentials, inspect or pull `ghcr.io/archways404/deeploi:latest` and check its digest against `ghcr.io/archways404/deplj:latest` before using the new name in public stacks.
 
 Historical evidence lives in the [v1.0.0 checklist](v1-release-checklist.md)
 and [v2.0.0 release guide](v2-release.md).

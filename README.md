@@ -71,7 +71,7 @@ volumes:
 Under **Environment variables**, enter these values or save them to a private `.env` file and choose **Load variables from .env file**. Replace the example URL and IPv4 with the console URL and Docker host address you actually use. [Download the environment template](deploy/portainer/.env.example).
 
 ```dotenv
-DEPLJ_IMAGE=ghcr.io/archways404/deplj:latest
+DEPLJ_IMAGE=ghcr.io/archways404/deeploi:latest
 DEPLJ_PUBLIC_URL=https://deploy.example.com
 DEPLJ_HOST_ADDRESS=192.168.1.10
 DEPLJ_MASTER_KEY=
@@ -88,7 +88,7 @@ Fill in `DEPLJ_MASTER_KEY` with the output of `openssl rand -base64 32` and `DEP
 
 Deploy the stack and route your HTTPS reverse proxy to the published host port, which defaults to `8080`. Set `DEPLJ_PUBLISH_PORT` to change it. Open your configured URL and enter the setup token to create the owner account.
 
-The image supports Linux AMD64 and ARM64. Use `:latest` for stable releases or `:dev` for development builds. Each build also has an exact tag, such as `:1.0.0` or `:1.0.0-dev.42`. To update a floating tag in Portainer, enable image re-pulling when redeploying. [Image tags and installation options](docs/self-hosting.md#choose-an-image).
+The image supports Linux AMD64 and ARM64. If the renamed package is still being set up, use `ghcr.io/archways404/deplj:latest` for stable releases. Development builds are available at `ghcr.io/archways404/deplj:dev`. To update a floating tag in Portainer, enable image re-pulling when redeploying. [Image tags and installation options](docs/self-hosting.md#choose-an-image).
 
 Once you can sign in, choose **Overview → Try a sample app** to deploy a pinned Nginx image and open its welcome page. The [first deployment guide](docs/first-deployment.md) also covers using your own repository or image.
 

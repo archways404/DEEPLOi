@@ -2,6 +2,11 @@ name: Release image
 
 on:
   workflow_dispatch:
+    inputs:
+      mirror_stable:
+        description: Copy the published stable image to deeploi without rebuilding
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags:
@@ -26,7 +31,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev'
+    if: github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/dev' && !inputs.mirror_stable)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -307,3 +312,32 @@ jobs:
               --title "$TAG" --latest --generate-notes \
               --notes "Container image: \`$IMAGE@$DIGEST\`"
           fi
+
+  mirror-stable:
+    needs: github-release
+    if: >-
+      ${{ !cancelled() && github.repository_id == '1467560564' &&
+      ((github.ref == 'refs/heads/main' && needs.github-release.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.mirror_stable &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) }}
+    concurrency:
+      group: ghcr-deeploi-stable
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Mirror the published stable release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          bash deploy/mirror-stable-image.sh "$PUBLISHED_IMAGE" ghcr.io/archways404/deeploi "${tag#v}"

@@ -4,6 +4,8 @@ All notable changes are documented here. DEEPLOi uses semantic versioning once a
 
 ## Unreleased
 
+- Publish stable images to both `ghcr.io/archways404/deeploi` and `ghcr.io/archways404/deplj` at the same digest, so existing stacks can keep pulling the original image name.
+
 ## 4.4.0
 
 - Renamed DEPLj to DEEPLOi in the console, setup flow, documentation, and GitHub repository. The old repository URL redirects, and existing installations keep using the same container image, environment variables, and volumes.
