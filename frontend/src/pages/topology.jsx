@@ -46,11 +46,11 @@ export function TopologyPage() {
         <h1 className="text-4xl font-semibold tracking-[-0.045em] sm:text-5xl">Topology</h1>
         <p className="mt-3 max-w-[70ch] text-sm leading-6 text-muted">Follow traffic from an ingress to a service, workload, pod, and its data dependencies. Start with the health signal; open Kubernetes detail only when you need it.</p>
       </div>
-      <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 py-2 text-xs text-muted"><span className="size-2 rounded-full bg-success" aria-hidden="true" /><span>{bootstrap?.public_demo ? 'Simulated snapshot' : 'Live snapshot'}</span><span className="font-mono">{overview.data?.observed_at ? formatTime(overview.data.observed_at) : 'connecting'}</span></div>
+      <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 py-2 text-xs text-muted"><span className="size-2 rounded-full bg-success" aria-hidden="true" /><span>{bootstrap?.public_demo ? 'Recorded snapshot' : 'Live snapshot'}</span><span className="font-mono">{overview.data?.observed_at ? formatTime(overview.data.observed_at) : 'connecting'}</span></div>
     </header>
 
     {bootstrap?.public_demo && <Link className="inline-flex min-h-10 items-center text-sm font-semibold text-accent underline"
-      to="/topology?cluster=demo-cluster-edge&namespace=orbit-prod&focus=orbit-prod%2FIngress%2Forbit">Diagnose the simulated Orbit route</Link>}
+      to="/topology?cluster=demo-cluster-edge&namespace=orbit-prod&focus=orbit-prod%2FIngress%2Forbit">Inspect the Orbit ingress</Link>}
 
     <Card tone="raised" className="grid gap-4 p-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(15rem,0.65fr)_minmax(0,1fr)_auto] xl:items-end">
       <SelectField label="Cluster" value={selectedId} onChange={(id) => setSearchParams({ cluster: id })} options={clusters.map((item) => ({ value: item.id, label: item.name, detail: `${item.ownership_class || 'external'} · ${item.distribution || 'generic'} · ${item.kubernetes_version || 'version unknown'}` }))} />
