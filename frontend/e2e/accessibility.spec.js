@@ -2,7 +2,7 @@ import { expect, test } from './fixtures'
 
 const routes = [
   ['/applications', 'heading', 'Traffic destinations'],
-  ['/destinations', 'heading', 'This DEPLj host', 3],
+  ['/destinations', 'heading', 'This DEEPLOi host', 3],
   ['/clusters', 'heading', '12 of 12 pods are ready'],
   ['/topology', 'button', 'List'],
   ['/issues', 'heading', 'app.example.test needs an operator action'],
@@ -15,7 +15,7 @@ const routes = [
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/events', (route) => route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n\n' }))
   await page.route('**/api/environments', (route) => route.fulfill({ json: { items: [] } }))
-  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEPLj', version: '1.0.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
+  await page.route('**/api/bootstrap', (route) => route.fulfill({ json: { configured: true, product: 'DEEPLOi', version: '1.0.0', public_url: 'https://deploy.example.test', defaults: { host_address: '192.0.2.10', port_start: 22000, port_end: 22999 } } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { user: { id: 'owner-1', username: 'owner', role: 'owner' }, csrf_token: 'test-csrf' } }))
   await page.route('**/api/diagnostics', (route) => route.fulfill({ json: {
     ready: true,
@@ -35,7 +35,7 @@ test.beforeEach(async ({ page }) => {
   } }))
   await page.route('**/api/deployments', (route) => route.fulfill({ json: { items: [{ id: 'deployment-1', project_name: 'Launchpad', environment_name: 'production', status: 'active', active: true, commit_sha: '0123456789abcdef', engine: 'docker', service_count: 2 }] } }))
   await page.route('**/api/docker-destinations', (route) => route.fulfill({ json: { items: [] } }))
-  await page.route('**/api/docker-capacity', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{ id: 'local', name: 'This DEPLj host', context_name: null, advertised_address: '192.0.2.10', status: 'connected', metrics: { available: true, summary: { container_count: 2, cpu_percent: 18.6, memory_used_bytes: 536_870_912, network_rx_bytes: 12_000_000, network_tx_bytes: 4_000_000, block_read_bytes: 8_000_000, block_write_bytes: 24_000_000, pids: 31 }, storage: [{ type: 'Images', size_bytes: 2_400_000_000 }], items: [{ name: 'launchpad-web', cpu_percent: 8.2, memory_percent: 28 }] } }] } }))
+  await page.route('**/api/docker-capacity', (route) => route.fulfill({ json: { observed_at: new Date().toISOString(), items: [{ id: 'local', name: 'This DEEPLOi host', context_name: null, advertised_address: '192.0.2.10', status: 'connected', metrics: { available: true, summary: { container_count: 2, cpu_percent: 18.6, memory_used_bytes: 536_870_912, network_rx_bytes: 12_000_000, network_tx_bytes: 4_000_000, block_read_bytes: 8_000_000, block_write_bytes: 24_000_000, pids: 31 }, storage: [{ type: 'Images', size_bytes: 2_400_000_000 }], items: [{ name: 'launchpad-web', cpu_percent: 8.2, memory_percent: 28 }] } }] } }))
   await page.route('**/api/jobs', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/api/issues', (route) => route.fulfill({ json: { generated_at: new Date().toISOString(), score: 72, counts: { critical: 1, warning: 1, total: 2 }, items: [
     { id: 'release:one', severity: 'critical', kind: 'release', title: 'Launchpad release failed', summary: 'The candidate did not pass readiness.', context: 'Production environment', suggestion: 'Inspect the release timeline and runtime output before retrying.', status: 'failed', occurred_at: new Date().toISOString(), href: '/projects/project-1/releases/release-1' },
@@ -50,9 +50,9 @@ test.beforeEach(async ({ page }) => {
     summary: { health: 'healthy', healthy_resources: 4, attention_resources: 0, environments: 1, active_deployments: 0, services: 0, routes: 0, secret_bindings: 0, kubernetes_applications: 1 },
     nodes: [
       { id: 'repository:one', kind: 'Repository', name: 'northstar/launchpad', status: 'healthy', lane: 'source', detail: 'github · main', owner: 'Project source', metadata: { private: true } },
-      { id: 'project:project-1', kind: 'Project', name: 'Launchpad', status: 'active', lane: 'source', detail: 'dockerfile source strategy', owner: 'DEPLj control plane', metadata: { slug: 'launchpad' } },
+      { id: 'project:project-1', kind: 'Project', name: 'Launchpad', status: 'active', lane: 'source', detail: 'dockerfile source strategy', owner: 'DEEPLOi control plane', metadata: { slug: 'launchpad' } },
       { id: 'environment:one', kind: 'Environment', name: 'Production', status: 'configured', lane: 'delivery', detail: 'main → Edge k3s / launchpad-prod', owner: 'Project release policy', metadata: { runtime_engine: 'kubernetes' } },
-      { id: 'kubernetes-application:one', kind: 'Kubernetes application', name: 'launchpad', status: 'ready', lane: 'runtime', detail: 'Edge k3s / launchpad-prod', owner: 'DEPLj server-side apply', metadata: { drift: 'clear' }, href: '/projects/project-1#kubernetes-runtime' },
+      { id: 'kubernetes-application:one', kind: 'Kubernetes application', name: 'launchpad', status: 'ready', lane: 'runtime', detail: 'Edge k3s / launchpad-prod', owner: 'DEEPLOi server-side apply', metadata: { drift: 'clear' }, href: '/projects/project-1#kubernetes-runtime' },
     ],
     edges: [
       { id: 'repo-project', source: 'repository:one', target: 'project:project-1', relationship: 'sources' },

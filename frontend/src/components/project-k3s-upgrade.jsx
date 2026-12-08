@@ -59,7 +59,7 @@ export function ProjectK3sUpgrade({ path, data, onChange, running, disabled }) {
       title={rollback ? 'Roll back this project k3s cluster?' : 'Upgrade this project k3s cluster?'}
       description={rollback
         ? 'This restores Kubernetes state and default local-path volume data from before the upgrade. Workloads will be interrupted.'
-        : 'This stops the project cluster while DEPLj creates a recovery copy and verifies the upgraded cluster.'}
+        : 'This stops the project cluster while DEEPLOi creates a recovery copy and verifies the upgraded cluster.'}
       destructive actions={<>
         <Button variant="secondary" disabled={change.isPending} onClick={close}>Cancel</Button>
         <Button variant="danger" loading={change.isPending} disabled={!confirmed}
@@ -70,8 +70,8 @@ export function ProjectK3sUpgrade({ path, data, onChange, running, disabled }) {
         <p>Target image <code className="block break-all">{review.request.target}</code></p>
         {rollback ? <>
           <p>Restore point <strong>{formatTime(review.backup.created_at)}</strong></p>
-          <p>Changes made after this restore point will be removed from the live cluster. DEPLj saves an encrypted copy of the current cluster before it switches over.</p>
-          <p>External storage and DEPLj’s release history keep their current state. Verify and reconcile applications after rollback.</p>
+          <p>Changes made after this restore point will be removed from the live cluster. DEEPLOi saves an encrypted copy of the current cluster before it switches over.</p>
+          <p>External storage and DEEPLOi’s release history keep their current state. Verify and reconcile applications after rollback.</p>
         </> : <p>Keep enough disk space for the encrypted recovery copy and the staged volumes. Back up external storage separately.</p>}
         <label className="flex min-h-10 items-center gap-2 text-sm text-foreground">
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />

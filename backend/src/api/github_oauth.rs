@@ -34,7 +34,7 @@ impl Settings {
                 client_id,
                 client_secret: client_secret.into(),
             })),
-            _ => anyhow::bail!("Configure both DEPLj GitHub OAuth variables."),
+            _ => anyhow::bail!("Configure both DEEPLOi GitHub OAuth variables."),
         }
     }
 }
@@ -252,7 +252,7 @@ async fn provider_post<T: serde::de::DeserializeOwned>(
     form: &[(&str, &str)],
 ) -> Result<T> {
     reqwest::Client::builder()
-        .user_agent(concat!("DEPLj/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("DEEPLOi/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?

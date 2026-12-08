@@ -26,7 +26,7 @@ export function GitHubDeviceDialog({ flow, onClose }) {
   return <Dialog
     open
     title="Connect GitHub with a code"
-    description="Open GitHub and enter the code shown here to authorize this DEPLj instance."
+    description="Open GitHub and enter the code shown here to authorize this DEEPLOi instance."
     onClose={onClose}
     actions={<Button variant="secondary" onClick={onClose}>{pending ? 'Cancel' : 'Done'}</Button>}
   >

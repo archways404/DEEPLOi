@@ -1,4 +1,4 @@
-# Recover the DEPLj control plane
+# Recover the DEEPLOi control plane
 
 Use the recovery tool on the Linux Docker host for the SQLite control plane in a
 Docker Compose or Portainer installation. It takes an online SQLite snapshot
@@ -16,7 +16,7 @@ recovery procedures. Record the original stack name and actual volume names.
 - Install Python 3.11 or later, [age](https://github.com/FiloSottile/age), and
   [rclone](https://rclone.org/) for off-host uploads. Give the backup account
   read access to the database directory, including SQLite WAL files, and to
-  your saved stack configuration. The verifier runs the DEPLj binary from a
+  your saved stack configuration. The verifier runs the DEEPLOi binary from a
   trusted image using Docker.
 - On a separate recovery machine, run `age-keygen -o recovery.agekey`, then
   `age-keygen -y recovery.agekey > recovery.recipients`. Copy only
@@ -33,7 +33,7 @@ recovery procedures. Record the original stack name and actual volume names.
 
 ## Schedule an encrypted off-host copy
 
-Set `DEPLJ_RECOVERY_IMAGE` to your installed DEPLj image tag or digest from a
+Set `DEPLJ_RECOVERY_IMAGE` to your installed DEEPLOi image tag or digest from a
 release that includes `verify-recovery`. Configure an rclone remote named
 `backups` or substitute your own. Create private scratch and archive
 directories beforehand. Save the following in a script and run it from your
@@ -73,5 +73,5 @@ To recover, run the same command with `restore` in place of `drill` and add
 Review the recovered stack files, stop the old installation, and seed a clean
 data volume with `deplj.db` following the [offline restore guide](self-hosting.md#backup-upgrade-and-restore).
 Use the recovered key, stack variables, and original stack identity where
-required. Start a matching DEPLj image and confirm owner sign-in and destination
+required. Start a matching DEEPLOi image and confirm owner sign-in and destination
 connectivity. Reconcile workloads against the snapshot before resuming changes.

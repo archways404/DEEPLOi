@@ -8,9 +8,9 @@ const commit = 'e8269d27893977c5cb7c75d927d73073699e706a'
 const namespace = 'deplj-pr-launchpad-42'
 const previewUrl = `https://${namespace}.preview.example.test`
 const stages = [
-  { title: 'Review the commit', action: 'Apply reviewed commit', detail: 'DEPLj pins the PR head and prepares an isolated Kubernetes namespace.' },
-  { title: 'Wait for readiness', action: 'Simulate readiness', detail: 'The workload and TLS certificate must both be Ready before DEPLj shows the URL.' },
-  { title: 'Share the preview', action: 'Close pull request', detail: 'The HTTPS preview is ready to share. Close the PR to see what DEPLj removes.' },
+  { title: 'Review the commit', action: 'Apply reviewed commit', detail: 'DEEPLOi pins the PR head and prepares an isolated Kubernetes namespace.' },
+  { title: 'Wait for readiness', action: 'Simulate readiness', detail: 'The workload and TLS certificate must both be Ready before DEEPLOi shows the URL.' },
+  { title: 'Share the preview', action: 'Close pull request', detail: 'The HTTPS preview is ready to share. Close the PR to see what DEEPLOi removes.' },
   { title: 'Preview cleaned up', action: 'Run walkthrough again', detail: 'The namespace, workload, route, and certificate have been removed.' },
 ]
 

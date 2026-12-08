@@ -46,7 +46,7 @@ source using the [HTTPS setup guide](deploying-applications.md#share-https-previ
 2. From a separate client on the public network, resolve the returned hostname
    and fetch it using ordinary system trust. Check that the response contains
    the fixture content. Save the hostname, certificate issuer and expiry, and
-   the HTTP result. For example, with `PREVIEW_URL` set to the URL from DEPLj:
+   the HTTP result. For example, with `PREVIEW_URL` set to the URL from DEEPLOi:
 
    ```sh
    curl --fail --show-error --max-time 20 "$PREVIEW_URL"

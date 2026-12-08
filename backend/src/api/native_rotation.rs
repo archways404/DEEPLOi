@@ -109,7 +109,7 @@ fn review(
         "confirmation":format!("rotate:{plan}"),
         "actions":[
             "Create and probe a replacement token with the existing service account permissions",
-            "Persist the verified replacement in the DEPLj vault",
+            "Persist the verified replacement in the DEEPLOi vault",
             "Probe the stored replacement and revoke the previous token secret"
         ]
     }))

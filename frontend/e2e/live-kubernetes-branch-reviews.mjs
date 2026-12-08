@@ -29,7 +29,7 @@ const namespaces = []
 
 try {
   git('init', '-q', '-b', 'main')
-  git('config', 'user.name', 'DEPLj acceptance')
+  git('config', 'user.name', 'DEEPLOi acceptance')
   git('config', 'user.email', 'acceptance@deplj.invalid')
   for (const environment of [prod, dev]) {
     if (environment === dev) git('switch', '-c', 'dev')

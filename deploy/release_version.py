@@ -1,4 +1,4 @@
-"""Resolve a DEPLj release version from trusted GitHub event data."""
+"""Resolve a DEEPLOi release version from trusted GitHub event data."""
 import argparse
 import json
 import re

@@ -34,7 +34,7 @@ function Assert-ImmutableImageReference {
         throw "$Stack resolves a forbidden latest tag: $Image"
     }
     if ($RequireReleaseTag -and $tag -notmatch '^\d+\.\d+\.\d+$') {
-        throw "$Stack must resolve DEPLj to an exact semantic version tag or digest: $Image"
+        throw "$Stack must resolve DEEPLOi to an exact semantic version tag or digest: $Image"
     }
 }
 

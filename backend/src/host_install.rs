@@ -214,7 +214,7 @@ pub fn plan_install(
             ),
             verification(
                 "credentials",
-                "a least-privilege DEPLj service account passes its permission probe",
+                "a least-privilege DEEPLOi service account passes its permission probe",
             ),
         ],
         blockers,

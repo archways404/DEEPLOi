@@ -1,4 +1,4 @@
-# DEPLj implementation backlog
+# DEEPLOi implementation backlog
 
 This file is the canonical implementation queue for repository automation and
 agent workflows. Keep unfinished work unchecked. Mark an item complete only
@@ -49,7 +49,7 @@ evidence are present in the same revision.
 - [x] Detect the Kubernetes resource metrics API separately from basic cluster
   health and report whether fixed scaling, utilization display, and automatic
   scaling are available.
-- [ ] In a DEPLj-managed cluster, install and lifecycle-manage a pinned,
+- [ ] In a DEEPLOi-managed cluster, install and lifecycle-manage a pinned,
   checksum/digest-verified Metrics Server version by default.
 - [x] In an external cluster, never silently install Metrics Server. Offer a
   reviewed plan and explicit operator action when it is absent.
@@ -61,14 +61,14 @@ evidence are present in the same revision.
 
 ### 4. Ship a complete managed-k3s installation mode
 
-- [x] Package a **DEPLj Full preview** installer and pinned k3s artifacts.
+- [x] Package a **DEEPLOi Full preview** installer and pinned k3s artifacts.
   The preview prompts the owner to review the local install and registers
   the resulting cluster without manually importing a kubeconfig.
   [Full preview installer](deploy/full/README.md#install-from-the-bundle)
 - [x] Pin and verify the supported k3s binary/version. Run k3s as a separate
-  host service with durable state; do not run it inside the DEPLj application
-  container and do not make the DEPLj web process privileged.
-- [x] Keep the DEPLj control plane outside the k3s cluster it manages so the UI,
+  host service with durable state; do not run it inside the DEEPLOi application
+  container and do not make the DEEPLOi web process privileged.
+- [x] Keep the DEEPLOi control plane outside the k3s cluster it manages so the UI,
   diagnostics, backup, and recovery workflow remain available when the local
   cluster is unhealthy or being upgraded.
 - [x] Add a narrowly scoped, authenticated host installer/helper boundary for
@@ -78,13 +78,13 @@ evidence are present in the same revision.
 - [x] Implement the read-only Full host preflight for OS, architecture, kernel,
   cgroups, ports, DNS, storage, memory, CPU, and conflicting installations.
   [Preflight contract](docs/deplj-full.md#implemented-foundation)
-- [x] Install the local cluster, generate least-privilege DEPLj credentials,
+- [x] Install the local cluster, generate least-privilege DEEPLOi credentials,
   encrypt them through the existing vault path, register the cluster as a
   managed destination, and verify API, scheduling, DNS, storage, and metrics
   before declaring setup complete.
 - [x] Record managed-cluster ownership, installed versions, configuration,
   health, upgrade availability, and last successful backup. Distinguish
-  DEPLj-managed infrastructure from connected external infrastructure in both
+  DEEPLOi-managed infrastructure from connected external infrastructure in both
   the API and UI.
 - [x] Support reviewed native k3s service-account credential rotation. Verify
   the stored replacement before revocation, including restart and retry.
@@ -101,7 +101,7 @@ evidence are present in the same revision.
   Verify both operations resume after interruption and retain local-path
   data and external destination records.
   [Native repair and uninstall](deploy/full/README.md#reviewed-repair-and-uninstall)
-- [x] Keep the existing Docker/Portainer distribution as a **DEPLj Connect**
+- [x] Keep the existing Docker/Portainer distribution as a **DEEPLOi Connect**
   mode. It may manage Docker and connect existing clusters, but it must not
   silently elevate itself or pretend that a Portainer stack installed a safe
   host-level k3s service.
@@ -124,8 +124,8 @@ evidence are present in the same revision.
   based kubeconfigs. Reject or explicitly gate kubeconfig `exec` authentication
   instead of executing arbitrary uploaded commands; add cloud-specific auth
   integrations only with a reviewed credential and plugin model.
-- [x] Ensure cluster deletion in DEPLj removes only the stored connection and
-  DEPLj-owned bookkeeping unless the operator separately invokes an explicit,
+- [x] Ensure cluster deletion in DEEPLOi removes only the stored connection and
+  DEEPLOi-owned bookkeeping unless the operator separately invokes an explicit,
   reviewed managed-cluster destruction workflow.
 - [x] Add namespace-scoped service accounts/RBAC, secrets, resource quotas,
   limit ranges, and network-policy planning so applications sharing a cluster
@@ -163,7 +163,7 @@ evidence are present in the same revision.
   installation, k3s API loss, missing metrics, exhausted capacity, failed HPA
   reconciliation, credential rotation, and partially completed upgrades.
 - [ ] Prove that attaching, deploying to, observing, disconnecting, upgrading
-  DEPLj beside, and uninstalling DEPLj do not mutate or destroy unrelated
+  DEEPLOi beside, and uninstalling DEEPLOi do not mutate or destroy unrelated
   resources in an external cluster.
 - [ ] Update the architecture, security boundary, installation, backup/restore,
   upgrade, Portainer, and release-checklist documentation before presenting

@@ -81,14 +81,14 @@ pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
             "Linux host",
             facts.platform == "linux",
             format!("Detected {}", facts.platform),
-            "Run DEPLj Full on a dedicated Linux host.",
+            "Run DEEPLOi Full on a dedicated Linux host.",
         ),
         check(
             "operating_system",
             "Supported operating system",
             supported_os,
             format!("{} {}", facts.os_id, facts.os_version),
-            "Use Ubuntu 24.04 LTS or Debian 12/13 for the first supported DEPLj Full release.",
+            "Use Ubuntu 24.04 LTS or Debian 12/13 for the first supported DEEPLOi Full release.",
         ),
         check(
             "architecture",
@@ -129,7 +129,7 @@ pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
                 Some(environment) => format!("Detected {environment} container environment"),
                 None => "No container environment detected".into(),
             },
-            "Run DEPLj Full on a physical host or a full virtual machine. Use Connect inside containers.",
+            "Run DEEPLOi Full on a physical host or a full virtual machine. Use Connect inside containers.",
         ),
         check(
             "cgroups",
@@ -187,7 +187,7 @@ pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
             } else {
                 format!("Found: {}", facts.conflicts.join(", "))
             },
-            "Use DEPLj Connect for an existing cluster or remove it through its own reviewed lifecycle before DEPLj Full installation.",
+            "Use DEEPLOi Connect for an existing cluster or remove it through its own reviewed lifecycle before DEEPLOi Full installation.",
         ),
         check(
             "ports",
@@ -208,7 +208,7 @@ pub fn evaluate(facts: HostFacts) -> HostPreflightReport {
                         .join(", ")
                 )
             },
-            "Restore listener inspection, then free any occupied ports before installing. Use DEPLj Connect to attach an existing cluster.",
+            "Restore listener inspection, then free any occupied ports before installing. Use DEEPLOi Connect to attach an existing cluster.",
         ),
         check(
             "dns",

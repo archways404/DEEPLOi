@@ -1,4 +1,4 @@
-# Develop and test DEPLj
+# Develop and test DEEPLOi
 
 The control plane is Rust and SQLite. The console uses React and Vite. See the [architecture](architecture.md) and [contributor guide](../CONTRIBUTING.md).
 
@@ -46,7 +46,7 @@ The [acceptance lab](../deploy/lab/README.md) runs isolated workload and integra
 
 ## Write commit messages for Changerawr
 
-DEPLj uses Changerawr's GitHub integration to draft release changelogs.
+DEEPLOi uses Changerawr's GitHub integration to draft release changelogs.
 Changerawr reads GitHub commit messages and uses the commit type to categorize
 changes. Its **Content Preferences** control which types appear in the draft.
 [Changerawr commit parsing and filters](https://github.com/Supernova3339/changerawr/blob/6ad2085e10fef07881ca594d69c7b33dd222f384/lib/services/github/client.ts#L489-L650)
@@ -68,7 +68,7 @@ when operators must change an existing setup or workflow.
 
 When preparing a release, review the generated draft against the changes since
 the previous release tag. Keep the release PR's `Release version:` field for the
-DEPLj publishing workflow.
+DEEPLOi publishing workflow.
 
 ## Skip CI for a documentation-only commit
 

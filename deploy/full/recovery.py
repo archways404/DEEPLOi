@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline recovery for the native single-node DEPLj Full preview."""
+"""Offline recovery for the native single-node DEEPLOi Full preview."""
 
 import argparse
 from contextlib import closing, contextmanager
@@ -96,7 +96,7 @@ def installed_identity(artifacts):
     _, identity = bundle_identity(version, artifacts)
     require(digest(Path("/usr/local/bin/deplj")) == identity["deplj_sha256"] and
             digest(Path("/usr/local/libexec/deplj-host-helper")) == identity["helper_sha256"],
-            "Use the Full bundle that matches the installed DEPLj and helper binaries.")
+            "Use the Full bundle that matches the installed DEEPLOi and helper binaries.")
     return identity
 
 
@@ -145,7 +145,7 @@ def require_cold_host(units, watched_paths, *, missing_unit=None):
 
 
 def managed_cluster(database, identity, address):
-    require(database.is_file() and not database.is_symlink(), "Missing DEPLj database.")
+    require(database.is_file() and not database.is_symlink(), "Missing DEEPLOi database.")
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA trusted_schema = OFF")
         rows = db.execute(
@@ -362,7 +362,7 @@ def restore(args, artifacts, scratch):
     require(all(not os.path.lexists(path) for path in (
         "/etc/deplj", "/var/lib/deplj", "/var/lib/deplj-host", "/etc/rancher",
         "/var/lib/rancher", K3S, K3S_UNIT,
-    )), "Restore requires a clean replacement host with no DEPLj, Rancher, or k3s state.")
+    )), "Restore requires a clean replacement host with no DEEPLOi, Rancher, or k3s state.")
     data, metadata, checksum = stage_backup(args, scratch)
     artifact, identity = bundle_identity(metadata["k3s_version"], artifacts)
     require(all(metadata.get(key) == value for key, value in identity.items()),
@@ -463,4 +463,4 @@ if __name__ == "__main__":
         main()
     except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError, subprocess.SubprocessError,
             tarfile.TarError, sqlite3.Error) as error:
-        raise SystemExit(f"DEPLj Full recovery: {error}") from None
+        raise SystemExit(f"DEEPLOi Full recovery: {error}") from None

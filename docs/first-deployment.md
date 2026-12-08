@@ -1,6 +1,6 @@
 # Deploy your first app
 
-Use a public, digest-pinned Nginx image to verify that DEPLj can start a container, check its readiness, and promote it. The example uses Docker and works without a GitHub connection or registry credentials.
+Use a public, digest-pinned Nginx image to verify that DEEPLOi can start a container, check its readiness, and promote it. The example uses Docker and works without a GitHub connection or registry credentials.
 
 ## Try the Nginx sample
 
@@ -24,7 +24,7 @@ continue to the application planner with the assigned cluster and namespace.
 
 ### Check the destination
 
-Sign in after [installing DEPLj](self-hosting.md). Open **Destinations** and check that Docker is available. If you installed the bundled stack, start **Local Docker Engine** if it is stopped. For a remote Docker host, test the connection before deploying. [Runtime placement](runtime-placement.md)
+Sign in after [installing DEEPLOi](self-hosting.md). Open **Destinations** and check that Docker is available. If you installed the bundled stack, start **Local Docker Engine** if it is stopped. For a remote Docker host, test the connection before deploying. [Runtime placement](runtime-placement.md)
 
 ### Import a pinned image manually
 
@@ -46,7 +46,7 @@ If you’re using a remote Docker host, also open **Configure placement** for Pr
 
 ### Queue and promote the release
 
-1. Open the source’s **Releases** tab and select **Queue release**. Choose **Production**. DEPLj fills the image digest from the source.
+1. Open the source’s **Releases** tab and select **Queue release**. Choose **Production**. DEEPLOi fills the image digest from the source.
 2. Select **Queue release** in the dialog and follow the run. When it reaches **Ready**, select **Promote** and wait for **Active**.
 3. Open **Deployments** and inspect the active deployment. Under **Services**, find the published host address and port for the Nginx service. Open the endpoint from a machine that can reach it. If the deployment binds to loopback, run the request on the Docker host. Replace the example port with the one shown.
 

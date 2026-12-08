@@ -408,7 +408,7 @@ fn install_stages() -> Vec<OperationStage> {
         ("workload", "Verify scheduling, DNS, storage, and metrics"),
         (
             "credentials",
-            "Create and verify least-privilege DEPLj credentials",
+            "Create and verify least-privilege DEEPLOi credentials",
         ),
         (
             "registration",

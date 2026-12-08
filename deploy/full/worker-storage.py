@@ -32,13 +32,13 @@ def worker_identity():
                              AGENT_UNIT.name, capture_output=True, text=True).stdout.splitlines()
     require(set(effective_unit) == {f"FragmentPath={AGENT_UNIT}", "DropInPaths="}
             and AGENT_UNIT.read_bytes() == (FULL / AGENT_UNIT.name).read_bytes(),
-            "Use the DEPLj-enrolled agent unit without systemd overrides.")
+            "Use the DEEPLOi-enrolled agent unit without systemd overrides.")
     receipt = read_private(AGENT_RECEIPT)
     config = read_private(K3S_CONFIG)
     plan = receipt.get("plan_id", "")
     require(re.fullmatch(r"[a-f0-9]{64}", plan), "Invalid enrollment receipt.")
     require(set(config) == {"server", "node-name", "node-ip", "token-file"},
-            "Use the original DEPLj worker config and default local-path directory.")
+            "Use the original DEEPLOi worker config and default local-path directory.")
     validate_location(config["node-name"], config["node-ip"], "http://127.0.0.1:8080")
     release = installed_identity(bundle_artifacts())
     return {"schema": 1, "type": "worker-local-path", "plan_id": plan, "server": config["server"],
@@ -154,4 +154,4 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, tarfile.TarError) as error:
-        raise SystemExit(f"DEPLj worker storage: {error}") from None
+        raise SystemExit(f"DEEPLOi worker storage: {error}") from None

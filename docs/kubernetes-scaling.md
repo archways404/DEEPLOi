@@ -1,6 +1,6 @@
 # Kubernetes component scaling evidence
 
-DEPLj treats scaling as a component property. An application does not have one shared replica count, and applications connected to the same cluster do not share scaling state. The generated resource name, namespace, desired hash, field ownership, rollout observation, and optional HPA remain attached to one component.
+DEEPLOi treats scaling as a component property. An application does not have one shared replica count, and applications connected to the same cluster do not share scaling state. The generated resource name, namespace, desired hash, field ownership, rollout observation, and optional HPA remain attached to one component.
 
 ## Supported model
 
@@ -18,12 +18,12 @@ Stateful and database components remain one-replica StatefulSets with stable PVC
 - Every generated resource has a content-derived desired hash. Apply and dry-run use field manager `deplj` with forced ownership disabled.
 - Automatic plans leave `Deployment.spec.replicas` to the HPA so reapplying a deployment won't reset its desired replica count. On an existing Deployment, changing from fixed to automatic scaling can temporarily return to Kubernetes' default of one replica before the HPA reconciles. [Kubernetes horizontal autoscaling](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
 - Observation records ready and target replicas for each Deployment or StatefulSet, plus current and desired replicas for each HPA.
-- Missing resources and foreign field managers become drift. DEPLj reports the conflict instead of taking ownership.
+- Missing resources and foreign field managers become drift. DEEPLOi reports the conflict instead of taking ownership.
 - Missing resource metrics disables utilization reporting and automatic-scaling readiness without making fixed replicas or basic cluster health unavailable.
 
 ## Managed Metrics Server
 
-DEPLj uses the k3s-packaged Metrics Server RBAC and APIService. Managed startup
+DEEPLOi uses the k3s-packaged Metrics Server RBAC and APIService. Managed startup
 pins the Deployment image to the release-tested multi-platform digest for its
 k3s version. The Full bundle also verifies the pin and resource metrics during
 install acceptance and reapplies it during reviewed maintenance. Existing
@@ -32,7 +32,7 @@ External clusters retain the reviewed installation plan and are never modified
 automatically. [K3s packaged components](https://docs.k3s.io/installation/packaged-components)
 
 The [native Full autoscaling gate](../deploy/lab/README.md#native-full-autoscaling)
-checks the pinned image, independent scaling, and DEPLj’s response to the
+checks the pinned image, independent scaling, and DEEPLOi’s response to the
 resource metrics API going offline and recovering.
 
 ## Acceptance matrix
@@ -56,7 +56,7 @@ and waits for the configured scale-down window and return to one replica.
 The control component stays at one replica. Stopping Metrics Server must
 disable the reported automatic scaling capability while leaving fixed scaling
 and workload observation available. The gate then restarts Metrics Server
-and checks that DEPLj detects it again.
+and checks that DEEPLOi detects it again.
 
 Native Full still requires a separate lifecycle acceptance run on a
 supported host, including Metrics Server provisioning and recovery.

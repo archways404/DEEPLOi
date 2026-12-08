@@ -121,7 +121,7 @@ function PodOutput({ pod }) {
     <div className="min-h-0 flex-1">
       <LiveTerminal title={`kubernetes.${namespace}.${name}`} initialEntries={logs.data.items || []}
         streamUrl={`/api/clusters/${encodeURIComponent(clusterId)}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs/events?tail=500`}
-        redactionNote="Known DEPLj secrets redacted before delivery; external values may still appear" docked />
+        redactionNote="Known DEEPLOi secrets redacted before delivery; external values may still appear" docked />
     </div>
   </div>
 }

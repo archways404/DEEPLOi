@@ -4,11 +4,11 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 umask 077
 
-fail() { printf 'DEPLj Full: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'DEEPLOi Full: %s\n' "$*" >&2; exit 1; }
 
 usage() {
     printf 'Usage: %s [--check | --prepare-restore] HOST_IPV4 [HTTPS_ORIGIN]\n' "${0##*/}"
-    printf 'Check or install DEPLj Full on a clean Linux host. The owner reviews the k3s install in the console.\n'
+    printf 'Check or install DEEPLOi Full on a clean Linux host. The owner reviews the k3s install in the console.\n'
 }
 
 check_only=false
@@ -46,7 +46,7 @@ artifacts=("$bundle"/artifacts/k3s-*-linux-amd64)
 if [[ "$check_only" == false ]]; then
     (( EUID == 0 )) || fail 'Run the installer with sudo.'
     exec 9>/run/deplj-full-install.lock
-    flock -n 9 || fail 'Another DEPLj Full installer is running.'
+    flock -n 9 || fail 'Another DEEPLOi Full installer is running.'
 fi
 
 "$helper" preflight
@@ -63,13 +63,13 @@ install_paths=(
     /etc/systemd/system/deplj.service /etc/systemd/system/deplj-host-helper.service
 )
 for path in "${install_paths[@]}"; do
-    [[ ! -e "$path" && ! -L "$path" ]] || fail "A DEPLj installation already uses $path."
+    [[ ! -e "$path" && ! -L "$path" ]] || fail "A DEEPLOi installation already uses $path."
 done
 if getent passwd deplj >/dev/null || getent group deplj >/dev/null; then
     fail 'A deplj service user or group already exists.'
 fi
 if [[ "$check_only" == true ]]; then
-    printf 'DEPLj Full bundle and target host passed the installation checks.\n'
+    printf 'DEEPLOi Full bundle and target host passed the installation checks.\n'
     exit 0
 fi
 
@@ -127,7 +127,7 @@ done
 
 if [[ "$prepare_restore" == true ]]; then
     systemctl daemon-reload
-    printf 'DEPLj Full files installed for offline recovery. Services are disabled.\n'
+    printf 'DEEPLOi Full files installed for offline recovery. Services are disabled.\n'
     exit 0
 fi
 
@@ -142,5 +142,5 @@ if ! curl --silent --show-error --fail --retry 8 --retry-connrefused --retry-del
     ! runuser -u deplj -- /usr/local/libexec/deplj-host-helper request status >/dev/null; then
     fail 'The services were started, but readiness or helper access failed. Check journalctl -u deplj -u deplj-host-helper.'
 fi
-printf 'DEPLj Full is listening on http://127.0.0.1:8080. Open %s to begin owner setup.\n' "$public_url"
+printf 'DEEPLOi Full is listening on http://127.0.0.1:8080. Open %s to begin owner setup.\n' "$public_url"
 printf 'Read the first-run token on the host with sudo cat /etc/deplj/setup-token.\n'

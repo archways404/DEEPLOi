@@ -1,6 +1,6 @@
 services:
   deplj:
-    image: "${DEPLJ_ACCEPTANCE_IMAGE:?Set a local DEPLj acceptance image}"
+    image: "${DEPLJ_ACCEPTANCE_IMAGE:?Set a local DEEPLOi acceptance image}"
     ports:
       - "127.0.0.1::8080"
     environment:

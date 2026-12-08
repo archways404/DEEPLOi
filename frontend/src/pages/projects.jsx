@@ -447,7 +447,7 @@ export function ImportProjectPage({ sampleFlow = false }) {
                 {(form.private || form.integration_id) && <SelectField label="GitHub connection" value={form.integration_id}
                   onChange={(value) => update("integration_id", value)}
                   options={[{ value: "", label: "No connection" }, ...githubAccounts.map(({ id, name }) => ({ value: id, label: name }))]}
-                  hint="DEPLj uses this connection to fetch repository contents for releases." />}
+                  hint="DEEPLOi uses this connection to fetch repository contents for releases." />}
 
               </>}
             </div>
@@ -637,7 +637,7 @@ export function ImportProjectPage({ sampleFlow = false }) {
               </div>
               {sample && <p className="text-sm text-muted">{publicDemo
                 ? "This walkthrough simulates the readiness check and promotion in this tab."
-                : "DEPLj will check the sample on the local Docker host before you promote it."}</p>}
+                : "DEEPLOi will check the sample on the local Docker host before you promote it."}</p>}
               {simulation && <p role="status" className="text-sm font-semibold text-success">{simulation === "ready"
                 ? "Simulated readiness check passed." : "Simulated deployment is active. Nginx served its welcome page."}</p>}
             </div>
@@ -861,7 +861,7 @@ function ProjectSettings({ project }) {
         open={open}
         onClose={() => setOpen(false)}
         title="Request project cleanup"
-        description="This schedules destructive cleanup of resources DEPLj owns. External edits or drift will stop the job for review."
+        description="This schedules destructive cleanup of resources DEEPLOi owns. External edits or drift will stop the job for review."
         destructive
         actions={
           <>
@@ -913,7 +913,7 @@ function RepositoryWebhook({ projectId }) {
       <h2 className="text-lg font-semibold">GitHub push webhook</h2>
       {!secrets.isPending && !secrets.error && <Status value={configured ? "configured" : "not_configured"} />}
     </div>
-    <p className="text-sm text-muted">Add this payload URL in the repository’s GitHub webhook settings. Select <code>application/json</code> and push events, and enter the same secret in GitHub and DEPLj.</p>
+    <p className="text-sm text-muted">Add this payload URL in the repository’s GitHub webhook settings. Select <code>application/json</code> and push events, and enter the same secret in GitHub and DEEPLOi.</p>
     <Input label="Payload URL" readOnly value={payloadUrl} />
     <form className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]" onSubmit={(event) => { event.preventDefault(); if (value.trim() && !save.isPending) save.mutate(); }}>
       <Input label="Webhook secret" type="password" value={value} autoComplete="new-password" onChange={(event) => setValue(event.target.value)} required />
@@ -1146,7 +1146,7 @@ export function EnvironmentsPage() {
               <div>
                 <dt className="text-xs text-muted">Destination</dt>
                 <dd className="mt-1 font-medium">
-                  {item.runtime_engine === "kubernetes" ? item.cluster_name : item.docker_destination_name || "This DEPLj host"}
+                  {item.runtime_engine === "kubernetes" ? item.cluster_name : item.docker_destination_name || "This DEEPLOi host"}
                 </dd>
               </div>
               {item.runtime_engine === "kubernetes" && <div className="col-span-2 rounded-[var(--radius-sm)] bg-surface-inset px-3 py-2"><dt className="text-xs text-muted">Dedicated namespace</dt><dd className="mt-1 font-mono text-xs font-semibold">{item.kubernetes_namespace}</dd></div>}
@@ -1220,7 +1220,7 @@ export function EnvironmentsPage() {
             hint="A release stays pinned to this engine through promotion, rollback, logs, and cleanup."
             value={form.docker_destination_id}
             onChange={(value) => setForm({ ...form, docker_destination_id: value })}
-            options={[{ value: "", label: "This DEPLj host" }, ...destinations.data.items.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]}
+            options={[{ value: "", label: "This DEEPLOi host" }, ...destinations.data.items.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]}
           /> : <><SelectField label="Kubernetes cluster" hint="Only successfully tested clusters can receive an environment." value={form.cluster_id} onChange={(value) => { setCreateGrantReady(false); setForm({ ...form, cluster_id: value }); }} options={connectedClusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} /><Input label="Dedicated namespace" value={form.kubernetes_namespace} onChange={(event) => { setCreateGrantReady(false); setForm({ ...form, kubernetes_namespace: event.target.value }); }} hint="System namespaces are blocked. Keep one stable namespace per environment." />{createNeedsGrant && <NamespaceGrantReview key={`${form.cluster_id}:${form.kubernetes_namespace}`} clusterId={form.cluster_id} namespace={form.kubernetes_namespace} onReady={setCreateGrantReady} />}</>}
           {mutation.error && <ErrorState error={mutation.error} />}
         </div>
@@ -1251,7 +1251,7 @@ function DockerReadinessDialog({ environment, onClose }) {
     },
   });
   return <Dialog open onClose={onClose} title={`${environment.name} readiness settings`}
-    description="DEPLj uses this HTTP check when starting a Docker candidate." actions={<>
+    description="DEEPLOi uses this HTTP check when starting a Docker candidate." actions={<>
       <Button variant="secondary" onClick={onClose}>Cancel</Button>
       <Button type="submit" form="docker-readiness-form" loading={save.isPending}>Save readiness</Button>
     </>}>
@@ -1302,9 +1302,9 @@ function PlacementDialog({ environment, placement, setPlacement, destinations, c
   return <Dialog open={Boolean(environment)} onClose={onClose} title="Configure runtime placement" description={environment ? `Choose where ${environment.name} runs. Existing workloads are not moved until you apply or release through the selected runtime.` : "Choose an environment runtime."} actions={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={mutation.isPending} disabled={!environment || (placement.runtime_engine === "kubernetes" && (!placement.cluster_id || !placement.kubernetes_namespace || (managed && !grantReady)))} onClick={() => mutation.mutate()}>Save placement</Button></>}>
     <div className="grid gap-4">
       <SelectField label="Runtime" value={placement.runtime_engine} onChange={(value) => updatePlacement({ runtime_engine: value, docker_destination_id: "", cluster_id: "", kubernetes_namespace: value === "kubernetes" ? `${environment?.project_slug || ''}-${environment?.slug || ''}`.replace(/^-/, '') : "" })} options={[{ value: "docker", label: "Docker / Compose", detail: "Direct host or connected Docker server" }, { value: "kubernetes", label: "Kubernetes", detail: "Connected cluster and dedicated namespace" }]} />
-      {placement.runtime_engine === "docker" ? <SelectField label="Docker destination" value={placement.docker_destination_id} onChange={(value) => updatePlacement({ ...placement, docker_destination_id: value, cluster_id: "", kubernetes_namespace: "" })} options={[{ value: "", label: "This DEPLj host" }, ...destinations.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]} /> : <>
+      {placement.runtime_engine === "docker" ? <SelectField label="Docker destination" value={placement.docker_destination_id} onChange={(value) => updatePlacement({ ...placement, docker_destination_id: value, cluster_id: "", kubernetes_namespace: "" })} options={[{ value: "", label: "This DEEPLOi host" }, ...destinations.filter((destination) => destination.status === "connected").map((destination) => ({ value: destination.id, label: destination.name }))]} /> : <>
         <SelectField label="Kubernetes cluster" value={placement.cluster_id} onChange={(value) => updatePlacement({ ...placement, cluster_id: value, docker_destination_id: "" })} options={clusters.map((cluster) => ({ value: cluster.id, label: cluster.name, detail: `${cluster.ownership_class || 'external'} · ${cluster.distribution || 'generic'}` }))} />
-        <Input label="Dedicated namespace" value={placement.kubernetes_namespace} onChange={(event) => updatePlacement({ ...placement, kubernetes_namespace: event.target.value })} hint="DEPLj rejects default and system namespaces." />
+        <Input label="Dedicated namespace" value={placement.kubernetes_namespace} onChange={(event) => updatePlacement({ ...placement, kubernetes_namespace: event.target.value })} hint="DEEPLOi rejects default and system namespaces." />
       </>}
       {managed && <NamespaceGrantReview key={`${placement.cluster_id}:${placement.kubernetes_namespace}`} clusterId={placement.cluster_id} namespace={placement.kubernetes_namespace} onReady={setGrantReady} />}
       {mutation.error && <ErrorState error={mutation.error} />}
@@ -1390,7 +1390,7 @@ export function ReleasesPage() {
         <Button loading={mutation.isPending} onClick={() => mutation.mutate({ environment_id: guidedTarget.id, commit_sha: imageDigest })}>Queue sample deployment</Button>
         {mutation.error && !open && <ErrorState error={mutation.error} />}
       </>}>
-        {sample ? `DEPLj will check the pinned Nginx image in ${guidedTarget.name}. You can promote it once it is ready.`
+        {sample ? `DEEPLOi will check the pinned Nginx image in ${guidedTarget.name}. You can promote it once it is ready.`
           : "Queue the pinned image or select the configured branch head. Once the candidate passes readiness checks, the release page shows whether it needs approval before promotion."}
       </FirstDeploymentStep>}
       <div className="mb-5 flex items-center justify-between">
@@ -1549,7 +1549,7 @@ function ReleaseEnvironmentReview({ environment, projectId }) {
   });
   return <section className="space-y-3 rounded-[var(--radius-md)] border bg-surface-inset p-4" aria-label="Release configuration">
     <dl className="grid gap-3 text-sm sm:grid-cols-2">
-      <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{environment.docker_destination_name || "This DEPLj host"}</dd></div>
+      <div><dt className="text-xs text-muted">Docker destination</dt><dd className="mt-1 break-words font-medium">{environment.docker_destination_name || "This DEEPLOi host"}</dd></div>
       <div><dt className="text-xs text-muted">Readiness check</dt><dd className="mt-1 break-all font-mono text-xs">{environment.health_path || "/health"} ({environment.readiness_timeout_seconds ?? 120}s timeout)</dd></div>
       <div><dt className="text-xs text-muted">Promotion</dt><dd className="mt-1 font-medium">{environment.approval_required || !environment.auto_deploy ? "Manual approval" : "Automatic after readiness checks"}</dd></div>
       {environment.branch_pattern && <div><dt className="text-xs text-muted">Branch variables</dt><dd className="mt-1 break-all font-mono text-xs">{environment.branch_pattern}</dd></div>}

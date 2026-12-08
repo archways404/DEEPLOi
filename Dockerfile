@@ -15,7 +15,7 @@ COPY backend/migrations backend/migrations
 COPY backend/src backend/src
 COPY deploy/full/k3s.service deploy/full/k3s.service
 ARG DEPLJ_VERSION
-# Shared target caches can hold a DEPLj binary from a newer checkout.
+# Shared target caches can hold a DEEPLOi binary from a newer checkout.
 RUN --mount=type=cache,id=deplj-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=deplj-cargo-target,target=/build/target,sharing=locked \
     cargo clean --release --package deplj && \
@@ -33,7 +33,7 @@ COPY --from=frontend /build/frontend/dist /frontend/dist
 COPY deploy/full/ /deploy/full/
 
 FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d
-LABEL org.opencontainers.image.title="DEPLj" \
+LABEL org.opencontainers.image.title="DEEPLOi" \
       org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/archways404/DEPLj"

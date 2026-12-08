@@ -1,6 +1,6 @@
 # Disposable acceptance lab
 
-This lab creates a separate DEPLj instance, a mutually authenticated Docker-in-Docker daemon, a private OCI registry, a single-node k3s cluster, Nginx UI, and a seeded application with ingress, services, deployments, a StatefulSet, a ConfigMap, persistent storage, healthy pods, and one deliberately crashing worker. It does not connect to or modify an existing cluster or Nginx UI installation. Every published lab port binds to host loopback only.
+This lab creates a separate DEEPLOi instance, a mutually authenticated Docker-in-Docker daemon, a private OCI registry, a single-node k3s cluster, Nginx UI, and a seeded application with ingress, services, deployments, a StatefulSet, a ConfigMap, persistent storage, healthy pods, and one deliberately crashing worker. It does not connect to or modify an existing cluster or Nginx UI installation. Every published lab port binds to host loopback only.
 
 ## Start
 
@@ -10,9 +10,9 @@ From the repository root in PowerShell:
 .\deploy\lab\Start-DepljLab.ps1
 ```
 
-The script generates disposable DEPLj secrets in `.lab.env`, builds the current source, waits for the separate Docker daemon and k3s, creates a persistent mTLS Docker context inside the lab control plane, applies the Kubernetes fixture, and writes two kubeconfigs under `deploy/lab/artifacts/`.
+The script generates disposable DEEPLOi secrets in `.lab.env`, builds the current source, waits for the separate Docker daemon and k3s, creates a persistent mTLS Docker context inside the lab control plane, applies the Kubernetes fixture, and writes two kubeconfigs under `deploy/lab/artifacts/`.
 
-1. Open `http://localhost:8084` and claim DEPLj with the printed setup token.
+1. Open `http://localhost:8084` and claim DEEPLOi with the printed setup token.
 2. Open Kubernetes, choose **Connect cluster**, and paste `artifacts/kubeconfig-for-deplj.yaml`.
 3. Test the connection, then open **Topology**. The `lab-studio` namespace should show the complete request path and the degraded worker.
 4. Open `http://localhost:8085` to complete Nginx UI's first-run setup. This is the direct setup/API port; the bundled managed Nginx listener is also published at `http://localhost:8086` after setup. Read its one-time secret with:
@@ -99,7 +99,7 @@ $env:DEPLJ_ACCEPTANCE_GITHUB_TOKEN = Read-Host -MaskInput 'Private GitHub token'
 .\deploy\lab\Invoke-PrivateGitHubAcceptance.ps1
 ```
 
-The gate targets `archways404/homelab-demo-app` at a full immutable SHA, stores the PAT through DEPLj's encrypted integration path, deploys the private source to the separate mTLS Docker daemon, and checks checkout Git config, process arguments, control-plane logs, API/audit evidence, deployment logs, and browser storage for disclosure. Its `finally` path deletes both the project and integration; the wrapper also clears the token environment variable.
+The gate targets `archways404/homelab-demo-app` at a full immutable SHA, stores the PAT through DEEPLOi's encrypted integration path, deploys the private source to the separate mTLS Docker daemon, and checks checkout Git config, process arguments, control-plane logs, API/audit evidence, deployment logs, and browser storage for disclosure. Its `finally` path deletes both the project and integration; the wrapper also clears the token environment variable.
 
 ### Verify device sign-in against a published image
 
@@ -124,23 +124,23 @@ unset DEPLJ_ACCEPTANCE_PASSWORD
 Authorize the one-time code with a GitHub account that can read the private
 fixture `archways404/homelab-demo-app`. The gate checks the running image
 against the digest, deploys to the local Docker engine by default, restarts
-DEPLj, checks that the original deployment and GitHub connection survive, and
+DEEPLOi, checks that the original deployment and GitHub connection survive, and
 deploys the same immutable commit to a new environment. The disposable source
 and connection are removed on exit. This mode does not take a PAT.
 
 The browser gate writes ignored review screenshots to `frontend/test-results/live-kubernetes-ui/`. It verifies the seeded Ingress → Service → Deployment → Pod request path, pod-level ConfigMap and PVC dependencies, discovered application inventory, the deliberately degraded worker, and direct navigation from the central issue queue to the affected resource.
 
-The verifier first rejects missing and incorrect setup claims, accepts the out-of-band token once, and proves it is absent from bootstrap, audit data, browser storage, and control-plane logs. It then builds four labeled revisions of the non-root fixture on the separate Linux daemon, pushes them to the private lab registry, and imports only immutable digests into DEPLj. It places the environment on the `deplj-lab-remote` context, injects a real runtime secret, waits for readiness and automatic promotion, and proves that live logs replace the secret with `[REDACTED]`. It prepares a deliberately unready release, restarts the control plane while its worker lease is active, then verifies that the replacement worker reclaims the durable job without creating a second runtime or deployment. The same restart gate also checks liveness, readiness, Settings diagnostics, active deployment ownership, live logs, capacity, and remote metrics. It then performs a health-gated rollback, retention pruning, queued and in-flight cancellation, failed-readiness cleanup, leased-port reuse, and full project cleanup. Finally, it downloads an online SQLite snapshot, copies it into a fresh named volume, boots a second control plane with the exact master key, restores the owner and integration records, and forces the restored encrypted credential through a real decryption path. The temporary database and restore volume are removed after verification. The gate finishes only when no DEPLj-managed container remains on the remote daemon and the Docker CLI default context is still `default`. Neither the daemon nor registry publishes a host port. Docker copies the disposable mTLS client key into the lab's `deplj_docker_config` volume; treat that volume as secret-bearing while the lab exists. The stop script removes it with the other named lab volumes.
+The verifier first rejects missing and incorrect setup claims, accepts the out-of-band token once, and proves it is absent from bootstrap, audit data, browser storage, and control-plane logs. It then builds four labeled revisions of the non-root fixture on the separate Linux daemon, pushes them to the private lab registry, and imports only immutable digests into DEEPLOi. It places the environment on the `deplj-lab-remote` context, injects a real runtime secret, waits for readiness and automatic promotion, and proves that live logs replace the secret with `[REDACTED]`. It prepares a deliberately unready release, restarts the control plane while its worker lease is active, then verifies that the replacement worker reclaims the durable job without creating a second runtime or deployment. The same restart gate also checks liveness, readiness, Settings diagnostics, active deployment ownership, live logs, capacity, and remote metrics. It then performs a health-gated rollback, retention pruning, queued and in-flight cancellation, failed-readiness cleanup, leased-port reuse, and full project cleanup. Finally, it downloads an online SQLite snapshot, copies it into a fresh named volume, boots a second control plane with the exact master key, restores the owner and integration records, and forces the restored encrypted credential through a real decryption path. The temporary database and restore volume are removed after verification. The gate finishes only when no DEEPLOi-managed container remains on the remote daemon and the Docker CLI default context is still `default`. Neither the daemon nor registry publishes a host port. Docker copies the disposable mTLS client key into the lab's `deplj_docker_config` volume; treat that volume as secret-bearing while the lab exists. The stop script removes it with the other named lab volumes.
 
-Successful external commands persist both stdout and stderr as separate bounded, redacted events. This matters for BuildKit and similar tools that send normal progress to stderr; their successful output is available in DEPLj's terminal without weakening secret handling.
+Successful external commands persist both stdout and stderr as separate bounded, redacted events. This matters for BuildKit and similar tools that send normal progress to stderr; their successful output is available in DEEPLOi's terminal without weakening secret handling.
 
-The separate daemon and k3s use privileged containers because they run nested kernel-facing infrastructure. Use this lab only as disposable local acceptance infrastructure; never copy those privileges to the DEPLj application container.
+The separate daemon and k3s use privileged containers because they run nested kernel-facing infrastructure. Use this lab only as disposable local acceptance infrastructure; never copy those privileges to the DEEPLOi application container.
 
 ### Kubernetes branch reviews
 
 Run `npm run test:acceptance:kubernetes-branch-reviews` from `frontend/` against a fresh loopback control plane and a dedicated k3s container labeled `dev.deplj.purpose=release-acceptance`. The check creates a local Git repository with distinct Production and Development manifests. It configures a webhook through the browser, sends signed pushes, reviews both commits, and verifies live variable values and Secret references in the assigned namespaces. It deletes the test namespaces when finished.
 
-Set `DEPLJ_ACCEPTANCE_BASE_URL`, `DEPLJ_BRANCH_SETUP_TOKEN_FILE`, `DEPLJ_BRANCH_K3S_CONTAINER`, and `DEPLJ_BRANCH_K3S_ADDRESS` for the disposable lab. Set `DEPLJ_BRANCH_FIXTURE` to a dedicated empty directory visible locally. Give only the disposable DEPLj process a separate `GIT_CONFIG_GLOBAL` with `protocol.file.allow=always` and a URL rewrite from `https://github.com/deplj-acceptance/kubernetes-branch-fixture.git` to that directory's `file://` URL. If DEPLj runs in a container, mount the fixture directory and use its container path in the Git configuration.
+Set `DEPLJ_ACCEPTANCE_BASE_URL`, `DEPLJ_BRANCH_SETUP_TOKEN_FILE`, `DEPLJ_BRANCH_K3S_CONTAINER`, and `DEPLJ_BRANCH_K3S_ADDRESS` for the disposable lab. Set `DEPLJ_BRANCH_FIXTURE` to a dedicated empty directory visible locally. Give only the disposable DEEPLOi process a separate `GIT_CONFIG_GLOBAL` with `protocol.file.allow=always` and a URL rewrite from `https://github.com/deplj-acceptance/kubernetes-branch-fixture.git` to that directory's `file://` URL. If DEEPLOi runs in a container, mount the fixture directory and use its container path in the Git configuration.
 
 ### Full preview bootstrap on disposable Linux
 
@@ -163,8 +163,8 @@ sudo python3 deploy/lab/verify_full_bootstrap.py \
   --check-restarts CLUSTER_ID
 ```
 
-The check restarts DEPLj, verifies that the owner session and stored cluster
-credential survive, then stops k3s and checks that DEPLj remains available.
+The check restarts DEEPLOi, verifies that the owner session and stored cluster
+credential survive, then stops k3s and checks that DEEPLOi remains available.
 It starts k3s again even if a check fails and verifies the existing managed
 registration reconnects. Record this result separately from fresh-host
 backup recovery and credential rotation.
@@ -234,7 +234,7 @@ restarted Pod.
 Create a new cold backup and follow the
 [reviewed uninstall guide](../full/README.md#uninstall-native-k3s-and-retain-its-data).
 Verify the k3s unit and original paths are absent, the retained PVC still
-contains its marker, and DEPLj still serves the owner and external
+contains its marker, and DEEPLOi still serves the owner and external
 destination records. Run the filesystem tests with
 `python3 -B deploy/lab/test_full_lifecycle.py`.
 
@@ -279,7 +279,7 @@ Build the image as above, then run `npm --prefix frontend run test:acceptance:ku
 The gate creates a separate k3s stack, deploys two independently autoscaled
 components, and drives CPU load in only one component. It waits for the
 configured scale-down stabilization window after removing the load. It then
-stops Metrics Server inside the disposable cluster, checks DEPLj's degraded
+stops Metrics Server inside the disposable cluster, checks DEEPLOi's degraded
 capabilities, and restores Metrics Server.
 
 ### Native Full autoscaling

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review and apply native DEPLj Full k3s repair or data-preserving uninstall."""
+"""Review and apply native DEEPLOi Full k3s repair or data-preserving uninstall."""
 
 import argparse
 from contextlib import closing
@@ -103,7 +103,7 @@ def validate_checkpoint(data, metadata, artifacts, journal):
             "Use the Full bundle that matches the recovery archive.")
     require(file_digest(Path("/usr/local/bin/deplj")) == identity["deplj_sha256"] and
             file_digest(Path("/usr/local/libexec/deplj-host-helper")) == identity["helper_sha256"],
-            "Use the Full bundle that matches the installed DEPLj binaries.")
+            "Use the Full bundle that matches the installed DEEPLOi binaries.")
     host = host_identity()
     require(metadata.get("machine_id") == host["machine_id"], "The backup belongs to a different host.")
     location = metadata["node_name"], metadata["advertise_address"], metadata["public_origin"]
@@ -182,7 +182,7 @@ def build_plan(action, metadata, checksum, identity, host, files):
         "maintenance_downtime": True,
         "retention_suffix": suffix,
         "changes": changes,
-        "preserves": ["DEPLj state", "external clusters", "native datastore", "default local-path PVC data"],
+        "preserves": ["DEEPLOi state", "external clusters", "native datastore", "default local-path PVC data"],
         "leaves_k3s_enabled": action == "repair",
     }
     return {**plan, "confirmation": plan_confirmation(plan)}
@@ -342,4 +342,4 @@ if __name__ == "__main__":
         main()
     except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError,
             subprocess.SubprocessError, tarfile.TarError, sqlite3.Error) as error:
-        raise SystemExit(f"DEPLj Full lifecycle: {error}") from None
+        raise SystemExit(f"DEEPLOi Full lifecycle: {error}") from None
