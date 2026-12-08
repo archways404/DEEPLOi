@@ -13,11 +13,24 @@
   </p>
 </div>
 
-## Watch DEEPLOi in action
+## Platform walkthrough
 
-[![Screen recording showing project setup, a Docker release, runtime logs, and Kubernetes traffic in DEEPLOi](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
+[![Play the DEEPLOi walkthrough covering Docker deployments, Kubernetes, access, and recovery](docs/media/deeploi-walkthrough.webp)](docs/media/deeploi-walkthrough.mp4?raw=true)
 
-Set up Launchpad from a pinned container image, configure its readiness check, and promote the Docker release. Then inspect release history, runtime logs, and Orbit API’s Kubernetes ingress. [Open the MP4](docs/media/deeploi-walkthrough.mp4?raw=true) or [explore the read-only workspace](https://deplj-demo.k14net.org/).
+[Watch the 2:41 walkthrough](docs/media/deeploi-walkthrough.mp4?raw=true) or [explore the read-only workspace](https://deplj-demo.k14net.org/). The recording starts with a real Docker deploy on a local instance and uses a populated workspace to show day-to-day operations. The pull request preview is simulated.
+
+<details>
+<summary>Video chapters</summary>
+
+- **0:00 — Deploy an application.** Import a pinned OCI image, set a readiness check, queue the Docker release, and promote it.
+- **0:41 — Review releases and environments.** Find deployments on Overview, inspect environments, and locate the rollback control and project X-ray.
+- **1:03 — Operate Kubernetes.** Review cluster health, plan an application with scaling, trace traffic, and inspect pod logs.
+- **1:26 — Review pull request previews.** Follow a pinned commit through deployment, HTTPS readiness, and cleanup.
+- **1:43 — Troubleshoot a deployment.** Inspect the observability workspace and investigate active issues.
+- **1:56 — Configure access and approvals.** Review scoped variables and `.env` import, project roles, deployment approval rules, and environment freezes.
+- **2:18 — Connect and maintain.** Explore integrations, GitHub App setup, notification settings, and cluster recovery.
+
+</details>
 
 ## Quick start
 
