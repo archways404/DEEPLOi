@@ -36,7 +36,7 @@ pub async fn request(operation: HostOperation) -> Result<Value> {
     #[cfg(not(unix))]
     {
         let _ = operation;
-        bail!("the DEPLj Full host helper is available only on Linux")
+        bail!("the DEEPLOi Full host helper is available only on Linux")
     }
     #[cfg(unix)]
     {
@@ -67,7 +67,7 @@ async fn request_unix(operation: HostOperation) -> Result<Value> {
     let response = tokio::time::timeout(timeout, async {
         let mut stream = UnixStream::connect(HOST_SOCKET)
             .await
-            .context("connect to the DEPLj Full host helper")?;
+            .context("connect to the DEEPLOi Full host helper")?;
         stream
             .write_all(&encoded)
             .await

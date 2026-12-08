@@ -1,16 +1,16 @@
 name: Bug report
-description: Report a reproducible problem with DEPLj.
+description: Report a reproducible problem with DEEPLOi.
 title: "[Bug] "
 body:
   - type: markdown
     attributes:
       value: |
         This issue is public. Remove credentials, tokens, private URLs, and other sensitive information before posting.
-        For vulnerabilities, follow the [security policy](https://github.com/archways404/DEPLj/security/policy).
+        For vulnerabilities, follow the [security policy](https://github.com/archways404/DEEPLOi/security/policy).
   - type: input
     id: version
     attributes:
-      label: DEPLj version
+      label: DEEPLOi version
       description: Enter the version shown in the console, or the image tag or commit you ran.
     validations:
       required: true

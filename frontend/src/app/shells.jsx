@@ -14,7 +14,7 @@ import { TerminalPanelContext, terminalPanelId } from '../lib/terminal-panel'
 export function AppGate() {
   const auth = useAuth()
   const location = useLocation()
-  if (auth.loading) return <div className="grid min-h-screen place-items-center"><LoadingState label="Starting DEPLj" /></div>
+  if (auth.loading) return <div className="grid min-h-screen place-items-center"><LoadingState label="Starting DEEPLOi" /></div>
   if (auth.error) return <div className="mx-auto max-w-xl p-6"><ErrorState error={auth.error} /></div>
   if (auth.configured === false && location.pathname !== '/setup') return <Navigate to="/setup" replace />
   if (location.pathname === '/invite' && !auth.bootstrap?.demo_mode) return <Outlet />
@@ -48,7 +48,7 @@ const navigationGroups = [
   { label: 'Observe', items: [['/issues', 'Issues', AlertTriangle], ['/observability', 'Observability', Radar], ['/activity', 'Activity', Activity], ['/settings', 'Settings', Settings]] },
 ]
 
-const routeTitles = { dashboard: 'Overview', applications: 'Application control', projects: 'Projects', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
+const routeTitles = { dashboard: 'Overview', demo: 'PR preview walkthrough', applications: 'Application control', projects: 'Projects', deployments: 'Runtime deployments', destinations: 'Deployment destinations', clusters: 'Kubernetes', topology: 'Cluster topology', issues: 'Operational issues', observability: 'Observability', routes: 'Traffic routes', integrations: 'Connections', activity: 'Activity ledger', settings: 'Readiness and recovery' }
 
 export function AppLayout() {
   const { user } = useAuth()
@@ -59,7 +59,7 @@ export function AppLayout() {
 
 function BugReportLink({ className }) {
   const version = useAuth().bootstrap?.version
-  const url = new URL('https://github.com/archways404/DEPLj/issues/new')
+  const url = new URL('https://github.com/archways404/DEEPLOi/issues/new')
   url.searchParams.set('template', 'bug-report.yml')
   if (version) url.searchParams.set('version', version)
 
@@ -132,7 +132,7 @@ function OwnerLayout() {
     document.documentElement.dataset.theme = theme
   }, [theme])
   useEffect(() => {
-    document.title = `${routeTitles[rootRoute] || 'Project workspace'} · DEPLj`
+    document.title = `${routeTitles[rootRoute] || 'Project workspace'} | DEEPLOi`
   }, [rootRoute])
   useEffect(() => {
     mainContent.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' })
@@ -219,9 +219,9 @@ function OwnerLayout() {
   return <TerminalPanelContext.Provider value={openTerminal}>
   <div className="flex h-dvh flex-col overflow-hidden bg-canvas text-foreground">
     <a href="#main-content" className="fixed left-4 top-4 z-[60] -translate-y-24 rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-semibold text-accent-ink transition-transform focus:translate-y-0 motion-reduce:transition-none">Skip to main content</a>
-    <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-1 border-b bg-canvas/95 px-3 backdrop-blur lg:hidden">
-      <Brand />
-      <div className="flex items-center gap-1">
+    <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-1 border-b bg-canvas/95 px-2 backdrop-blur sm:px-3 lg:hidden">
+      <Brand compact />
+      <div className="flex shrink-0 items-center gap-1">
         <Button variant="ghost" size="sm" className="size-9 p-0" onClick={() => setCommandOpen(true)} aria-label="Open command center"><Search className="size-4" aria-hidden="true" /></Button>
         <ChangelogButton iconOnly />
         {terminalToggle}
@@ -236,15 +236,29 @@ function OwnerLayout() {
         <BugReportLink className="min-h-10 w-full text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" />
       </nav>
       <div className="shrink-0 border-t border-border p-4">
-        {demo && <div className="mb-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-sidebar-raised px-3 py-2 text-xs font-medium text-sidebar-foreground"><FlaskConical className="size-4 text-accent" aria-hidden="true" />Simulated workspace</div>}
-        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">{publicDemo ? 'Public demo' : 'Owner account'}</p></div><Button variant="ghost" size="sm" className="hidden text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground lg:inline-flex" onClick={toggleTheme} aria-label={themeLabel}><ThemeIcon className="size-4" aria-hidden="true" /></Button></div>
+        {demo && !publicDemo && <div className="mb-3 flex items-center gap-2 rounded-[var(--radius-sm)] bg-sidebar-raised px-3 py-2 text-xs font-medium text-sidebar-foreground"><FlaskConical className="size-4 text-accent" aria-hidden="true" />Simulated workspace</div>}
+        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-sidebar-raised font-mono text-xs font-semibold text-sidebar-foreground">{auth.user?.username?.slice(0, 2).toUpperCase()}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{auth.user?.username}</p><p className="text-xs text-sidebar-muted">{publicDemo ? 'Read-only access' : 'Owner account'}</p></div><Button variant="ghost" size="sm" className="hidden text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground lg:inline-flex" onClick={toggleTheme} aria-label={themeLabel}><ThemeIcon className="size-4" aria-hidden="true" /></Button></div>
         {!demo && <Button className="mt-3 w-full border-border bg-transparent text-sidebar-muted hover:bg-sidebar-raised hover:text-sidebar-foreground" variant="secondary" size="sm" onClick={() => auth.signOut()}><LogOut className="size-4" />Sign out</Button>}
       </div>
     </aside>
     {open && <button className="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" tabIndex={-1} aria-label="Dismiss navigation overlay" onClick={closeNavigation} />}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:pl-72">
-      <div className="relative z-20 hidden h-16 shrink-0 items-center justify-between border-b bg-canvas/90 px-8 backdrop-blur lg:flex"><div><p className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted">DEPLj control plane</p><p className="mt-1 text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p></div><button type="button" onClick={() => setCommandOpen(true)} className="group mx-6 flex min-h-9 w-full max-w-md items-center gap-2 rounded-[var(--radius-sm)] border bg-surface px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground"><Search className="size-3.5" aria-hidden="true" /><span className="flex-1">Search workspaces and actions</span><kbd className="rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem] group-hover:border-border-strong">Ctrl K</kbd></button><div className="flex items-center gap-3"><span className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted"><span className="size-2 rounded-full bg-success" />Control plane online</span>{demo && <span className="shrink-0 rounded-full bg-accent-soft px-3 py-1 font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-accent-strong">Demo data</span>}<ChangelogButton iconOnly />{terminalToggle}</div></div>
-      {demo && <div className="shrink-0 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8"><span className="font-semibold">Simulation mode.</span> {publicDemo ? 'Explore sample workloads and simulate releases in this tab.' : 'Actions on the overview change sample data only.'}</div>}
+      <div className="relative z-20 hidden h-16 shrink-0 items-center gap-4 border-b bg-surface px-6 lg:flex xl:px-8">
+        <p className="min-w-0 flex-1 truncate text-sm font-semibold">{routeTitles[rootRoute] || 'Project workspace'}</p>
+        <button type="button" onClick={() => setCommandOpen(true)} className="group flex min-h-9 min-w-0 max-w-md flex-[2] items-center gap-2 rounded-[var(--radius-sm)] border bg-canvas px-3 text-left text-xs text-muted transition-colors hover:border-border-strong hover:bg-surface-raised hover:text-foreground">
+          <Search className="size-4 shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate">Search workspaces and actions</span>
+          <kbd className="shrink-0 rounded border bg-surface-inset px-1.5 py-0.5 font-mono text-[0.625rem]">Ctrl K</kbd>
+        </button>
+        <div className="flex shrink-0 items-center gap-2 xl:gap-3">
+          <ChangelogButton iconOnly />
+          {terminalToggle}
+        </div>
+      </div>
+      {demo && !publicDemo && <div className="flex shrink-0 items-center justify-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-2 text-center text-xs font-medium text-accent-strong lg:px-8">
+        <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
+        <span><strong>Simulation mode.</strong> Actions on the overview change sample data only.</span>
+      </div>}
       <main ref={mainContent} id="main-content" tabIndex={-1} className="app-grid min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"><div className="mx-auto min-w-0 max-w-[96rem] p-4 sm:p-6 lg:p-8 xl:p-10"><Outlet /></div></main>
       <WorkspaceTerminal open={showTerminal} onClose={closeTerminal} source={deploymentOutput || terminalSource} />
     </div>
@@ -253,9 +267,9 @@ function OwnerLayout() {
   </TerminalPanelContext.Provider>
 }
 
-function Brand({ inverse = false, home = "/dashboard" }) {
+function Brand({ inverse = false, home = "/dashboard", compact = false }) {
   const version = useAuth().bootstrap?.version
-  return <NavLink to={home} className={cn('flex items-center gap-3 font-semibold tracking-tight', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative shrink-0"><img src="/deplj-logo.png" alt="" width="32" height="32" className="size-8" /><span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-sidebar bg-success" aria-hidden="true" /></span><span>DEPLj</span><span className={cn('font-mono text-[0.625rem] font-medium', inverse ? 'text-sidebar-muted' : 'text-muted')}>{version && `v${version}`}</span></NavLink>
+  return <NavLink to={home} className={cn('flex items-center gap-3 font-semibold tracking-tight', compact && 'gap-1.5 sm:gap-3', inverse ? 'text-sidebar-foreground' : 'text-foreground')}><span className="relative shrink-0"><img src="/deeploi-logo.png" alt="" width="32" height="32" className="size-8" /><span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-sidebar bg-success" aria-hidden="true" /></span><span>DEEPLOi</span><span className={cn('font-mono text-[0.625rem] font-medium', compact && 'hidden min-[380px]:inline', inverse ? 'text-sidebar-muted' : 'text-muted')}>{version && `v${version}`}</span></NavLink>
 }
 
 const projectTabs = [['', 'X-ray'], ['environments', 'Environments'], ['releases', 'Releases'], ['logs', 'Logs'], ['routes', 'Routes'], ['secrets', 'Variables'], ['settings', 'Settings']]

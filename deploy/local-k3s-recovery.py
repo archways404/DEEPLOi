@@ -180,7 +180,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, help="Original Compose stack name")
     parser.add_argument("--control-volume", required=True, help="Original named volume mounted at /var/lib/deplj")
-    parser.add_argument("--tool-image", required=True, help="Trusted DEPLj image containing age and tar")
+    parser.add_argument("--tool-image", required=True, help="Trusted DEEPLOi image containing age and tar")
     actions = parser.add_subparsers(dest="action", required=True)
     save = actions.add_parser("backup")
     save.add_argument("archive", type=Path)

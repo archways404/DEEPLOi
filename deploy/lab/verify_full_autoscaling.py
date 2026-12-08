@@ -49,7 +49,7 @@ def verify(plane, cluster_id):
     if not registered or registered["ownership_class"] != "managed":
         raise RuntimeError("The chosen cluster must be registered by the native Full helper.")
     if not plane.request(f"/clusters/{cluster_id}/test", {})["reachable"]:
-        raise RuntimeError("DEPLj cannot reach the managed cluster.")
+        raise RuntimeError("DEEPLOi cannot reach the managed cluster.")
 
     server = json.loads(kubectl("version", "-o", "json"))["serverVersion"]["gitVersion"]
     metrics_path = ("-n", "kube-system", "deployment/metrics-server")
@@ -68,7 +68,7 @@ def verify(plane, cluster_id):
     def available():
         return plane.request(f"/clusters/{cluster_id}/overview", timeout=20)["capabilities"]["resource_metrics"]
 
-    wait_until(available, "DEPLj resource metrics", timeout=180)
+    wait_until(available, "DEEPLOi resource metrics", timeout=180)
     namespace = "deplj-hpa-" + uuid.uuid4().hex[:12]
     kubectl("create", "namespace", namespace)
 
@@ -99,10 +99,10 @@ def verify(plane, cluster_id):
 
         kubectl("scale", *metrics_path, "--replicas=0")
         try:
-            wait_until(lambda: not available(), "DEPLj detecting degraded Metrics Server", timeout=180)
+            wait_until(lambda: not available(), "DEEPLOi detecting degraded Metrics Server", timeout=180)
         finally:
             kubectl("scale", *metrics_path, f"--replicas={replicas}")
-        wait_until(available, "DEPLj detecting recovered Metrics Server", timeout=180)
+        wait_until(available, "DEEPLOi detecting recovered Metrics Server", timeout=180)
     finally:
         kubectl("delete", "namespace", namespace, "--ignore-not-found", "--wait=false")
     print(json.dumps({"k3s": server, "metrics_server": image, "target_replicas": [1, 3, 1],

@@ -464,7 +464,7 @@ export function IntegrationsPage() {
             <p className="mt-2 text-sm leading-6">
               If the installed VoidAuth version does not provide a safe service
               credential, protected routes remain in manual-action-required
-              state. DEPLj never stores an owner's browser cookie or claims a
+              state. DEEPLOi never stores an owner's browser cookie or claims a
               public route is protected without verification.
             </p>
           </div>
@@ -495,7 +495,7 @@ export function IntegrationsPage() {
           />
           {form.kind !== "github" && <Input
             label={editingCheckGate ? "CheckGate URL" : "Base URL"}
-            hint={editingCheckGate ? "Use the CheckGate server URL reachable from DEPLj." : undefined}
+            hint={editingCheckGate ? "Use the CheckGate server URL reachable from DEEPLOi." : undefined}
             type="url"
             value={form.base_url}
             onChange={(e) => setForm({ ...form, base_url: e.target.value })}
@@ -515,7 +515,7 @@ export function IntegrationsPage() {
         open={Boolean(removing)}
         onClose={() => setRemoving(null)}
         title="Remove integration"
-        description={`Remove ${removing?.name || "this connection"} and its encrypted credential from DEPLj.`}
+        description={`Remove ${removing?.name || "this connection"} and its encrypted credential from DEEPLOi.`}
         destructive
         actions={
           <>
@@ -756,7 +756,7 @@ export function RoutesPage({ embedded = false }) {
                   <div>
                     <p className="text-sm font-semibold">This route will remain blocked</p>
                     <p className="mt-1 text-xs leading-5 text-muted">
-                      DEPLj records the requested policy but will not write or activate a VoidAuth rule without a verified machine credential contract.
+                      DEEPLOi records the requested policy but will not write or activate a VoidAuth rule without a verified machine credential contract.
                     </p>
                   </div>
                 </div>
@@ -808,7 +808,7 @@ function ManagedRouteCard({ route, focused = false, publicDemo }) {
       "Apply the requested group policy and connect the rule to the Nginx route.",
       "Verify an anonymous request is challenged and an allowed user reaches the upstream.",
     ],
-    verification: "DEPLj keeps this route blocked until a supported machine-authentication contract can verify the result.",
+    verification: "DEEPLOi keeps this route blocked until a supported machine-authentication contract can verify the result.",
   };
   const manual = route.status === "manual_action_required" || route.protection_mode === "voidauth";
   const tlsLabel = route.tls_mode === "none" ? "HTTP only" : `${titleCase(route.tls_mode)} TLS`;
@@ -903,7 +903,7 @@ function ManagedRouteCard({ route, focused = false, publicDemo }) {
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
         title="Remove managed route"
-        description={`Remove ${route.domain}${route.path} from DEPLj. Any owned Nginx UI ingress is reconciled before the desired route is deleted.`}
+        description={`Remove ${route.domain}${route.path} from DEEPLOi. Any owned Nginx UI ingress is reconciled before the desired route is deleted.`}
         destructive
         actions={
           <>
@@ -1098,7 +1098,7 @@ export function SettingsPage() {
   const boundaryControls = [
     ["tls_proxy_restricted", "TLS proxy access is restricted", "Only trusted users and networks can reach the authenticated control plane."],
     ["managed_ports_firewalled", "Managed ports are firewalled", `Only the ingress layer can reach ${data.port_range.start}-${data.port_range.end}.`],
-    ["docker_authority_restricted", "Docker authority is restricted", "The socket or remote context is accessible only to the DEPLj service identity."],
+    ["docker_authority_restricted", "Docker authority is restricted", "The socket or remote context is accessible only to the DEEPLOi service identity."],
     ["docker_config_protected", "Docker credentials are protected", "Context TLS keys, SSH material, and registry credentials are excluded from ordinary backups and support bundles."],
   ];
   const checks = [
@@ -1124,7 +1124,7 @@ export function SettingsPage() {
       <Header
         eyebrow="Release operations"
         title="Readiness and recovery"
-        description="DEPLj keeps release blockers explicit and gives operators a consistent control-plane snapshot without exposing the master key."
+        description="DEEPLOi keeps release blockers explicit and gives operators a consistent control-plane snapshot without exposing the master key."
       />
       {!bootstrap?.demo_mode && <div className="mt-7 space-y-4"><DepljUpdates /><OperationalNotifications /></div>}
       <Card className="mt-7" tone={data.release_ready ? "default" : "accent"}>
@@ -1155,7 +1155,7 @@ export function SettingsPage() {
             <p className="font-mono text-xs font-semibold uppercase tracking-[0.12em] text-muted">Host authority</p>
             <h2 className="mt-2 text-xl font-semibold tracking-tight">Production trust boundary</h2>
             <p className="mt-2 text-sm leading-6 text-muted">
-              DEPLj can verify its public origin, but only the operator can confirm the surrounding firewall, proxy, socket, and credential controls. Saving this declaration is audited and can be revoked at any time.
+              DEEPLOi can verify its public origin, but only the operator can confirm the surrounding firewall, proxy, socket, and credential controls. Saving this declaration is audited and can be revoked at any time.
             </p>
           </div>
           <Status value={boundary.ready ? "ready" : "manual_action_required"} />
@@ -1270,7 +1270,7 @@ export function SettingsPage() {
             <KeyRound className="size-5 text-muted" />
             <h2 className="mt-4 font-semibold">Backup boundary</h2>
             <p className="mt-2 text-sm leading-6 text-muted">
-              Back up the SQLite database, DEPLj configuration, and master key
+              Back up the SQLite database, DEEPLOi configuration, and master key
               together. A database backup without the key cannot recover
               encrypted values.
             </p>
@@ -1280,7 +1280,7 @@ export function SettingsPage() {
             {data.last_database_snapshot && <p className="mt-3 text-xs leading-5 text-muted">Last generated {formatTime(data.last_database_snapshot)}</p>}
             {backup.error && <div className="mt-3"><ErrorState error={backup.error} /></div>}
             <a className="mt-3 inline-flex min-h-9 items-center text-sm font-semibold text-accent-strong hover:underline"
-              href="https://github.com/archways404/DEPLj/blob/main/docs/control-plane-recovery.md"
+              href="https://github.com/archways404/DEEPLOi/blob/main/docs/control-plane-recovery.md"
               target="_blank" rel="noreferrer">Set up encrypted recovery backups</a>
             <p className="mt-3 text-xs leading-5 text-warning">The snapshot contains encrypted credentials. Store it securely and back up the exact master key separately.</p>
           </Card>

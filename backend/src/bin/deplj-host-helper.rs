@@ -87,7 +87,7 @@ fn print_report(json: bool) {
             serde_json::to_string_pretty(&report).expect("preflight report serializes")
         );
     } else {
-        println!("DEPLj Full host preflight\n");
+        println!("DEEPLOi Full host preflight\n");
         for check in &report.checks {
             println!(
                 "[{:<7}] {:<34} {}",
@@ -170,7 +170,7 @@ mod unix {
         fs::set_permissions(HOST_SOCKET, fs::Permissions::from_mode(0o660))
             .context("set helper socket permissions")?;
         eprintln!(
-            "DEPLj host helper listening on {HOST_SOCKET}; allowed peer UID {}",
+            "DEEPLOi host helper listening on {HOST_SOCKET}; allowed peer UID {}",
             config.allowed_uid
         );
         loop {
@@ -268,7 +268,7 @@ mod unix {
         )
         .context("parse the helper config")?;
         if config.allowed_uid == 0 {
-            bail!("allowed_uid must identify the unprivileged DEPLj worker, not root");
+            bail!("allowed_uid must identify the unprivileged DEEPLOi worker, not root");
         }
         Ok(config)
     }

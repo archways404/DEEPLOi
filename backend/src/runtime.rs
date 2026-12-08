@@ -360,7 +360,7 @@ fn validate_compose_model(model: &serde_json::Value) -> Result<()> {
         }
         if service.get("ports").is_some_and(value_is_present) {
             bail!(
-                "Compose service {name} publishes ports directly; configure routed services in DEPLj instead"
+                "Compose service {name} publishes ports directly; configure routed services in DEEPLOi instead"
             );
         }
         if let Some(volumes) = service.get("volumes").and_then(serde_json::Value::as_array) {
@@ -413,7 +413,7 @@ fn validate_compose_model(model: &serde_json::Value) -> Result<()> {
     }
     for section in ["configs", "secrets"] {
         if model.get(section).is_some_and(value_is_present) {
-            bail!("Compose {section} are forbidden; use DEPLj-managed encrypted secret bindings");
+            bail!("Compose {section} are forbidden; use DEEPLOi-managed encrypted secret bindings");
         }
     }
     Ok(())

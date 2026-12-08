@@ -55,7 +55,7 @@ export function ProjectBackupSchedule({ path, data, created, onChange }) {
       {run.error && <ErrorState error={run.error} />}
     </div>}
     <Dialog open={Boolean(draft)} onClose={close} title="Schedule off-host backups"
-      description="DEPLj can stop the project cluster briefly during this one-hour maintenance window."
+      description="DEEPLOi can stop the project cluster briefly during this one-hour maintenance window."
       actions={<>
         <Button variant="secondary" disabled={save.isPending} onClick={close}>Cancel</Button>
         <Button type="submit" form="project-backup-schedule" loading={save.isPending}>Save schedule</Button>

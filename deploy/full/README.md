@@ -1,6 +1,6 @@
-# DEPLj Full host boundary
+# DEEPLOi Full host boundary
 
-DEPLj Full preview installs the control plane and its host helper on a clean Linux AMD64 host. The bundle includes pinned k3s and kubectl binaries. After you create the owner account, DEPLj guides you through installing k3s as a system service and registering the cluster.
+DEEPLOi Full preview installs the control plane and its host helper on a clean Linux AMD64 host. The bundle includes pinned k3s and kubectl binaries. After you create the owner account, DEEPLOi guides you through installing k3s as a system service and registering the cluster.
 
 ## Install from the bundle
 
@@ -26,7 +26,7 @@ Open `http://127.0.0.1:8080` or your configured HTTPS origin. Read the token wit
 
 Native cold recovery covers a single-node Full installation with a registered
 managed k3s cluster, SQLite, and the default local-path storage. Retain the exact
-Full bundle used to install the source. The encrypted archive includes the DEPLj
+Full bundle used to install the source. The encrypted archive includes the DEEPLOi
 database, owner and deployment state, master key, host operation journal, k3s
 datastore and server token, node password, and local-path volume contents. Plan
 separate recovery for external storage, custom host paths, proxy configuration,
@@ -115,7 +115,7 @@ published SHA-256 digests. Maintenance runs as root on the native host and
 requires a cold maintenance window. The review identifies both versions, the
 backup hash, the managed destination, and the expected effects. [K3s manual upgrades](https://docs.k3s.io/upgrades/manual) [K3s SQLite rollback](https://docs.k3s.io/upgrades/roll-back)
 
-Use the bundle matching your installed DEPLj and host-helper binaries. If
+Use the bundle matching your installed DEEPLOi and host-helper binaries. If
 those came from an earlier bundle that included native cold recovery, keep
 its `bin` and `frontend` directories and overlay the maintenance files from
 the newer, trusted bundle. Run these commands from the original bundle
@@ -142,7 +142,7 @@ cp -a /path/to/new-full-bundle/artifacts/upgrades/. artifacts/upgrades/
 3. Run the same command with `--confirm 'upgrade:REVIEWED_SHA256'`, using the
    full confirmation from the review. The command replaces the binary,
    verifies the API, matching Ready node, and core deployments, then starts
-   DEPLj and records the new version. In **Kubernetes**, use **Test
+   DEEPLOi and records the new version. In **Kubernetes**, use **Test
    connection** on the existing managed destination and check your workloads.
    Keep the pre-upgrade backup and matching bundle for rollback.
 
@@ -151,8 +151,8 @@ cp -a /path/to/new-full-bundle/artifacts/upgrades/. artifacts/upgrades/
 Rollback uses the exact pre-upgrade archive recorded on this host. It rewinds
 Kubernetes state and default local-path volume data to that backup. Save any
 changes you need from after the backup, including data on external storage,
-before proceeding. The current DEPLj database, vault, and owner are
-preserved. Reconcile application or environment changes made in DEPLj after
+before proceeding. The current DEEPLOi database, vault, and owner are
+preserved. Reconcile application or environment changes made in DEEPLOi after
 the checkpoint with the restored Kubernetes state. Complete this rollback before
 rotating the cluster credential if you still need the upgrade checkpoint.
 Rollback refuses a checkpoint with older credential state because it would
@@ -204,10 +204,10 @@ python3 deploy/full/rotate-credential.py --owner OWNER \
   --confirm 'rotate:REVIEWED_SHA256'
 ```
 
-DEPLj creates a new token Secret for the existing
+DEEPLOi creates a new token Secret for the existing
 `deplj-system/deplj-control-plane` service account, verifies its
 authentication and permissions, and proves it can read the native node
-before storing it in the encrypted vault. DEPLj probes the stored replacement
+before storing it in the encrypted vault. DEEPLOi probes the stored replacement
 again before deleting the previous token Secret. Namespace grants continue to
 use the same service account. [Kubernetes service account token lifecycle](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#manual-secret-management-for-serviceaccounts)
 
@@ -226,7 +226,7 @@ token material within the helper and vault. An owner client can use
 
 ## Reviewed repair and uninstall
 
-Use `lifecycle.py` from the Full bundle that matches the installed DEPLj and
+Use `lifecycle.py` from the Full bundle that matches the installed DEEPLOi and
 host helper. For a previous installation, use the bundle overlay described
 in [native maintenance](#reviewed-native-k3s-upgrade-and-rollback). These
 commands target a registered native single-node SQLite cluster. They run
@@ -234,7 +234,7 @@ as root in a cold maintenance window.
 
 Shut down stateful workloads cleanly. Disable and stop the native services
 and reboot, following [Create an off-host backup](#create-an-off-host-backup).
-If the k3s unit is already missing, disable the two DEPLj units and reboot.
+If the k3s unit is already missing, disable the two DEEPLOi units and reboot.
 
 ### Repair the installed k3s pin
 
@@ -250,7 +250,7 @@ sudo python3 -B deploy/full/lifecycle.py repair \
 Run it again with the full `--confirm 'repair:REVIEWED_SHA256'` from review.
 The command keeps copies of the changed originals and reinstalls the reviewed
 files. It starts k3s, verifies the API, node, and core deployments, then brings
-DEPLj back. Use **Test connection** on the existing managed destination and
+DEEPLOi back. Use **Test connection** on the existing managed destination and
 check your workloads. Use [native recovery](#native-backup-and-restore) for
 lost or damaged SQLite data or volumes.
 
@@ -269,7 +269,7 @@ Run it again with the full `--confirm 'uninstall:REVIEWED_SHA256'` from review.
 The command retires the native binary, service unit, config, node identity,
 and k3s data tree. Keep the reviewed `.deplj-uninstall-*` paths, which include
 the datastore and local-path volumes, and the encrypted off-host backup.
-DEPLj returns with its native destination disconnected and its configuration,
+DEEPLOi returns with its native destination disconnected and its configuration,
 owner, and external destinations intact. External storage and shared host
 networking state are kept in place. Recovery uses the reviewed backup on a
 clean Full host. [K3s storage and uninstall behavior](https://docs.k3s.io/installation/uninstall)
@@ -283,7 +283,7 @@ and progress. Return the recovery identity to offline storage when done.
 
 ## Enroll a native k3s worker
 
-Run enrollment from the Full bundle that matches the installed DEPLj and
+Run enrollment from the Full bundle that matches the installed DEEPLOi and
 host-helper binaries. Enrollment adds scheduling capacity to the existing
 managed cluster in **Kubernetes**. Its API and datastore stay on the original
 server. Use a separate, clean Linux AMD64 worker with systemd, Python 3 and
@@ -425,13 +425,13 @@ Preflight is safe to run without root. It reads operating-system, cgroup, resour
 
 ## Run the preview control plane on the host
 
-`full-preview` is an explicit build target containing both DEPLj binaries, the built UI, the host installer and service files, and pinned k3s and kubectl binaries. Export it from the repository checkout:
+`full-preview` is an explicit build target containing both DEEPLOi binaries, the built UI, the host installer and service files, and pinned k3s and kubectl binaries. Export it from the repository checkout:
 
 ```sh
 docker buildx build --platform linux/amd64 --target full-preview --output type=local,dest=./deploy/lab/artifacts/full-preview-dist .
 ```
 
-The exported bundle contains `bin`, `artifacts`, `frontend/dist`, and `deploy/full`. Run the bundle installer above or use the manual commands below. The default Docker build target produces DEPLj Connect.
+The exported bundle contains `bin`, `artifacts`, `frontend/dist`, and `deploy/full`. Run the bundle installer above or use the manual commands below. The default Docker build target produces DEEPLOi Connect.
 
 `deplj.service` runs the native control plane as the unprivileged `deplj` account. It binds to loopback, owns its SQLite state under `/var/lib/deplj`, and reads the first-run token and vault key as systemd credentials. It can start when either k3s or the helper is unavailable. Install the `deplj` binary and built UI from the same revision as the helper. Manual installations use host Git and kubectl on the service path.
 
@@ -466,7 +466,7 @@ over 16 KiB, and versions other than `deplj.host.v1`.
 
 Authentication uses the kernel's Unix peer credentials, not a bearer secret. The root-owned config contains the one numeric UID allowed to call the service. Root is also accepted for recovery. The socket is `0660` and owned by `root:deplj`; group membership grants reachability, while the configured UID remains the authorization decision. If the control plane runs in a container, `allowed_uid` must be the numeric host-kernel UID observed for that container process. User-namespace remapping must be accounted for explicitly.
 
-Install this foundation only after replacing the example UID with the actual unprivileged DEPLj worker UID:
+Install this foundation only after replacing the example UID with the actual unprivileged DEEPLOi worker UID:
 
 ```sh
 getent group deplj >/dev/null || sudo groupadd --system deplj
@@ -488,15 +488,15 @@ sudo -u '#991' /usr/local/libexec/deplj-host-helper request verify-install OPERA
 
 The two client examples assume the example `allowed_uid` of `991`; replace both with the value you configured.
 
-The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEPLj keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after systemd accepts the start request. Acceptance can be retried while the service activates. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Online upgrade, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
+The install plan validates a lowercase DNS node name and usable IPv4 address, reruns preflight, and returns every intended directory, pinned download, digest, file body/mode/hash, service transition, and acceptance probe. Traefik and ServiceLB are disabled because DEEPLOi keeps public ingress outside the cluster; CoreDNS, local storage, Metrics Server, and network policy remain enabled. `execute-install` repeats that plan and preflight, refuses stale confirmation, journals before action, never replaces existing K3s files, and stops after systemd accepts the start request. Acceptance can be retried while the service activates. `verify-install` resumes only that matching active journal, checks the active service, exact server version and Ready node, then uses an immutable official Kubernetes test-image digest in a disposable namespace to prove scheduling, cluster DNS, local-path persistence across pod replacement, resource metrics, and cleanup. Both responses have `complete: false`; credential and registration stages remain pending. Online upgrade, repair, or uninstall requires its own reviewed typed request, filesystem policy, recovery behavior, and acceptance test; none may be smuggled in as a shell string or generic command runner.
 
 `provision_credentials` is intentionally absent from the diagnostic CLI because its successful response contains the one credential envelope that the control plane must immediately encrypt. An authenticated socket client supplies `credentials:<operation-id>:<plan-id>:<cluster-id>`. The helper creates a dedicated service account, read-only cluster discovery and resource-metrics access, plus application-operator permissions only in `deplj-system`; it proves that node deletion and cross-namespace secret reads are denied. Project namespaces receive only the separately reviewed grant described below rather than implicit cluster-wide administration. The embedded-CA/token kubeconfig is never written by the helper or placed in its journal or logs.
 
 The authenticated control-plane endpoint `POST /api/managed-host/register` is the only supported credential consumer. It requires `register:<operation-id>:<plan-id>:<cluster-id>`, calls the socket directly, validates the returned endpoint/context/auth mode, encrypts the kubeconfig with the existing vault, and zeroizes the plaintext buffer. Registration is crash-safe: the database first holds an `external/not_tested/installing` cluster with encrypted credentials; only after idempotent `complete_registration` closes the host journal does one transaction promote it to `managed/connected/healthy`. A matching retry reuses the encrypted record, while ordinary external edit/disconnect paths reject both partial and completed lifecycle ownership.
 
-The Kubernetes screen exposes the same boundary through **DEPLj Full preview**. The control plane proxies only the typed helper operations at `/api/managed-host/status`, `/preflight`, `/plan`, `/execute`, `/verify`, and `/register`. The setup rail keeps the immutable host evidence and pinned plan visible, requires the exact `install:<plan-id>` phrase before mutation, runs the disposable acceptance contract, and registers the encrypted scoped credential only after every probe passes. If the helper socket is unavailable, the dialog explains the boundary and leaves external-cluster connection available.
+The Kubernetes screen exposes the same boundary through **DEEPLOi Full preview**. The control plane proxies only the typed helper operations at `/api/managed-host/status`, `/preflight`, `/plan`, `/execute`, `/verify`, and `/register`. The setup rail keeps the immutable host evidence and pinned plan visible, requires the exact `install:<plan-id>` phrase before mutation, runs the disposable acceptance contract, and registers the encrypted scoped credential only after every probe passes. If the helper socket is unavailable, the dialog explains the boundary and leaves external-cluster connection available.
 
-Managed application namespaces use a second content-addressed contract. `plan_namespace_grant` accepts only a canonical managed-cluster UUID and a dedicated non-system DNS label. `apply_namespace_grant` requires `grant:<cluster-id>:<namespace>:<plan-id>`, refuses to adopt an existing namespace without matching DEPLj ownership labels, then applies only a Namespace, namespaced Role, and RoleBinding. Fixed permission probes require deployment, Secret, and PVC writes inside that namespace while requiring namespace deletion to remain denied. The diagnostic CLI cannot invoke the mutating operation.
+Managed application namespaces use a second content-addressed contract. `plan_namespace_grant` accepts only a canonical managed-cluster UUID and a dedicated non-system DNS label. `apply_namespace_grant` requires `grant:<cluster-id>:<namespace>:<plan-id>`, refuses to adopt an existing namespace without matching DEEPLOi ownership labels, then applies only a Namespace, namespaced Role, and RoleBinding. Fixed permission probes require deployment, Secret, and PVC writes inside that namespace while requiring namespace deletion to remain denied. The diagnostic CLI cannot invoke the mutating operation.
 
 The control plane records only verified grants in `managed_cluster_namespace_grants`, binds the record to the exact cluster, namespace, plan, manifest digest, and permission evidence, and audits the operator. Both environment placement and application apply fail closed for a managed cluster until the matching grant is applied. A unique database boundary prevents two environments from claiming the same namespace on one cluster. The project UI reuses the same reviewed grant flow when creating an environment or changing its placement; external Kubernetes clusters retain their explicit kubeconfig workflow.
 
@@ -512,7 +512,7 @@ The target artifact is pinned in source:
 - official Linux amd64 binary URL, not a moving channel or install pipe
 - SHA-256 `265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda`
 
-Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Use **DEPLj Connect** for Docker and external Kubernetes.
+Future privileged operations must extend this root-owned service through the allowlisted request model. The web container and general job worker never receive arbitrary command fields, shell text, bearer tokens in process arguments, or direct write access to `/etc/systemd/system`, `/etc/rancher`, or `/var/lib/rancher`. Use **DEEPLOi Connect** for Docker and external Kubernetes.
 
 ## Review the recovery topology
 
@@ -539,7 +539,7 @@ upgrades with enrolled workers remain outside the single-node workflow.
 ## Recover worker-local volumes
 
 Use this cold procedure to back up and restore default local-path storage on
-an enrolled worker that still has its DEPLj enrollment and original k3s pin.
+an enrolled worker that still has its DEEPLOi enrollment and original k3s pin.
 The server must retain the PersistentVolume records and node identity. Back up
 any external storage separately. Server-wide recovery and version transitions
 still require the single-node maintenance procedure.

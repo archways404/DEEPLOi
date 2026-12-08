@@ -94,7 +94,7 @@ pub async fn start(state: AppState) -> Result<()> {
     tx.commit().await?;
     if let Some(target) = target {
         let client = reqwest::Client::builder()
-            .user_agent(format!("DEPLj/{}", crate::VERSION))
+            .user_agent(format!("DEEPLOi/{}", crate::VERSION))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()?;
@@ -159,7 +159,7 @@ pub(crate) async fn history(state: &AppState) -> Result<Value> {
 pub(crate) async fn test_delivery(db: &SqlitePool) -> Result<bool> {
     let inserted = sqlx::query(
         "INSERT INTO notification_deliveries(target,event,subject,path)
-         SELECT fingerprint,'notification.test','DEPLj','/settings' FROM notification_target
+         SELECT fingerprint,'notification.test','DEEPLOi','/settings' FROM notification_target
          WHERE NOT EXISTS (SELECT 1 FROM notification_deliveries WHERE event='notification.test' AND created_at>=unixepoch()-10)",
     )
     .execute(db)

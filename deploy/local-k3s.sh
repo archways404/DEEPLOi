@@ -8,7 +8,7 @@ docker_local() {
 self=$(docker_local inspect --format '{{.Id}}' "$HOSTNAME")
 project=$(docker_local inspect --format '{{with index .Config.Labels "com.docker.compose.project"}}{{.}}{{end}}' "$self")
 volume=$(docker_local inspect --format '{{range .Mounts}}{{if and (eq .Destination "/var/lib/deplj") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$self")
-test -n "$project" && test -n "$volume" || { echo "Local k3s requires a Compose service with a named DEPLj data volume." >&2; exit 1; }
+test -n "$project" && test -n "$volume" || { echo "Local k3s requires a Compose service with a named DEEPLOi data volume." >&2; exit 1; }
 
 identity=$(printf '%s\n%s\n' "$project" "$volume" | sha256sum | cut -c1-32)
 name="deplj-k3s-$identity"
@@ -67,7 +67,7 @@ if [ "$(docker_local container inspect --format '{{.State.Running}}' "$name")" !
   docker_local start "$name" >/dev/null
 fi
 
-# Stdout is consumed privately by DEPLj. No credential appears in arguments or logs.
+# Stdout is consumed privately by DEEPLOi. No credential appears in arguments or logs.
 config=$(docker_local exec "$name" cat /etc/rancher/k3s/k3s.yaml)
 printf '%s\n' "$name"
 printf '%s\n' "$config" | sed "s#https://127.0.0.1:6443#https://$name:6443#"

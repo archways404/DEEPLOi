@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review and enroll a worker on a native DEPLj Full k3s cluster."""
+"""Review and enroll a worker on a native DEEPLOi Full k3s cluster."""
 
 import argparse
 from base64 import b64encode
@@ -362,7 +362,7 @@ def join(args, artifacts):
     require(any(entry["local"] == plan["address"] for link in interfaces for entry in link.get("addr_info", [])),
             "Assign the reviewed IPv4 address to an active interface on this worker.")
     require(not any(os.path.lexists(path) for path in (K3S_UNIT, DATA["server"], Path("/etc/deplj"))),
-            "Use a separate worker host without a DEPLj Full or k3s server installation.")
+            "Use a separate worker host without a DEEPLOi Full or k3s server installation.")
     receipt = {"plan_id": args.plan_id}
     if not os.path.lexists(AGENT_RECEIPT):
         require(not any(os.path.lexists(path) for path in (
@@ -436,4 +436,4 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"DEPLj Full node enrollment: {error}") from None
+        raise SystemExit(f"DEEPLOi Full node enrollment: {error}") from None

@@ -90,7 +90,7 @@ export function IssuesPage() {
         </div>
         <p className="text-xs text-muted" role="status">Showing {visible.length} of {items.length} listed issues</p>
       </div>
-      {visible.length ? <div className="grid gap-3">{visible.map((issue, index) => <IssueCard key={issue.id} issue={issue} index={index} />)}</div> : <EmptyState icon={CheckCircle2} title={counts.total ? 'No issues match these filters' : 'The decision queue is clear'} description={counts.total ? 'Change the severity or category to see more issues.' : 'DEPLj has not observed a failed release, unhealthy service, unreconciled route, failed background job, or disconnected cluster.'} />}
+      {visible.length ? <div className="grid gap-3">{visible.map((issue, index) => <IssueCard key={issue.id} issue={issue} index={index} />)}</div> : <EmptyState icon={CheckCircle2} title={counts.total ? 'No issues match these filters' : 'The decision queue is clear'} description={counts.total ? 'Change the severity or category to see more issues.' : 'DEEPLOi has not observed a failed release, unhealthy service, unreconciled route, failed background job, or disconnected cluster.'} />}
     </section>
 
     <section className="grid gap-4 lg:grid-cols-2">

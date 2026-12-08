@@ -1,6 +1,6 @@
 # Deployment and backup notifications
 
-DEPLj can send a JSON webhook when deployments, approval decisions, or scheduled off-host backups need attention. Configure these variables on the main DEPLj service in Docker Compose or Portainer and redeploy.
+DEEPLOi can send a JSON webhook when deployments, approval decisions, or scheduled off-host backups need attention. Configure these variables on the main DEEPLOi service in Docker Compose or Portainer and redeploy.
 
 ```dotenv
 DEPLJ_NOTIFICATIONS_WEBHOOK_URL=https://notifications.example.com/deplj
@@ -8,7 +8,7 @@ DEPLJ_NOTIFICATIONS_WEBHOOK_TOKEN=
 DEPLJ_NOTIFICATIONS_APPROVAL_REMINDER_HOURS=24
 ```
 
-The repository’s Compose and Portainer stacks pass these variables to the service. In a custom stack, add them to the DEPLj service’s `environment` as well as the stack’s environment values.
+The repository’s Compose and Portainer stacks pass these variables to the service. In a custom stack, add them to the DEEPLOi service’s `environment` as well as the stack’s environment values.
 
 The URL must use HTTPS. The token is optional and is sent as a bearer credential. Use an endpoint you control or trust, since it receives application names and links to your installation. A receiver must understand the generic payload below. Use a webhook relay to transform it for services with their own payload formats.
 
@@ -23,7 +23,7 @@ Open **Settings → Deployment and backup notifications**, then select **Send te
 | Kubernetes | `deployment.kubernetes.approval_pending` when a plan is submitted for review, `deployment.kubernetes.approval_reminder` while reviews are still needed, `deployment.kubernetes.succeeded` or `deployment.kubernetes.failed` after apply, and `deployment.kubernetes.approval_blocked` when the worker holds an apply that no longer meets its rule |
 | Deployment rejections | `deployment.docker.rejected` or `deployment.kubernetes.rejected` when a reviewer rejects a deployment. The alert links to **Approval history** in the project. |
 | Scheduled off-host project backups | `backup.offhost.ready` after upload, `backup.offhost.retrying` on the first upload failure for a run, `backup.offhost.failed` if the run fails, and `backup.offhost.missed` if a scheduled run could not start |
-| Control-plane backup | `backup.database.ready` when DEPLj creates a SQLite snapshot for download |
+| Control-plane backup | `backup.database.ready` when DEEPLOi creates a SQLite snapshot for download |
 
 Scheduled restore drill failures emit `backup.restore_drill.failed` and link to
 the project's Backups panel. Overdue drills appear in **Issues**.
@@ -31,7 +31,7 @@ the project's Backups panel. Overdue drills appear in **Issues**.
 Approval events use the same receiver and link to the project’s review section.
 They are recorded for new requests and newly pending Docker releases while
 the receiver is configured. If a request is approved, superseded, or otherwise
-resolved before an attempt, DEPLj drops the queued alert. Deployment alerts
+resolved before an attempt, DEEPLOi drops the queued alert. Deployment alerts
 share the installation’s webhook, so use a receiver intended for the teams
 that review releases.
 
@@ -50,7 +50,7 @@ Reminders use the configured webhook and apply to Docker/Compose and Kubernetes
 environments with a reviewer rule. The timer survives restarts. Approvals
 already waiting when reminders are enabled use their recorded alert time
 when available, or start their timer when first observed. After downtime,
-DEPLj queues one due reminder per pending approval. Each delivery uses the
+DEEPLOi queues one due reminder per pending approval. Each delivery uses the
 same retry and deduplication behavior as other alerts. Reminders stop once
 enough reviewers approve, the request is superseded, or the rule changes.
 
@@ -72,7 +72,7 @@ Delivery runs separately from deployment and backup jobs. Events are recorded wh
 ### Overdue approval escalation
 
 Set **Escalate after (hours)** in the environment’s approval rule.
-DEPLj sends `deployment.docker.approval_escalated` or
+DEEPLOi sends `deployment.docker.approval_escalated` or
 `deployment.kubernetes.approval_escalated` through the same webhook once an
 open review crosses that threshold and still needs reviewers. You can route
 these event types to an escalation channel in your webhook receiver.

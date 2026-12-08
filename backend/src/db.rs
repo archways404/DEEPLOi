@@ -501,7 +501,7 @@ async fn seed_homelab_demo_data(pool: &SqlitePool) -> Result<()> {
 
     sqlx::query("INSERT INTO repositories(id,provider,owner,name,clone_url,default_branch,private,created_at,updated_at) VALUES ('demo-repo-homelab','github','archways404','homelab-demo-app','https://github.com/archways404/homelab-demo-app.git','main',1,?,?) ON CONFLICT(id) DO NOTHING")
         .bind(&discovered).bind(&recent).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at) VALUES ('demo-project-homelab','homelab-demo-app','Homelab Demo App','demo-repo-homelab','Private GitHub test application deployed through the credential-isolated Docker release path.',?,1,'active',?,?) ON CONFLICT(id) DO NOTHING")
+    sqlx::query("INSERT INTO projects(id,slug,name,repository_id,description,source_strategy_json,source_strategy_version,status,created_at,updated_at) VALUES ('demo-project-homelab','homelab-demo-app','Homelab Status','demo-repo-homelab','Internal status dashboard for self-hosted services.',?,1,'active',?,?) ON CONFLICT(id) DO NOTHING")
         .bind(&strategy).bind(&discovered).bind(&recent).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO project_config_versions(id,project_id,version,config_json,created_by,created_at) VALUES ('demo-config-homelab-v1','demo-project-homelab',1,?,'demo-owner',?) ON CONFLICT(id) DO NOTHING")
         .bind(&strategy).bind(&discovered).execute(&mut *tx).await?;

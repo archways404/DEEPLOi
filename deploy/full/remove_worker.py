@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review, drain, and remove an enrolled native DEPLj Full k3s worker."""
+"""Review, drain, and remove an enrolled native DEEPLOi Full k3s worker."""
 
 import argparse
 from datetime import timedelta
@@ -252,4 +252,4 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"DEPLj Full worker removal: {error}") from None
+        raise SystemExit(f"DEEPLOi Full worker removal: {error}") from None

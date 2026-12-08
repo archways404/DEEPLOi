@@ -17,7 +17,7 @@ case "$version" in
     digest=sha256:9b0ba1926e1d3089673f45461c3c1416109dea33b3ba3434048defd380df329b
     ;;
   *)
-    printf 'No DEPLj Metrics Server digest is pinned for %s.\n' "$version" >&2
+    printf 'No DEEPLOi Metrics Server digest is pinned for %s.\n' "$version" >&2
     exit 1
     ;;
 esac

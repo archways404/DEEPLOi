@@ -1,6 +1,6 @@
 # Release execution and terminal evidence
 
-DEPLj derives the operator-facing **Source → Validate → Build → Stage → Verify → Promote** pipeline from the durable release, job, attempt, and event ledgers. The stage model is a presentation of recorded work, not a second workflow state machine.
+DEEPLOi derives the operator-facing **Source → Validate → Build → Stage → Verify → Promote** pipeline from the durable release, job, attempt, and event ledgers. The stage model is a presentation of recorded work, not a second workflow state machine.
 
 ## Failure and retry contract
 

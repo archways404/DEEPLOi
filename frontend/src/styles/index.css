@@ -116,3 +116,48 @@ button:disabled { cursor: not-allowed; }
 .flow-signal { animation: flow-signal var(--duration-flow) var(--ease-standard) var(--delay-flow) both; }
 .chart-line { stroke-dasharray: 44rem; animation: chart-draw var(--duration-chart) var(--ease-standard) both; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; } }
+
+.console-feature {
+  background: linear-gradient(120deg, color-mix(in oklch, var(--accent-soft) 65%, var(--surface)), var(--surface) 66%);
+}
+.console-demo-flow li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: 1.3125rem 0 auto 3.25rem;
+  height: 1px;
+  background: var(--border-strong);
+}
+.console-flow-icon {
+  box-shadow: 0 0 1.25rem color-mix(in oklch, var(--accent) 15%, transparent);
+}
+@keyframes console-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.console-meter {
+  transform-origin: left center;
+  animation: console-progress 380ms var(--ease-standard) both;
+}
+
+.console-demo-flow li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 1.3125rem 0 auto 3.25rem;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--accent));
+  transform-origin: left center;
+  animation: console-flow 820ms var(--ease-standard) both;
+}
+.console-demo-flow li:nth-child(2)::before { animation-delay: 540ms; }
+@keyframes console-flow {
+  0% { opacity: 0; transform: scaleX(0); }
+  24% { opacity: 1; }
+  72% { opacity: 1; transform: scaleX(1); }
+  100% { opacity: 0; transform: scaleX(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .console-demo-flow li::before { display: none; }
+  .console-meter { animation: none; }
+}

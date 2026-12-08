@@ -1,5 +1,5 @@
 [Unit]
-Description=DEPLj-managed k3s server
+Description=DEEPLOi-managed k3s server
 Documentation=https://docs.k3s.io
 After=network-online.target
 Wants=network-online.target

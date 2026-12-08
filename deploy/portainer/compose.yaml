@@ -1,6 +1,6 @@
 services:
   deplj:
-    image: "${DEPLJ_IMAGE:?Set the DEPLj image tag or digest}"
+    image: "${DEPLJ_IMAGE:?Set the DEEPLOi image tag or digest}"
     restart: unless-stopped
     ports:
       - target: 8080
@@ -24,7 +24,7 @@ services:
       DEPLJ_CHECK_UPDATES: "${DEPLJ_CHECK_UPDATES:-true}"
       DEPLJ_PORTAINER_UPDATE_WEBHOOK: "${DEPLJ_PORTAINER_UPDATE_WEBHOOK:-}"
       DEPLJ_PORTAINER_DEMO_UPDATE_WEBHOOK: "${DEPLJ_PORTAINER_DEMO_UPDATE_WEBHOOK:-}"
-      DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:?Set the public DEPLj URL}"
+      DEPLJ_PUBLIC_URL: "${DEPLJ_PUBLIC_URL:?Set the public DEEPLOi URL}"
       DEPLJ_HOST_ADDRESS: "${DEPLJ_HOST_ADDRESS:?Set the Docker host IPv4 address}"
       DEPLJ_DOCKER_BIND_ADDRESS: "${DEPLJ_DOCKER_BIND_ADDRESS:-${DEPLJ_HOST_ADDRESS}}"
       DEPLJ_PORT_RANGE: "${DEPLJ_PORT_RANGE:-22000-22999}"

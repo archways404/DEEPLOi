@@ -1,6 +1,6 @@
-# Host a public DEPLj demo
+# Host a public DEEPLOi demo
 
-The public demo opens the DEPLj console with a sample Docker environment, Kubernetes cluster, and release history. Visitors can inspect workload health and sample logs, simulate a release promotion or failure, and render a Kubernetes plan and simulate its rollout. Each visitor starts with the same sample data and keeps their simulation on the current page.
+The public demo opens the DEEPLOi console with a sample Docker environment, Kubernetes cluster, and release history. Visitors can inspect workload health and sample logs, simulate a release promotion or failure, and render a Kubernetes plan and simulate its rollout. Visitors land on the standard Overview with links to projects, releases, workloads, and logs. Open **Guided walkthroughs** on Overview to try the interactive scenarios. Each visitor starts with the same sample data and keeps simulation changes on the current page.
 
 ## Deploy with Docker Compose
 
@@ -20,15 +20,15 @@ Point the HTTPS reverse proxy at `http://127.0.0.1:8081`. If the proxy runs on a
 | `DEPLJ_DEMO_BIND_ADDRESS` | `127.0.0.1` | Host interface that exposes the console to the proxy. |
 | `DEPLJ_DEMO_PORT` | `8081` | Host port that forwards to container port `8080`. |
 
-## Redeploy from the private DEPLj console
+## Redeploy from the private DEEPLOi console
 
 On Portainer Business Edition, enable a stack webhook on the demo stack and
-set `DEPLJ_PORTAINER_DEMO_UPDATE_WEBHOOK` in the **private DEPLj installation's**
+set `DEPLJ_PORTAINER_DEMO_UPDATE_WEBHOOK` in the **private DEEPLOi installation's**
 environment. Use a webhook dedicated to the demo. The demo Compose file must
 reference `DEPLJ_DEMO_IMAGE`, as the supplied file does.
 
 Release checks run in the background. In the private console, open
-**Settings → DEPLj updates → Update public demo**. Review the exact stable
+**Settings → DEEPLOi updates → Update public demo**. Review the exact stable
 image tag and choose **Redeploy public demo**. Portainer pulls the image and
 replaces the demo container in its existing stack. Verify the version on the
 demo after it returns. Demo visitors cannot access the update action.
@@ -55,6 +55,6 @@ DEPLJ_DEMO_IMAGE=deplj:demo docker compose -f compose.demo.yaml up -d --pull nev
 
 `DEPLJ_PUBLIC_DEMO=true` starts with a fresh, temporary SQLite database seeded with sample data and an in-memory key. The server exposes sample reads and local plan rendering. Setup, credential management, webhooks, and deployment endpoints are absent from its API. Simulated promotion and rollout execute in the browser, and host metrics and traffic come from sample data. The worker stays off.
 
-The stack runs as a non-root user on a read-only filesystem with temporary mounts. It needs the application image and a network path from the proxy. Use this stack for public visitors and use [DEPLj Connect](self-hosting.md) for your real infrastructure.
+The stack runs as a non-root user on a read-only filesystem with temporary mounts. It needs the application image and a network path from the proxy. Use this stack for public visitors and use [DEEPLOi Connect](self-hosting.md) for your real infrastructure.
 
 To remove the demo, run `docker compose -f compose.demo.yaml down`. Restarting it starts a fresh sample database.

@@ -39,7 +39,7 @@ export function buildApplicationInventory({ projects = [], deployments = [], rou
       kind: 'managed-kubernetes',
       name: application.application,
       description: `${application.components?.length || 0} planned workloads in ${application.namespace}`,
-      source: 'DEPLj application manifest',
+      source: 'DEEPLOi application manifest',
       sourceKind: 'manifest',
       runtime: 'kubernetes',
       runtimeName: cluster?.name || 'Kubernetes cluster',

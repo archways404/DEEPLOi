@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review and run an offline k3s upgrade or rollback for native DEPLj Full."""
+"""Review and run an offline k3s upgrade or rollback for native DEEPLOi Full."""
 
 import argparse
 from contextlib import closing
@@ -60,7 +60,7 @@ def save_journal(journal, destination=None):
 
 def check_live_database():
     require(DATABASE.is_file() and not DATABASE.is_symlink() and not DATABASE.parent.is_symlink(),
-            "Native maintenance requires the installed DEPLj database.")
+            "Native maintenance requires the installed DEEPLOi database.")
     for suffix in ("-wal", "-shm"):
         sidecar = DATABASE.with_name(DATABASE.name + suffix)
         require(not os.path.lexists(sidecar) or (sidecar.is_file() and not sidecar.is_symlink()),
@@ -166,7 +166,7 @@ def transition_plan(action, metadata, checksum, previous, upgrade, current, host
             "Replace the k3s binary with the previous pin.",
             "Rewind Kubernetes state and default local-path volumes to the checkpoint.",
             "Retain the displaced k3s state and runtime directories beside their original paths.",
-            "Keep the current DEPLj database, vault, and owner.",
+            "Keep the current DEEPLOi database, vault, and owner.",
         ]
     plan = {"operation": action, **checkpoint, "effects": effects, "maintenance_downtime": True}
     plan_id = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
@@ -360,4 +360,4 @@ if __name__ == "__main__":
         main()
     except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError, subprocess.SubprocessError,
             tarfile.TarError, sqlite3.Error) as error:
-        raise SystemExit(f"DEPLj Full maintenance: {error}") from None
+        raise SystemExit(f"DEEPLOi Full maintenance: {error}") from None

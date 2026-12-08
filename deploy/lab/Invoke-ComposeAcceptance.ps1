@@ -22,10 +22,10 @@ try {
     docker @($composeArgs + @('exec', '-T', 'deplj', 'mkdir', '-p', $fixturePath))
     docker @($composeArgs + @('exec', '-T', 'deplj', 'cp', '-a', '/opt/deplj/compose-fixture/.', $fixturePath))
     docker @($composeArgs + @('exec', '-T', 'deplj', 'git', '-C', $fixturePath, 'init', '-b', 'main')) | Out-Null
-    docker @($composeArgs + @('exec', '-T', 'deplj', 'git', '-C', $fixturePath, 'config', 'user.name', 'DEPLj acceptance'))
+    docker @($composeArgs + @('exec', '-T', 'deplj', 'git', '-C', $fixturePath, 'config', 'user.name', 'DEEPLOi acceptance'))
     docker @($composeArgs + @('exec', '-T', 'deplj', 'git', '-C', $fixturePath, 'config', 'user.email', 'acceptance@deplj.invalid'))
     docker @($composeArgs + @('exec', '-T', 'deplj', 'git', '-C', $fixturePath, 'add', '.'))
-    docker @($composeArgs + @('exec', '-T', '-e', 'GIT_AUTHOR_DATE=2026-11-24T00:00:00Z', '-e', 'GIT_COMMITTER_DATE=2026-11-24T00:00:00Z', 'deplj', 'git', '-C', $fixturePath, 'commit', '-m', 'DEPLj Compose acceptance fixture')) | Out-Null
+    docker @($composeArgs + @('exec', '-T', '-e', 'GIT_AUTHOR_DATE=2026-11-24T00:00:00Z', '-e', 'GIT_COMMITTER_DATE=2026-11-24T00:00:00Z', 'deplj', 'git', '-C', $fixturePath, 'commit', '-m', 'DEEPLOi Compose acceptance fixture')) | Out-Null
     $sourceSha = (docker @($composeArgs + @('exec', '-T', 'deplj', 'git', '-C', $fixturePath, 'rev-parse', 'HEAD'))).Trim()
     if ($sourceSha -notmatch '^[a-f0-9]{40}$') { throw 'The Compose fixture did not produce an immutable Git commit.' }
 

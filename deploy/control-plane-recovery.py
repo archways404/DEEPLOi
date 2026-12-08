@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create, drill, and unpack an encrypted DEPLj control-plane recovery bundle."""
+"""Create, drill, and unpack an encrypted DEEPLOi control-plane recovery bundle."""
 
 import argparse
 from contextlib import closing
@@ -34,7 +34,7 @@ def snapshot(source, destination):
 def verify(args, folder):
     manifest = json.loads((folder / "manifest.json").read_text())
     if not isinstance(manifest, dict) or manifest.get("format") != 1:
-        raise ValueError("Unsupported DEPLj recovery bundle")
+        raise ValueError("Unsupported DEEPLOi recovery bundle")
     if args.verifier:
         run(str(args.verifier.resolve()), "verify-recovery",
             str(folder / "deplj.db"), str(folder / "deplj_master_key"))
@@ -114,7 +114,7 @@ def recover(args, folder):
     if args.operation == "drill":
         return
 
-    # A restore never opens the running DEPLj data directory or replaces existing files.
+    # A restore never opens the running DEEPLOi data directory or replaces existing files.
     args.output.mkdir(mode=0o700)
     try:
         for name in sorted(FILES):
@@ -133,8 +133,8 @@ def main():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--scratch", type=Path, required=True, help="Private scratch directory on an encrypted disk")
     verifier = common.add_mutually_exclusive_group(required=True)
-    verifier.add_argument("--verifier-image", help="Trusted DEPLj image supporting verify-recovery")
-    verifier.add_argument("--verifier", type=Path, help="Local DEPLj binary supporting verify-recovery")
+    verifier.add_argument("--verifier-image", help="Trusted DEEPLOi image supporting verify-recovery")
+    verifier.add_argument("--verifier", type=Path, help="Local DEEPLOi binary supporting verify-recovery")
     commands = parser.add_subparsers(dest="operation", required=True)
     create = commands.add_parser("backup", parents=[common])
     create.add_argument("archive", type=Path)

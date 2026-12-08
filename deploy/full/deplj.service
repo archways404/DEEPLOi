@@ -1,6 +1,6 @@
 [Unit]
 ConditionPathExists=!/etc/deplj/restore-in-progress
-Description=DEPLj Full preview control plane
+Description=DEEPLOi Full preview control plane
 After=network-online.target
 Wants=network-online.target
 

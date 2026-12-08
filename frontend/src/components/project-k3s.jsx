@@ -112,7 +112,7 @@ export function ProjectK3s({ groupId }) {
         <Button variant="secondary" disabled={remove.isPending} onClick={closeDelete}>Cancel</Button>
         <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate()}>Delete cluster</Button>
       </>}>
-      <p className="text-sm text-muted">The project and its repositories stay in DEPLj.</p>
+      <p className="text-sm text-muted">The project and its repositories stay in DEEPLOi.</p>
       {remove.error && <div className="mt-3"><ErrorState error={remove.error} /></div>}
     </Dialog>
   </Card>

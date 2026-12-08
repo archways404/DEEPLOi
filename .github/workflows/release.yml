@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Repository 1467560564 owns the existing public GHCR package.
+  # Keep its image name stable across repository renames.
+  PUBLISHED_IMAGE: ${{ github.repository_id == '1467560564' && 'ghcr.io/archways404/deplj' || '' }}
+
 defaults:
   run:
     shell: bash
@@ -70,7 +75,7 @@ jobs:
       - if: matrix.arch == 'amd64'
         run: pwsh -File deploy/Verify-ImmutableImages.ps1
       - id: registry
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: echo "image=${PUBLISHED_IMAGE:-ghcr.io/${GITHUB_REPOSITORY,,}}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -179,7 +184,7 @@ jobs:
         with:
           fetch-depth: 0
       - id: registry
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: echo "image=${PUBLISHED_IMAGE:-ghcr.io/${GITHUB_REPOSITORY,,}}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: digest-*

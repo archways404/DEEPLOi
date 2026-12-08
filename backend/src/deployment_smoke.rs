@@ -45,7 +45,11 @@ async fn probe(url: &str) -> Result<(bool, Option<u16>, &'static str)> {
             "Endpoint did not return a 2xx HTTP status.",
         ),
         Err(error) if error.is_timeout() => (false, None, "The HTTP check timed out."),
-        Err(_) => (false, None, "The endpoint could not be reached from DEPLj."),
+        Err(_) => (
+            false,
+            None,
+            "The endpoint could not be reached from DEEPLOi.",
+        ),
     })
 }
 

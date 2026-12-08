@@ -17,7 +17,7 @@ static CLIENT: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new
     reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("DEPLj")
+        .user_agent("DEEPLOi")
         .build()
 });
 
