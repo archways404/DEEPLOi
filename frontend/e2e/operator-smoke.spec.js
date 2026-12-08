@@ -175,7 +175,7 @@ test('Report a bug opens the public GitHub form with only the DEEPLOi version pr
   await expect(report).toBeVisible()
   await expect(report).toHaveAttribute('target', '_blank')
   const url = new URL(await report.getAttribute('href'))
-  expect(url.origin + url.pathname).toBe('https://github.com/archways404/DEPLj/issues/new')
+  expect(url.origin + url.pathname).toBe('https://github.com/archways404/DEEPLOi/issues/new')
   expect(Object.fromEntries(url.searchParams)).toEqual({ template: 'bug-report.yml', version: '1.0.0' })
 
   await page.setViewportSize({ width: 320, height: 800 })
@@ -1368,7 +1368,7 @@ test('settings shows automatic release checks and can redeploy only the configur
   const requests = []
   await page.route('**/api/updates', (route) => route.fulfill({ json: {
     enabled: true, current_version: '4.3.0', available: false, portainer_ready: true, demo_portainer_ready: true,
-    release: { version: '4.3.0', notes_url: 'https://github.com/archways404/DEPLj/releases/tag/v4.3.0', checked_at: '2026-12-07T10:00:00Z' },
+    release: { version: '4.3.0', notes_url: 'https://github.com/archways404/DEEPLOi/releases/tag/v4.3.0', checked_at: '2026-12-07T10:00:00Z' },
   } }))
   await page.route('**/api/updates/check', (route) => {
     requests.push('manual check')

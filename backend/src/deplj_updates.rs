@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::AppState;
 
-const LATEST_URL: &str = "https://api.github.com/repos/archways404/DEPLj/releases/latest";
+const LATEST_URL: &str = "https://api.github.com/repos/archways404/DEEPLOi/releases/latest";
 const IMAGE: &str = "ghcr.io/archways404/deplj";
 
 #[derive(Deserialize)]
@@ -160,7 +160,7 @@ pub(crate) async fn check(state: &AppState) -> Result<Option<Release>> {
         .context("invalid stable release tag")?
         .to_string();
     let release = Release {
-        notes_url: format!("https://github.com/archways404/DEPLj/releases/tag/v{version}"),
+        notes_url: format!("https://github.com/archways404/DEEPLOi/releases/tag/v{version}"),
         version,
         checked_at: Utc::now().to_rfc3339(),
     };

@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         This issue is public. Remove credentials, tokens, private URLs, and other sensitive information before posting.
-        For vulnerabilities, follow the [security policy](https://github.com/archways404/DEPLj/security/policy).
+        For vulnerabilities, follow the [security policy](https://github.com/archways404/DEEPLOi/security/policy).
   - type: input
     id: version
     attributes:

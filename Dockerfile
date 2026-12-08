@@ -36,7 +36,7 @@ FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a
 LABEL org.opencontainers.image.title="DEEPLOi" \
       org.opencontainers.image.description="Self-hosted Kubernetes and Docker deployment control plane" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/archways404/DEPLj"
+      org.opencontainers.image.source="https://github.com/archways404/DEEPLOi"
 RUN apk add --no-cache age ca-certificates curl docker-cli-compose git jq kubectl rclone tzdata
 WORKDIR /opt/deplj
 COPY --from=backend /build/deplj /usr/local/bin/deplj
